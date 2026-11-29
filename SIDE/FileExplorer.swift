@@ -241,6 +241,9 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
         outline.delegate = self
         outline.target = self
         outline.doubleAction = #selector(openSelected)
+        // Several at once, ⌘- or ⇧-clicked: opened, revealed, copied or trashed together, and
+        // dragged together (the owner, 2026-11-28).
+        outline.allowsMultipleSelection = true
         outline.onEscape = { [weak self] in self?.hide() }
         outline.onEnter = { [weak self] in self?.openSelected() }
         outline.onTrash = { [weak self] in self?.trashSelected() }
@@ -490,18 +493,48 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
 
     // MARK: Actions
 
-    private var selectedNode: Node? { outline.item(atRow: outline.selectedRow) as? Node }
     private var clickedNode: Node? { outline.clickedRow >= 0 ? outline.item(atRow: outline.clickedRow) as? Node : nil }
-    private var actionNode: Node? { clickedNode ?? selectedNode }
+    private var selectedNodes: [Node] { outline.selectedRowIndexes.compactMap { outline.item(atRow: $0) as? Node } }
+    /// What a menu or key acts on: the selection when the click was inside it, else the one clicked.
+    private var actionNodes: [Node] {
+        guard let clicked = clickedNode else { return selectedNodes }
+        return outline.selectedRowIndexes.contains(outline.clickedRow) ? selectedNodes : [clicked]
+    }
 
     @objc private func openSelected() {
-        guard let node = selectedNode else { return }
-        if node.isDirectory {
+        let nodes = selectedNodes
+        if nodes.count == 1, let node = nodes.first, node.isDirectory {
             outline.isItemExpanded(node) ? outline.collapseItem(node) : outline.expandItem(node)
-        } else {
-            onOpen?(node.url)
-            hide()
+            return
         }
+        let files = nodes.filter { !$0.isDirectory }
+        guard !files.isEmpty else { return }
+        for file in files { onOpen?(file.url) }
+        hide()
+    }
+
+    // MARK: Testing
+
+    /// New File, then a name typed into it, as the person does.
+    func newFileForTesting(named name: String) {
+        create(folder: false, in: rootNode)
+        guard let node = renaming else { return }
+        let row = outline.row(forItem: node)
+        guard row >= 0, let field = (outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? ExplorerCellView)?.textField else { return }
+        field.stringValue = name
+        controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: field))
+    }
+    /// Whether the named row's text takes clicks itself (it mustn't, outside a rename).
+    func nameTakesClicksForTesting(_ name: String) -> Bool {
+        guard let row = (0..<outline.numberOfRows).first(where: { (outline.item(atRow: $0) as? Node)?.name == name }) else { return false }
+        let field = (outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? ExplorerCellView)?.textField
+        return field?.isSelectable == true || field?.isEditable == true
+    }
+    /// The rows named, selected, then opened as a double-click would.
+    func openForTesting(_ names: [String]) {
+        let rows = (0..<outline.numberOfRows).filter { names.contains((outline.item(atRow: $0) as? Node)?.name ?? "") }
+        outline.selectRowIndexes(IndexSet(rows), byExtendingSelection: false)
+        openSelected()
     }
 
     @objc private func collapseAll() { outline.collapseItem(nil, collapseChildren: true) }
@@ -548,7 +581,11 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField, let node = renaming else { return }
         renaming = nil
+        // Not selectable either: making it editable made it selectable, and left so, its row's
+        // clicks went to the name's text, and a double-click on a new file opened nothing (the
+        // owner, 2026-11-28).
         field.isEditable = false
+        field.isSelectable = false
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         hostWindow?.makeFirstResponder(outline)
         guard !name.isEmpty, name != node.name, !name.contains("/") else { field.stringValue = node.name; return }
@@ -575,8 +612,42 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
         }
     }
 
-    private func trashSelected() {
-        guard let node = actionNode, let window = hostWindow else { return }
+    private func trashSelected() { trash(actionNodes) }
+
+    private func trash(_ chosen: [Node]) {
+        // A file inside a chosen folder goes with the folder.
+        let nodes = chosen.filter { node in !chosen.contains { $0 !== node && node.url.path.hasPrefix($0.url.path + "/") } }
+        guard nodes.count > 1 else { if let only = nodes.first { trashOne(only) }; return }
+        guard let window = hostWindow, let first = nodes.first else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Move \(nodes.count) items to the Trash?"
+        alert.informativeText = nodes.contains(where: \.isDirectory) ? "Folders go with everything inside them." : "These files will be moved to the Trash."
+        alert.addButton(withTitle: "Move to Trash")
+        alert.addButton(withTitle: "Cancel")
+        renaming = first  // keep the panel open while the sheet is up
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.renaming = nil
+            guard response == .alertFirstButtonReturn else { return }
+            var parents: [Node] = []
+            for node in nodes {
+                do {
+                    try FileManager.default.trashItem(at: node.url, resultingItemURL: nil)
+                } catch {
+                    self.present(error, "Couldn't move \u{201C}\(node.name)\u{201D} to the Trash")
+                    continue
+                }
+                self.onTrashed?(node.url)
+                if let parent = node.parent, !parents.contains(where: { $0 === parent }) { parents.append(parent) }
+            }
+            parents.forEach(self.reload)
+            self.onFilesChanged?()
+        }
+    }
+
+    private func trashOne(_ node: Node) {
+        guard let window = hostWindow else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Move \u{201C}\(node.name)\u{201D} to the Trash?"
@@ -614,6 +685,23 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        let several = actionNodes
+        if several.count > 1 {
+            func add(_ title: String, _ action: @escaping () -> Void) { menu.addItem(ClosureMenuItem(title: title, action: action)) }
+            let files = several.filter { !$0.isDirectory }
+            if !files.isEmpty {
+                add("Open \(files.count) Files") { [weak self] in
+                    guard let self else { return }
+                    for file in files { self.onOpen?(file.url) }
+                    self.hide()
+                }
+            }
+            add("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting(several.map(\.url)) }
+            add("Copy Paths") { Self.copy(several.map(\.url.path).joined(separator: "\n")) }
+            menu.addItem(.separator())
+            add("Move \(several.count) Items to Trash") { [weak self] in self?.trash(several) }
+            return
+        }
         let node = clickedNode
         let folder = node.flatMap { $0.isDirectory ? $0 : $0.parent } ?? rootNode
         func add(_ title: String, _ action: @escaping () -> Void) {

@@ -62,4 +62,36 @@ final class FileExplorerTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         XCTAssertTrue(explorer.isVisible, "the slide-out's end didn't take it away")
     }
+
+    /// 2026-11-28, the owner: "I can't open a file I newly created in the file explorer", and
+    /// couldn't select several files. A new file, named, opens; several selected open together.
+    @MainActor
+    func testANewFileOpensAndSeveralOpenTogether() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("explorer-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "a".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer { window.close() }
+        let explorer = FileExplorer()
+        explorer.setRoot(root)
+        defer { explorer.tearDown() }
+        var opened: [String] = []
+        explorer.onOpen = { opened.append($0.lastPathComponent) }
+        explorer.toggle(in: window)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        explorer.newFileForTesting(named: "notes.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("notes.md").path), "renamed on disk")
+        XCTAssertFalse(explorer.nameTakesClicksForTesting("notes.md"), "its row's clicks reach the list, so a double-click opens it")
+        explorer.openForTesting(["notes.md"])
+        XCTAssertEqual(opened, ["notes.md"], "the new file opens")
+        opened = []
+        explorer.toggle(in: window)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        if !explorer.isShown { explorer.toggle(in: window); RunLoop.main.run(until: Date().addingTimeInterval(0.4)) }
+        explorer.openForTesting(["a.txt", "notes.md"])
+        XCTAssertEqual(Set(opened), ["a.txt", "notes.md"], "several at once")
+    }
 }

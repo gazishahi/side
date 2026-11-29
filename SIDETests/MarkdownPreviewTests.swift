@@ -240,8 +240,6 @@ final class MarkdownPreviewTests: XCTestCase {
                 let glyph = layout.glyphIndexForCharacter(at: index)
                 let rect = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
                 let point = NSPoint(x: rect.midX + origin.x, y: rect.midY + origin.y)
-                let found = view.characterIndexForInsertion(at: view.convert(point, to: nil).applying(.identity))
-                _ = found
                 let hit = layout.characterIndex(for: NSPoint(x: point.x - origin.x, y: point.y - origin.y), in: container, fractionOfDistanceBetweenInsertionPoints: nil)
                 XCTAssertEqual(hit, index, "width \(width)")
                 // Drawn inside the column, centred in the view.
