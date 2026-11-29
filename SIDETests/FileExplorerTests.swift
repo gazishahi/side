@@ -94,4 +94,29 @@ final class FileExplorerTests: XCTestCase {
         explorer.openForTesting(["a.txt", "notes.md"])
         XCTAssertEqual(Set(opened), ["a.txt", "notes.md"], "several at once")
     }
+
+    /// 2026-11-29, the owner: New File's name field closed by itself a moment later, leaving
+    /// "untitled". The watcher's report of the new file reloaded its folder mid-rename.
+    @MainActor
+    func testTheWatcherDoesntEndANameBeingTyped() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("explorer-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer { window.close() }
+        let explorer = FileExplorer()
+        explorer.setRoot(root)
+        defer { explorer.tearDown() }
+        explorer.toggle(in: window)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        explorer.startNewFileForTesting()
+        XCTAssertTrue(explorer.isRenamingForTesting)
+        explorer.filesChanged([root.appendingPathComponent("untitled")])
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertTrue(explorer.isRenamingForTesting, "still naming it after the watcher's report")
+        explorer.finishRenameForTesting("notes.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("notes.md").path))
+    }
 }

@@ -66,7 +66,21 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
     private weak var hostWindow: NSWindow?
     private var localMonitor: Any?
     private var globalMonitor: Any?
-    private var renaming: Node?
+    private var renaming: Node? { didSet { if renaming == nil, oldValue != nil { catchUpAfterRename() } } }
+    /// Git's marks arrived while a name was being typed; shown once it's done.
+    private var gitMarksWaiting = false
+
+    /// What waited for a rename: the folders changed on disk meanwhile, then git's marks.
+    private func catchUpAfterRename() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.renaming == nil else { return }
+            if !self.pendingChanges.isEmpty { self.applyPendingChanges() }
+            if self.gitMarksWaiting {
+                self.gitMarksWaiting = false
+                self.outline.reloadData(forRowIndexes: IndexSet(integersIn: 0..<self.outline.numberOfRows), columnIndexes: IndexSet(integer: 0))
+            }
+        }
+    }
 
     private lazy var panel: ExplorerHost = {
         let host = ExplorerHost()
@@ -395,6 +409,8 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
             DispatchQueue.main.async {
                 guard let self, self.gitGeneration == generation else { return }
                 self.gitMarks = marks
+                // As above: every row redrawn, the one being renamed with them.
+                guard self.renaming == nil else { self.gitMarksWaiting = true; return }
                 self.outline.reloadData(forRowIndexes: IndexSet(integersIn: 0..<self.outline.numberOfRows), columnIndexes: IndexSet(integer: 0))
             }
         }
@@ -467,6 +483,10 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
     }
 
     private func applyPendingChanges() {
+        // Not under a name being typed: reloading its folder made its row again, which ended the
+        // rename at "untitled" a moment after New File (the watcher saw the new file; the owner,
+        // 2026-11-29). Done once the rename ends.
+        guard renaming == nil else { return }
         let folders = pendingChanges
         pendingChanges = []
         for path in folders {
@@ -518,6 +538,13 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
     /// New File, then a name typed into it, as the person does.
     func newFileForTesting(named name: String) {
         create(folder: false, in: rootNode)
+        finishRenameForTesting(name)
+    }
+    /// New File, its name not yet typed.
+    func startNewFileForTesting() { create(folder: false, in: rootNode) }
+    var isRenamingForTesting: Bool { renaming != nil }
+    /// The name typed and Return pressed.
+    func finishRenameForTesting(_ name: String) {
         guard let node = renaming else { return }
         let row = outline.row(forItem: node)
         guard row >= 0, let field = (outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? ExplorerCellView)?.textField else { return }
