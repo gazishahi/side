@@ -922,26 +922,59 @@ final class MarkdownPreviewTextView: NSTextView {
         let view = MarkdownPreviewTextView(frame: .zero, textContainer: container)
         view.isVerticallyResizable = true
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        view.autoresizingMask = [.width]
+        // Its width is the column's, set by `fitToClip`, not the scroll view's.
+        view.autoresizingMask = []
+        view.textContainerInset = NSSize(width: Self.margin, height: 44)
         view.linkTextAttributes = [.foregroundColor: DS.Color.accent, .cursor: NSCursor.pointingHand]
         return view
     }
 
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        centerColumn()
+    /// The column, centred: the view is the column's width (and a margin each side) and its
+    /// scroll view centres it (a centring clip view), narrower only when the window is. It was
+    /// the scroll view's width with the column centred by a wide text inset, and past a column's
+    /// worth of inset AppKit drew the selection that far to the right of the text it selected
+    /// (2 × inset − column: 356 pt in a 1,800 pt window; the owner, 2026-11-29).
+    static let margin: CGFloat = 28
+
+    private func centerColumn() { fitToClip() }
+
+    func fitToClip() {
+        guard let clip = superview as? NSClipView else { return }
+        setFrameSize(frame.size)
+        clip.scroll(to: clip.constrainBoundsRect(clip.bounds).origin)
+        enclosingScrollView?.reflectScrolledClipView(clip)
     }
 
-    private func centerColumn() {
-        let side = max(28, ((bounds.width - columnWidth) / 2).rounded())
-        let inset = NSSize(width: side, height: 44)
-        if textContainerInset != inset { textContainerInset = inset }
+    /// Never wider than the column: the text view widens itself to its scroll view whenever that
+    /// resizes, and here every size it's given is held to the column.
+    override func setFrameSize(_ newSize: NSSize) {
+        var size = newSize
+        if let clip = superview as? NSClipView, clip.bounds.width > 0 {
+            size.width = min(clip.bounds.width, columnWidth + 2 * Self.margin).rounded()
+        }
+        super.setFrameSize(size)
+    }
+
+    private var clipObserver: NSObjectProtocol?
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        if let clipObserver { NotificationCenter.default.removeObserver(clipObserver) }
+        clipObserver = nil
+        guard let clip = superview as? NSClipView else { return }
+        clip.postsFrameChangedNotifications = true
+        // At once (no queue): the clip's new size and the column's width in the same pass.
+        clipObserver = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: clip, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fitToClip() }
+        }
+        fitToClip()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange?()
     }
+
 }
 
 /// Draws what the preview's attributes ask for behind the text: code-block cards, inline-code

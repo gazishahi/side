@@ -225,6 +225,7 @@ final class MarkdownPreviewTests: XCTestCase {
     func testAClickFindsTheLetterUnderItInAWideWindow() {
         let view = MarkdownPreviewTextView.make()
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        scroll.contentView = CenteringClipViewForTesting()
         scroll.documentView = view
         view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         let style = MarkdownPreview.Style(bodySize: 16, textColor: .labelColor, dark: false)
@@ -232,7 +233,7 @@ final class MarkdownPreviewTests: XCTestCase {
         view.textStorage?.setAttributedString(MarkdownPreview.render(String(repeating: "A sentence of words that wraps across the column. ", count: 30), style: style))
         for width: CGFloat in [2400, 1400, 3000] {
             scroll.setFrameSize(NSSize(width: width, height: 600))
-            view.setFrameSize(NSSize(width: width, height: 600))
+            scroll.layoutSubtreeIfNeeded()
             let layout = view.layoutManager!, container = view.textContainer!
             layout.ensureLayout(for: container)
             let origin = view.textContainerOrigin
@@ -242,9 +243,13 @@ final class MarkdownPreviewTests: XCTestCase {
                 let point = NSPoint(x: rect.midX + origin.x, y: rect.midY + origin.y)
                 let hit = layout.characterIndex(for: NSPoint(x: point.x - origin.x, y: point.y - origin.y), in: container, fractionOfDistanceBetweenInsertionPoints: nil)
                 XCTAssertEqual(hit, index, "width \(width)")
-                // Drawn inside the column, centred in the view.
+                // The view is the column and a margin, centred in the scroll view; its text
+                // inset stays the margin (a wide one drew the selection off to the right).
                 XCTAssertLessThanOrEqual(rect.maxX, style.columnWidth + 1, "width \(width)")
-                XCTAssertEqual(origin.x, max(28, ((width - style.columnWidth) / 2).rounded()), accuracy: 1, "width \(width)")
+                XCTAssertEqual(origin.x, MarkdownPreviewTextView.margin, accuracy: 0.5, "width \(width)")
+                XCTAssertEqual(view.frame.width, style.columnWidth + 2 * MarkdownPreviewTextView.margin, accuracy: 1, "width \(width)")
+                let onScroll = view.convert(view.bounds, to: scroll)
+                XCTAssertEqual(onScroll.midX, width / 2, accuracy: 1, "centred, width \(width)")
             }
         }
     }
@@ -265,5 +270,14 @@ final class MarkdownPreviewTests: XCTestCase {
         view.setSelectedRange(NSRange(location: 0, length: 4))
         view.moveRightAndModifySelection(nil)
         XCTAssertEqual(view.selectedRange().length, 5, "⇧→ extends it")
+    }
+}
+
+/// As Make's: a document narrower than the scroll view sits in its middle.
+final class CenteringClipViewForTesting: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposedBounds)
+        if let document = documentView, document.frame.width < rect.width { rect.origin.x = (document.frame.width - rect.width) / 2 }
+        return rect
     }
 }

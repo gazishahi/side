@@ -260,7 +260,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command == "toggle-preview" { shell.toggleMarkdownPreviewForTesting() }
                     // Where a click on the preview lands: each letter's place, clicked through the
                     // window as the mouse is, against the letter drawn there.
-                    if command == "preview-hit" { FileHandle.standardError.write(Data("[preview-hit] \(shell.makeForTesting.previewHitsForTesting)\n".utf8)) }
+                    // What takes a point of the window (from its top-left), and the views above it.
+                    if command.hasPrefix("hit-view "), let content = window.contentView {
+                        let parts = command.split(separator: " ").compactMap { Double($0) }
+                        if parts.count == 2 {
+                            let point = NSPoint(x: parts[0], y: content.bounds.height - parts[1])
+                            var chain: [String] = []
+                            var view = content.hitTest(point)
+                            while let each = view, chain.count < 8 { chain.append(String(describing: type(of: each))); view = each.superview }
+                            FileHandle.standardError.write(Data("[hit-view] \(chain.joined(separator: " < "))\n".utf8))
+                        }
+                    }
+                    if command == "cursor-dump" {
+                        let current = NSCursor.currentSystem
+                        let name = current.map { $0.image.tiffRepresentation == NSCursor.iBeam.image.tiffRepresentation ? "iBeam" : $0.image.tiffRepresentation == NSCursor.arrow.image.tiffRepresentation ? "arrow" : "other \($0.image.size)" } ?? "none"
+                        FileHandle.standardError.write(Data("[cursor] \(name)\n".utf8))
+                    }
+                    if command == "preview-hit" {
+                        for each in self.shellViewControllers {
+                            FileHandle.standardError.write(Data("[preview-hit] \(each.isLooseFileWindow ? "loose" : "project") \(each.makeForTesting.previewHitsForTesting)\n".utf8))
+                        }
+                    }
                     if command == "switcher" { shell.toggleTrackPopover(nil) }
                     if command == "projects" { shell.toggleProjectSwitcher() }
                     // The switcher open: "switcher-type <text>", "switcher-key down|up|left|right|return", its layout.
