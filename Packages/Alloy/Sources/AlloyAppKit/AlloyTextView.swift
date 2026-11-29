@@ -81,6 +81,17 @@ public final class AlloyTextView: NSView, @preconcurrency NSTextInputClient, NSM
         addCursorRect(visibleRect, cursor: .iBeam)
     }
 
+    /// The I-beam by the pointer's tracking area (`.cursorUpdate`) as well as a cursor rect: a
+    /// cursor rect computed while an ancestor was hidden (a Markdown file shown first as its
+    /// preview) stayed empty once the text was shown, and the pointer kept the arrow over it
+    /// (the owner, 2026-11-29).
+    public override func cursorUpdate(with event: NSEvent) { NSCursor.iBeam.set() }
+
+    public override func viewDidUnhide() {
+        super.viewDidUnhide()
+        window?.invalidateCursorRects(for: self)
+    }
+
     // MARK: Keys
 
     public override func keyDown(with event: NSEvent) {
@@ -518,7 +529,7 @@ public final class AlloyTextView: NSView, @preconcurrency NSTextInputClient, NSM
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let pointerTracking { removeTrackingArea(pointerTracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(area)
         pointerTracking = area
     }

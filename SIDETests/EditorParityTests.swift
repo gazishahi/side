@@ -639,6 +639,21 @@ final class EditorParityTests: XCTestCase {
         XCTAssertEqual(make.openTabTitlesForTesting, ["a.swift", "b.swift"], "and back, nothing wiped")
     }
 
+    /// 2026-11-29, the owner: a file opened, then a project switch and back, and it was closed.
+    /// An older list kept under a branch's name won over the project's newer one.
+    func testAnOldBranchListDoesntHideTheProjectsNewerOne() throws {
+        make.loadProject(at: root)
+        _ = try open("a.swift", "let a = 1\n")
+        _ = try open("b.swift", "let b = 1\n")
+        var map = HeronDefaults.store.dictionary(forKey: "side.open-tabs-by-project") as? [String: [String]] ?? [:]
+        map["\(root.path)#feature"] = [root.appendingPathComponent("a.swift").path]
+        HeronDefaults.store.set(map, forKey: "side.open-tabs-by-project")
+        make.reloadForTrackSwitch(trackKey: "feature", workingDirectory: root)
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline, make.openTabTitlesForTesting != ["a.swift", "b.swift"] { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertEqual(make.openTabTitlesForTesting, ["a.swift", "b.swift"])
+    }
+
     /// 2026-11-28, the owner: a Markdown file showing its preview came back as its source, and
     /// a file the index leaves out (git-ignored) didn't come back at all.
     func testAPreviewAndAnIgnoredFileComeBack() throws {

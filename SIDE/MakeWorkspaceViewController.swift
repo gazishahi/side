@@ -619,6 +619,10 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
         // instead of being handed to the OS as if they were web URLs.
         markdownPreviewView.delegate = markdownLinks
         markdownLinks.onPictureLoaded = { [weak self] in self?.restyleMarkdownPreview() }
+        // Centres the column (`MarkdownPreviewTextView.fitToClip`), as the image view's does.
+        let previewClip = CenteringClipView()
+        previewClip.drawsBackground = false
+        markdownPreviewScroll.contentView = previewClip
         markdownPreviewScroll.documentView = markdownPreviewView
         markdownPreviewScroll.hasVerticalScroller = true
         markdownPreviewScroll.backgroundColor = Self.editorBackground
@@ -1566,12 +1570,13 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
         guard soleFile == nil else { return }
         var map = HeronDefaults.store.dictionary(forKey: lastFilesByProjectKey) as? [String: String] ?? [:]
         map[compositeMemoryKey(for: project)] = fileURL.path
+        map[Self.projectMemoryKey(for: project)] = fileURL.path
         HeronDefaults.store.set(map, forKey: lastFilesByProjectKey)
     }
 
     private func lastFile(forProject project: URL) -> URL? {
         guard let map = HeronDefaults.store.dictionary(forKey: lastFilesByProjectKey) as? [String: String],
-              let path = map[compositeMemoryKey(for: project)] else { return nil }
+              let path = map[Self.projectMemoryKey(for: project)] ?? map[compositeMemoryKey(for: project)] else { return nil }
         return URL(fileURLWithPath: path)
     }
 
@@ -1604,15 +1609,17 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
     /// (the owner, 2026-11-28: a preview came back as the source after a project switch).
     private func rememberedPreviews(forProject project: URL) -> Set<String> {
         let map = HeronDefaults.store.dictionary(forKey: previewsByProjectKey) as? [String: [String]] ?? [:]
-        return Set(map[compositeMemoryKey(for: project)] ?? map[Self.projectMemoryKey(for: project)] ?? [])
+        return Set(map[Self.projectMemoryKey(for: project)] ?? map[compositeMemoryKey(for: project)] ?? [])
     }
 
-    /// The branch's list, else the project's. Kept by branch alone, a project read under another
-    /// branch name than it was written under (the branch Side found changed, or none was found
-    /// yet) opened with no files (the owner, 2026-11-23).
+    /// The project's list, else (written by a build before 0.8.2) the branch's. The project's is
+    /// written on every change, so it's the newest; read the branch's first, a list left from an
+    /// earlier day under a branch name won over it, and a file opened since came back closed
+    /// (the owner, 2026-11-29). Kept by branch alone, a project read under another branch name
+    /// than it was written under opened with no files (2026-11-23).
     private func rememberedOpenTabs(forProject project: URL) -> [URL] {
         guard let map = HeronDefaults.store.dictionary(forKey: openTabsByProjectKey) as? [String: [String]],
-              let paths = map[compositeMemoryKey(for: project)] ?? map[Self.projectMemoryKey(for: project)] else { return [] }
+              let paths = map[Self.projectMemoryKey(for: project)] ?? map[compositeMemoryKey(for: project)] else { return [] }
         return paths.map { URL(fileURLWithPath: $0) }
     }
 
