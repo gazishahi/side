@@ -162,6 +162,15 @@ final class SessionRegistry {
                 let shell = vc.keeperID.flatMap { SessionKeepers.liveRecord($0)?.childPID }
                 let foreground = shell.flatMap(ForegroundProgram.group(ofShell:))
                 if let foreground { foregroundPIDs.insert(foreground) }
+                // The conversation the tab's Claude Code is in now, by its hooks, kept for a
+                // restart to resume exactly. The `claude` wrapper reports only the id it started
+                // with: a tab restored with --continue, a /clear or a /resume left it wrong or
+                // empty, and every such tab came back as the folder's latest conversation (the
+                // owner, 2026-11-28: three tabs, one session).
+                if program == "claude", let keeper = vc.keeperID, let hook = foreground.flatMap({ hookedByPID[$0] }),
+                   hook.agent == "claude", hook.id != vc.recoveredAgentSession {
+                    pool.terminals.rememberAgentSession(agent: "claude", session: hook.id, forKeeper: keeper)
+                }
                 // The agent's own word through its hooks, when it didn't report in the terminal.
                 if program != nil, !reading.reported,
                    let hook = foreground.flatMap({ hookedByPID[$0] }) ?? vc.recoveredAgentSession.flatMap({ hookedByID[$0] }) {
