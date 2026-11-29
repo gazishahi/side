@@ -639,6 +639,29 @@ final class EditorParityTests: XCTestCase {
         XCTAssertEqual(make.openTabTitlesForTesting, ["a.swift", "b.swift"], "and back, nothing wiped")
     }
 
+    /// 2026-11-28, the owner: a Markdown file showing its preview came back as its source, and
+    /// a file the index leaves out (git-ignored) didn't come back at all.
+    func testAPreviewAndAnIgnoredFileComeBack() throws {
+        try "out/\n".write(to: root.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["init", "-q", root.path]
+        try git.run(); git.waitUntilExit()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("out"), withIntermediateDirectories: true)
+        make.loadProject(at: root)
+        _ = try open("out/built.txt", "built\n")
+        _ = try open("notes.md", "# Notes\n")
+        make.toggleMarkdownPreviewForTesting()
+        XCTAssertTrue(make.markdownPreviewShownForTesting)
+        make.reloadForTrackSwitch(trackKey: nil, workingDirectory: root)
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline, !(make.openTabTitlesForTesting == ["built.txt", "notes.md"] && make.markdownPreviewShownForTesting) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(make.openTabTitlesForTesting, ["built.txt", "notes.md"], "the ignored file too")
+        XCTAssertTrue(make.markdownPreviewShownForTesting, "still the preview")
+    }
+
     /// 2026-11-23, the owner: torn out, a long name kept the tab's cut though the card had room
     /// for it. Lifted, the title shows what the tab did; in the card, as much as fits there.
     func testATornOutCardShowsMoreOfALongName() throws {

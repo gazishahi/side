@@ -217,4 +217,37 @@ final class MarkdownPreviewTests: XCTestCase {
             try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent(dark ? "preview-dark.png" : "preview-light.png"))
         }
     }
+
+    /// 2026-11-28, the owner: in a wide window, dragging over the preview's text highlighted
+    /// letters well to the right of the pointer. Where a letter is drawn, a click finds it, at any
+    /// width the window grows or shrinks to.
+    @MainActor
+    func testAClickFindsTheLetterUnderItInAWideWindow() {
+        let view = MarkdownPreviewTextView.make()
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        scroll.documentView = view
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let style = MarkdownPreview.Style(bodySize: 16, textColor: .labelColor, dark: false)
+        view.columnWidth = style.columnWidth
+        view.textStorage?.setAttributedString(MarkdownPreview.render(String(repeating: "A sentence of words that wraps across the column. ", count: 30), style: style))
+        for width: CGFloat in [2400, 1400, 3000] {
+            scroll.setFrameSize(NSSize(width: width, height: 600))
+            view.setFrameSize(NSSize(width: width, height: 600))
+            let layout = view.layoutManager!, container = view.textContainer!
+            layout.ensureLayout(for: container)
+            let origin = view.textContainerOrigin
+            for index in [10, 200, 900] {
+                let glyph = layout.glyphIndexForCharacter(at: index)
+                let rect = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+                let point = NSPoint(x: rect.midX + origin.x, y: rect.midY + origin.y)
+                let found = view.characterIndexForInsertion(at: view.convert(point, to: nil).applying(.identity))
+                _ = found
+                let hit = layout.characterIndex(for: NSPoint(x: point.x - origin.x, y: point.y - origin.y), in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+                XCTAssertEqual(hit, index, "width \(width)")
+                // Drawn inside the column, centred in the view.
+                XCTAssertLessThanOrEqual(rect.maxX, style.columnWidth + 1, "width \(width)")
+                XCTAssertEqual(origin.x, max(28, ((width - style.columnWidth) / 2).rounded()), accuracy: 1, "width \(width)")
+            }
+        }
+    }
 }

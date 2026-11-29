@@ -383,6 +383,7 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
     private let lastProjectKey = "side.last-project-path"
     private let lastFilesByProjectKey = "side.last-files-by-project"
     private let openTabsByProjectKey = "side.open-tabs-by-project"
+    private let previewsByProjectKey = "side.markdown-previews-by-project"
     /// Suppresses per-open persistence while the remembered set is being reopened.
     private var isRestoringTabs = false
     private let recentProjectsKey = "side.recent-projects"
@@ -1589,10 +1590,21 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
         let paths = openTabs.filter { !$0.isUntitled }.map(\.url.path)
         // The branch's own list, and the project's, which is whatever was open last on any of
         // its branches: read when the branch has none of its own.
+        var previews = HeronDefaults.store.dictionary(forKey: previewsByProjectKey) as? [String: [String]] ?? [:]
+        let previewing = openTabs.filter { !$0.isUntitled && $0.isPreviewingMarkdown }.map(\.url.path)
         for key in Set([compositeMemoryKey(for: project), Self.projectMemoryKey(for: project)]) {
             if paths.isEmpty { map.removeValue(forKey: key) } else { map[key] = paths }
+            if previewing.isEmpty { previews.removeValue(forKey: key) } else { previews[key] = previewing }
         }
         HeronDefaults.store.set(map, forKey: openTabsByProjectKey)
+        HeronDefaults.store.set(previews, forKey: previewsByProjectKey)
+    }
+
+    /// The Markdown tabs that were showing their preview, as `rememberedOpenTabs` keeps tabs
+    /// (the owner, 2026-11-28: a preview came back as the source after a project switch).
+    private func rememberedPreviews(forProject project: URL) -> Set<String> {
+        let map = HeronDefaults.store.dictionary(forKey: previewsByProjectKey) as? [String: [String]] ?? [:]
+        return Set(map[compositeMemoryKey(for: project)] ?? map[Self.projectMemoryKey(for: project)] ?? [])
     }
 
     /// The branch's list, else the project's. Kept by branch alone, a project read under another
@@ -2261,26 +2273,50 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
                     return
                 }
                 // Compared resolved: the index can name a file by another spelling of the same
-                // path (/tmp and /private/tmp), and the tab was dropped as missing.
+                // path (/tmp and /private/tmp), and the tab was dropped as missing. A file the
+                // index leaves out (ignored by git, as a build's output is, or past its limit)
+                // still comes back while it's on disk: dropped, its tab went missing now and then
+                // (the owner, 2026-11-28).
                 let indexedPaths = Set(indexed.map { $0.url.resolvingSymlinksInPath().path })
-                let remembered = self.rememberedOpenTabs(forProject: memoryRoot)
-                    .filter { indexedPaths.contains($0.resolvingSymlinksInPath().path) }
+                let remembered = self.rememberedOpenTabs(forProject: memoryRoot).filter {
+                    indexedPaths.contains($0.resolvingSymlinksInPath().path) || FileManager.default.fileExists(atPath: $0.path)
+                }
+                let previewed = self.rememberedPreviews(forProject: memoryRoot)
                 if !remembered.isEmpty {
-                    // Opened in the remembered order, so the tab strip comes back arranged the
-                    // way the user left it. Selection is applied afterwards by *switching* to
-                    // the tab rather than opening it last — opening it last would restore the
-                    // right selection at the cost of silently reordering their tabs.
+                    // Opened in the remembered order, one after another, so the tab strip comes
+                    // back arranged the way the user left it: opened all at once, each landed when
+                    // its file had been read, in no order, and the one to select wasn't open yet
+                    // when it was looked for (2026-11-28). Selection is applied afterwards by
+                    // *switching* to the tab rather than opening it last, which would reorder them.
                     self.isRestoringTabs = true
-                    for url in remembered { self.open(url) }
-                    self.isRestoringTabs = false
-                    // A file opened meanwhile (from Finder, as Side started) stays in front.
-                    if let active = opened ?? self.lastFile(forProject: memoryRoot),
-                       let position = self.openTabs.firstIndex(where: { $0.url.path == active.path }) {
-                        self.switchToTab(position)
+                    func restore(_ rest: ArraySlice<URL>) {
+                        guard self.focusedRoot == root else { self.isRestoringTabs = false; return }
+                        guard let url = rest.first else {
+                            self.isRestoringTabs = false
+                            // A file opened meanwhile (from Finder, as Side started) stays in front.
+                            if let active = opened ?? self.lastFile(forProject: memoryRoot),
+                               let position = self.openTabs.firstIndex(where: { $0.url.path == active.path }) {
+                                self.switchToTab(position)
+                            }
+                            // Written once, at the end: the per-open saves are suppressed while
+                            // restoring, so a crash mid-restore can't persist a half-restored set.
+                            self.rememberOpenTabs(forProject: memoryRoot)
+                            return
+                        }
+                        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+                        self.open(url) { [weak self] in
+                            guard let self else { return }
+                            // A Markdown file left showing its preview shows it again.
+                            if previewed.contains(path),
+                               let index = self.openTabs.firstIndex(where: { $0.url.path == path }),
+                               self.openTabs[index].kind == .text, !self.openTabs[index].isPreviewingMarkdown {
+                                self.openTabs[index].isPreviewingMarkdown = true
+                                if index == self.activeTabIndex { self.loadActiveTabIntoEditor() }
+                            }
+                            restore(rest.dropFirst())
+                        }
                     }
-                    // Written once, at the end: the per-open saves are suppressed above so a
-                    // crash mid-restore can't persist a half-restored tab set over the real one.
-                    self.rememberOpenTabs(forProject: memoryRoot)
+                    restore(remembered[...])
                 } else if self.revealsExplorerWhenEmpty, self.openTabs.isEmpty, self.view.window?.isKeyWindow == true {
                     // No remembered file in a window just opened — a fully blank canvas isn't a
                     // good first impression. Surface the file tree instead so there's immediately
@@ -2751,6 +2787,7 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
         openTabs[index].isPreviewingMarkdown.toggle()
         DS.Motion.crossfade(view, duration: DS.Motion.glanceDuration)
         loadActiveTabIntoEditor()
+        if let projectURL, !isRestoringTabs { rememberOpenTabs(forProject: projectURL) }
         // Find follows to what's showing: the preview's text or the file's.
         if paletteIsOpen, searchMode == .find {
             clearFindMarks()
