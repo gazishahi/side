@@ -772,6 +772,7 @@ final class AlloyTerminalViewTests: XCTestCase {
         let screen = Screen()
         screen.cursor = TerminalCursor(column: 0, row: 0, visible: true, shape: .block, blinking: true)
         view.source = screen
+        view.setOnScreenForTesting(true)
         _ = view.renderOffscreen()
         XCTAssertFalse(view.isBlinking, "not focused")
 
@@ -794,6 +795,44 @@ final class AlloyTerminalViewTests: XCTestCase {
         view.setNeedsFrame()
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         XCTAssertFalse(view.isBlinking, "a steady cursor")
+    }
+
+    /// Off screen (no window, or hidden), a terminal keeps no drawables of its size and draws
+    /// nothing; shown again, its layer is the view's size and it draws the screen.
+    func testOffScreenATerminalLetsGoOfItsDrawables() throws {
+        let view = try AlloyTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200), font: TerminalFont(name: "Menlo", size: 13),
+                                         theme: TerminalRendererTests.black)
+        let layer = try XCTUnwrap(view.layer as? CAMetalLayer)
+        final class Text: TerminalGridSource, @unchecked Sendable {
+            func snapshot(into grid: TerminalGrid) -> Bool {
+                grid[0, 0] = TerminalCell(scalar: UInt32(UInt8(ascii: "W")), foreground: 0xFFFFFF)
+                grid.dirty[0] = true
+                return true
+            }
+        }
+        let source = Text()
+        view.source = source
+        XCTAssertFalse(view.isOnScreen)
+        XCTAssertEqual(layer.drawableSize, CGSize(width: 1, height: 1), "in no window: a pixel")
+        view.setNeedsFrame()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(view.frames, 0, "nothing drawn for no one")
+        XCTAssertNotNil(view.renderOffscreen(), "a picture of it can still be made, at its own size")
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView?.addSubview(view)
+        XCTAssertTrue(view.isOnScreen)
+        XCTAssertEqual(layer.drawableSize.width, (400 * window.backingScaleFactor).rounded())
+        let deadline = Date().addingTimeInterval(2)
+        while view.frames == 0, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertGreaterThan(view.frames, 0, "shown: drawn")
+
+        view.isHidden = true
+        XCTAssertFalse(view.isOnScreen)
+        XCTAssertEqual(layer.drawableSize, CGSize(width: 1, height: 1), "hidden: a pixel again")
+        view.isHidden = false
+        XCTAssertTrue(view.isOnScreen)
+        XCTAssertEqual(layer.drawableSize.width, (400 * window.backingScaleFactor).rounded())
     }
 
     /// Colors are sRGB, matched to the display by the window server.
@@ -820,6 +859,7 @@ final class AlloyTerminalViewTests: XCTestCase {
         }
         let source = Blinking()
         view.source = source
+        view.setOnScreenForTesting(true)
         view.setFocused(true)
         view.setNeedsFrame()
         let off = Date().addingTimeInterval(2)

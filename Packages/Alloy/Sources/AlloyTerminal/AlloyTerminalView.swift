@@ -98,6 +98,7 @@ public final class AlloyTerminalView: NSView {
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateDrawableSize()
+        updateOnScreen()
         let center = NotificationCenter.default
         for observer in windowObservers { center.removeObserver(observer) }
         windowObservers = []
@@ -146,6 +147,54 @@ public final class AlloyTerminalView: NSView {
         return true
     }
 
+    // MARK: - Off screen
+
+    /// Whether the terminal can be seen: in a window and not hidden (a background tab, a project
+    /// set aside). Off screen it keeps no drawables and draws nothing: each held two
+    /// window-sized surfaces and the frame it last showed, about 50 MB a terminal on a large
+    /// window, and drew every line its program printed for no one (side-ac, 2026-11-28: 1 GB of
+    /// IOSurfaces in Side 0.8.2 after four days).
+    public private(set) var isOnScreen = false
+
+    /// Testing: a view in no window, drawn as if on screen.
+    private var onScreenForTesting = false
+    public func setOnScreenForTesting(_ onScreen: Bool) {
+        onScreenForTesting = onScreen
+        updateOnScreen()
+    }
+
+    private func updateOnScreen() {
+        let onScreen = onScreenForTesting || (window != nil && !isHiddenOrHasHiddenAncestor)
+        guard onScreen != isOnScreen else { return }
+        isOnScreen = onScreen
+        applyDrawableSize()
+        engine.setVisible(onScreen)
+    }
+
+    public override func viewDidHide() {
+        super.viewDidHide()
+        updateOnScreen()
+    }
+
+    public override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateOnScreen()
+    }
+
+    /// The layer at the view's size on screen; off screen, a pixel, so its drawables are let go
+    /// (and the engine shows a one-pixel frame, so the last full one goes too). Its `contents`
+    /// isn't cleared: a CAMetalLayer whose contents were set showed nothing after.
+    private func applyDrawableSize() {
+        if isOnScreen {
+            metal.drawableSize = pixelSize
+        } else {
+            metal.drawableSize = CGSize(width: 1, height: 1)
+        }
+    }
+
+    /// The view's size in pixels, whether or not the layer has it now.
+    private var pixelSize = CGSize.zero
+
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         updateDrawableSize()
@@ -167,13 +216,14 @@ public final class AlloyTerminalView: NSView {
         guard hasSize else { return }
         let scale = window?.backingScaleFactor ?? 2
         metal.contentsScale = scale
-        metal.drawableSize = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
+        pixelSize = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
+        applyDrawableSize()
         let cell = font.cellSize
         let newColumns = max(1, Int(bounds.width / cell.width)), newRows = max(1, Int(bounds.height / cell.height))
         let resized = newColumns != columns || newRows != rows
         columns = newColumns
         rows = newRows
-        engine.setViewport(scale: scale, columns: newColumns, rows: newRows)
+        engine.setViewport(scale: scale, columns: newColumns, rows: newRows, pixels: pixelSize)
         if resized { onGridResize?(newColumns, newRows) }
         engine.requestFrame()
     }
@@ -357,6 +407,10 @@ private final class RenderEngine: @unchecked Sendable {
     /// The cursor as of the last frame (any thread).
     var cursor: TerminalCursor { lastCursor.withLock { $0 } }
     private let pending = Atomic<Bool>(false)
+    /// Off screen, frames aren't drawn: the screen's changes wait in the emulator until shown.
+    private let visible = Atomic<Bool>(false)
+    /// The view's size in pixels, for an offscreen render while the layer has none. On `queue`.
+    private var pixels = CGSize.zero
     private let drawn = Atomic<Int>(0)
     private let sourceBox = Mutex<SourceBox>(SourceBox())
     private struct SourceBox: @unchecked Sendable { weak var value: TerminalGridSource? }
@@ -482,9 +536,29 @@ private final class RenderEngine: @unchecked Sendable {
         requestFrame()
     }
 
-    func setViewport(scale: CGFloat, columns: Int, rows: Int) {
+    func setVisible(_ visible: Bool) {
+        self.visible.store(visible, ordering: .releasing)
+        guard visible else {
+            // The layer is a pixel now: a frame of that size takes the last full one's place.
+            queue.async {
+                guard !self.visible.load(ordering: .acquiring), let drawable = self.layer.nextDrawable(),
+                      drawable.texture.width <= 1 else { return }
+                self.renderer.draw(self.grid, scale: self.scale, into: drawable.texture, drawable: drawable)
+            }
+            return
+        }
+        // Shown again: the whole screen, into a drawable it hasn't drawn before.
+        queue.async {
+            for y in 0..<self.grid.rows { self.grid.dirty[y] = true }
+            self.forced = true
+        }
+        requestFrame()
+    }
+
+    func setViewport(scale: CGFloat, columns: Int, rows: Int, pixels: CGSize) {
         queue.async {
             self.scale = scale
+            self.pixels = pixels
             if columns != self.grid.columns || rows != self.grid.rows { self.grid.resize(columns: columns, rows: rows) }
         }
     }
@@ -499,6 +573,7 @@ private final class RenderEngine: @unchecked Sendable {
 
     /// On `queue`: take what changed from the source, and draw if anything did.
     private func frame() {
+        guard visible.load(ordering: .acquiring) else { return }
         let changed = source?.snapshot(into: grid) ?? false
         if changed {
             lastCursor.withLock { $0 = grid.cursor }
@@ -516,7 +591,7 @@ private final class RenderEngine: @unchecked Sendable {
     func renderOffscreen() -> MTLTexture? {
         queue.sync {
             _ = source?.snapshot(into: grid)
-            let size = layer.drawableSize
+            let size = pixels
             guard size.width > 0, size.height > 0 else { return nil }
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Int(size.width), height: Int(size.height), mipmapped: false)
             descriptor.usage = [.renderTarget, .shaderRead]
