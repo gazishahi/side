@@ -293,6 +293,14 @@ final class AlloyTerminalSurface: NSView, TerminalSurface, NSMenuItemValidation 
     private func handleMouse(_ event: TerminalMouseEvent) {
         if event.kind == .moved || event.kind == .flagsChanged || event.kind == .exited { updateHoveredLink(event) }
         if event.kind == .flagsChanged || event.kind == .exited { return }
+        // The right button: the menu, unless a program reading the mouse wants it; ⌥ shows the
+        // menu all the same, as in Ghostty and iTerm2. The engine's view takes every right-click,
+        // so the menu set on this view never showed by itself (2026-11-29).
+        if event.kind == .rightDown, event.modifiers.contains(.option) || !reportsMouse(event.modifiers) {
+            showContextMenu(event)
+            return
+        }
+        if event.kind == .rightUp, !reportsMouse(event.modifiers) || event.modifiers.contains(.option) { return }
         if reportsMouse(event.modifiers) {
             let (action, button): (MouseInput.Action, MouseInput.Button) = switch event.kind {
             case .down: (.press, .left)
@@ -384,6 +392,42 @@ final class AlloyTerminalSurface: NSView, TerminalSurface, NSMenuItemValidation 
             }
         }
     }
+
+    // MARK: Context menu
+
+    /// The menu this view was given (the tab's actions, Copy and Paste), with Open Link and Copy
+    /// Link first over a URL or a path. Copy stays: a selection may be what's wanted.
+    private func showContextMenu(_ event: TerminalMouseEvent) {
+        guard let base = menu else { return }
+        let shown = NSMenu()
+        if let link = link(column: event.column, row: event.row) {
+            for (title, action) in [("Open Link", #selector(openLinkFromMenu(_:))), ("Copy Link", #selector(copyLinkFromMenu(_:)))] {
+                let item = shown.addItem(withTitle: title, action: action, keyEquivalent: "")
+                item.target = self
+                item.representedObject = link
+            }
+            shown.addItem(.separator())
+        }
+        for item in base.items { shown.addItem(item.copy() as! NSMenuItem) }
+        contextMenuForTesting = shown
+        guard !suppressesMenuForTesting, let current = NSApp.currentEvent else { return }
+        NSMenu.popUpContextMenu(shown, with: current, for: self)
+    }
+
+    @objc private func openLinkFromMenu(_ sender: NSMenuItem) {
+        if let link = sender.representedObject as? String { openLink(link) }
+    }
+
+    @objc private func copyLinkFromMenu(_ sender: NSMenuItem) {
+        guard let link = sender.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(link, forType: .string)
+    }
+
+    /// Testing: the menu a right-click made, without showing it.
+    var contextMenuForTesting: NSMenu?
+    var reportsMouseForTesting: Bool { mouse.isTracking }
+    var suppressesMenuForTesting = false
 
     // MARK: Links
 

@@ -519,6 +519,29 @@ final class AlloyTerminalSurfaceTests: XCTestCase {
         XCTAssertNil(surface.hoveredLinkForTesting, "\"see\" isn't a link")
         XCTAssertEqual(surface.underlinedForTesting, [])
         XCTAssertEqual(surface.pointerForTesting, .iBeam)
+
+        // The right button (2026-11-29: the menu never showed; the engine's view took the click).
+        let base = NSMenu()
+        base.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+        surface.menu = base
+        surface.suppressesMenuForTesting = true
+        func rightClick(column: Int, row: Int, _ flags: NSEvent.ModifierFlags) {
+            surface.contextMenuForTesting = nil
+            let at = screen.convert(NSPoint(x: (CGFloat(column) + 0.5) * cell.width, y: screen.bounds.height - (CGFloat(row) + 0.5) * cell.height), to: nil)
+            screen.rightMouseDown(with: NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        }
+        rightClick(column: 6, row: 0, [])
+        XCTAssertEqual(surface.contextMenuForTesting?.items.map(\.title), ["Open Link", "Copy Link", "", "Copy"], "over a link: the link's, then Copy")
+        rightClick(column: 1, row: 0, [])
+        XCTAssertEqual(surface.contextMenuForTesting?.items.map(\.title), ["Copy"], "elsewhere: the menu it was given")
+        // A program reading the mouse gets the click; ⌥ still shows the menu.
+        surface.display(text: "\u{1b}[?1000h")
+        XCTAssertTrue(waitUntil { surface.reportsMouseForTesting })
+        rightClick(column: 1, row: 0, [])
+        XCTAssertNil(surface.contextMenuForTesting, "the program's")
+        rightClick(column: 1, row: 0, .option)
+        XCTAssertNotNil(surface.contextMenuForTesting, "⌥: the menu")
     }
 
     /// Find: matches highlighted where they are, next and previous step through them (scrolling
