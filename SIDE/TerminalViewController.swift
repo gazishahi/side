@@ -921,7 +921,15 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
     /// Once the new shell is ready: Claude resumes its conversation, an editor or watcher starts
     /// again, anything else is offered.
     private func resumeAfterRestart(_ record: SessionRecord) {
-        switch SessionKeepers.recovery(foreground: record.foreground, agentSession: recoveredAgentSession) {
+        // Claude Code with no conversation of its own on record: the folder's newest that no
+        // other tab has, rather than the latest for every such tab.
+        var session = recoveredAgentSession
+        if session == nil, ForegroundProgram.name(arguments: record.foreground) == "claude" {
+            let claimed = SessionKeepers.claimedClaudeSessions.union(TerminalSessionManager.rememberedClaudeSessions())
+            session = SessionKeepers.unclaimedClaudeSession(in: currentDirectory ?? record.directory, claimed: claimed)
+        }
+        if let session { SessionKeepers.claimedClaudeSessions.insert(session) }
+        switch SessionKeepers.recovery(foreground: record.foreground, agentSession: session) {
         case .nothing:
             break
         case .offer(let command):

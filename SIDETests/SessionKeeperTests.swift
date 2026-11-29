@@ -158,6 +158,27 @@ class SessionKeeperTests: XCTestCase {
         XCTAssertTrue(waitUntil { kill(shell, 0) != 0 }, "the shell kept running with the setting off")
     }
 
+    /// 2026-11-28, the owner: three tabs, three conversations, all back as the folder's latest.
+    /// A tab with no conversation of its own takes the newest one no other tab has.
+    func testATabWithNoConversationTakesOneNoOtherTabHas() throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("claude-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let folder = config.appendingPathComponent("projects/-Users-me-My-App-v2")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (index, id) in ["old", "middle", "newest"].enumerated() {
+            let file = folder.appendingPathComponent("\(id).jsonl")
+            try Data().write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000 + Double(index) * 60)], ofItemAtPath: file.path)
+        }
+        let previous = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
+        setenv("CLAUDE_CONFIG_DIR", config.path, 1)
+        defer { if let previous { setenv("CLAUDE_CONFIG_DIR", previous, 1) } else { unsetenv("CLAUDE_CONFIG_DIR") } }
+        XCTAssertEqual(SessionKeepers.unclaimedClaudeSession(in: "/Users/me/My App.v2", claimed: []), "newest")
+        XCTAssertEqual(SessionKeepers.unclaimedClaudeSession(in: "/Users/me/My App.v2", claimed: ["newest"]), "middle")
+        XCTAssertNil(SessionKeepers.unclaimedClaudeSession(in: "/Users/me/My App.v2", claimed: ["newest", "middle", "old"]))
+        XCTAssertNil(SessionKeepers.unclaimedClaudeSession(in: "/elsewhere", claimed: []))
+    }
+
     func testWhatARecoveredTabDoesWithWhatWasRunning() {
         XCTAssertEqual(SessionKeepers.recovery(foreground: [], agentSession: nil), .nothing)
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["-zsh"], agentSession: nil), .nothing)

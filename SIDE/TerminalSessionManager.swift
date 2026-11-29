@@ -330,6 +330,12 @@ final class TerminalSessionManager {
     /// Agent sessions by keeper id (`claude:<session id>`), for resuming after a restart.
     private static let agentSessionsKey = "side.run-session-agents"
 
+    /// Every tab's Claude Code conversation on record, in any project.
+    static func rememberedClaudeSessions() -> Set<String> {
+        let map = HeronDefaults.store.dictionary(forKey: agentSessionsKey) as? [String: String] ?? [:]
+        return Set(map.values.filter { $0.hasPrefix("claude:") }.map { String($0.dropFirst("claude:".count)) })
+    }
+
     func agentSession(forKeeper id: String) -> String? {
         let map = HeronDefaults.store.dictionary(forKey: Self.agentSessionsKey) as? [String: String] ?? [:]
         guard let value = map[id], value.hasPrefix("claude:") else { return nil }

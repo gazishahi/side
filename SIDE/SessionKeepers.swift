@@ -234,6 +234,25 @@ enum SessionKeepers {
         return rerunnable.contains(program) ? .run(line) : .offer(line)
     }
 
+    /// Conversations handed to a recovered tab this launch, so two tabs don't take the same one.
+    @MainActor static var claimedClaudeSessions: Set<String> = []
+
+    /// For a recovered tab running Claude Code with no session id of its own: the newest
+    /// conversation in its folder that no other tab has, in place of `claude --continue`, which
+    /// gave every such tab the folder's latest, the same one (the owner, 2026-11-28).
+    static func unclaimedClaudeSession(in directory: String, claimed: Set<String>) -> String? {
+        let config = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+        // Claude Code's name for a folder: its path with every other character a dash.
+        let name = String(directory.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" })
+        let folder = config.appendingPathComponent("projects").appendingPathComponent(name)
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return files.filter { $0.pathExtension == "jsonl" }
+            .map { ($0.deletingPathExtension().lastPathComponent, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+            .sorted { $0.1 > $1.1 }
+            .first { !claimed.contains($0.0) }?.0
+    }
+
     /// Whether Claude Code has a transcript for `session`: `<config>/projects/*/<session>.jsonl`,
     /// with the config directory `CLAUDE_CONFIG_DIR` or `~/.claude`. Only looked at, never read.
     static func claudeTranscriptExists(_ session: String) -> Bool {
