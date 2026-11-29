@@ -258,6 +258,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command.hasPrefix("think-send ") { shell.thinkSendForTesting(String(command.dropFirst(11))) }
                     if command.hasPrefix("stage ") { shell.showStageForTesting(String(command.dropFirst(6))) }
                     if command == "toggle-preview" { shell.toggleMarkdownPreviewForTesting() }
+                    // Where a click on the preview lands: each letter's place, clicked through the
+                    // window as the mouse is, against the letter drawn there.
+                    if command == "preview-hit" { FileHandle.standardError.write(Data("[preview-hit] \(shell.makeForTesting.previewHitsForTesting)\n".utf8)) }
                     if command == "switcher" { shell.toggleTrackPopover(nil) }
                     if command == "projects" { shell.toggleProjectSwitcher() }
                     // The switcher open: "switcher-type <text>", "switcher-key down|up|left|right|return", its layout.

@@ -2283,27 +2283,19 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
                 }
                 let previewed = self.rememberedPreviews(forProject: memoryRoot)
                 if !remembered.isEmpty {
-                    // Opened in the remembered order, one after another, so the tab strip comes
-                    // back arranged the way the user left it: opened all at once, each landed when
-                    // its file had been read, in no order, and the one to select wasn't open yet
-                    // when it was looked for (2026-11-28). Selection is applied afterwards by
-                    // *switching* to the tab rather than opening it last, which would reorder them.
+                    // Every file read at once, then the tabs put in the remembered order and the
+                    // remembered one selected once the last is open. Opened at once and left as
+                    // they landed, they came back in the order their files were read, and the one
+                    // to select wasn't open yet when it was looked for; opened one after another,
+                    // many tabs or one large file held up the rest (2026-11-28). Selection is
+                    // applied by *switching* to the tab, which keeps the order.
                     self.isRestoringTabs = true
-                    func restore(_ rest: ArraySlice<URL>) {
-                        guard self.focusedRoot == root else { self.isRestoringTabs = false; return }
-                        guard let url = rest.first else {
-                            self.isRestoringTabs = false
-                            // A file opened meanwhile (from Finder, as Side started) stays in front.
-                            if let active = opened ?? self.lastFile(forProject: memoryRoot),
-                               let position = self.openTabs.firstIndex(where: { $0.url.path == active.path }) {
-                                self.switchToTab(position)
-                            }
-                            // Written once, at the end: the per-open saves are suppressed while
-                            // restoring, so a crash mid-restore can't persist a half-restored set.
-                            self.rememberOpenTabs(forProject: memoryRoot)
-                            return
-                        }
-                        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+                    // Read now: each open below records itself as the last file, and the one read
+                    // last took the selection from the one left in front.
+                    let front = opened ?? self.lastFile(forProject: memoryRoot)
+                    var waiting = remembered.count
+                    let order = remembered.map { $0.standardizedFileURL.resolvingSymlinksInPath().path }
+                    for (url, path) in zip(remembered, order) {
                         self.open(url) { [weak self] in
                             guard let self else { return }
                             // A Markdown file left showing its preview shows it again.
@@ -2313,10 +2305,22 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
                                 self.openTabs[index].isPreviewingMarkdown = true
                                 if index == self.activeTabIndex { self.loadActiveTabIntoEditor() }
                             }
-                            restore(rest.dropFirst())
+                            waiting -= 1
+                            guard waiting == 0 else { return }
+                            self.isRestoringTabs = false
+                            guard self.focusedRoot == root else { return }
+                            self.arrangeRestoredTabs(in: order)
+                            // A file opened meanwhile (from Finder, as Side started) stays in front.
+                            if let active = front,
+                               let position = self.openTabs.firstIndex(where: { $0.url.path == active.path }) {
+                                self.switchToTab(position)
+                                self.rememberLastFile(active, forProject: memoryRoot)
+                            }
+                            // Written once, at the end: the per-open saves are suppressed while
+                            // restoring, so a crash mid-restore can't persist a half-restored set.
+                            self.rememberOpenTabs(forProject: memoryRoot)
                         }
                     }
-                    restore(remembered[...])
                 } else if self.revealsExplorerWhenEmpty, self.openTabs.isEmpty, self.view.window?.isKeyWindow == true {
                     // No remembered file in a window just opened — a fully blank canvas isn't a
                     // good first impression. Surface the file tree instead so there's immediately
@@ -2769,6 +2773,24 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
     // MARK: - Markdown preview
 
     func toggleMarkdownPreviewForTesting() { toggleMarkdownPreview() }
+    /// For a few letters on screen: the one drawn there, and the one a click there finds.
+    var previewHitsForTesting: String {
+        let view = markdownPreviewView
+        guard let window = view.window, let layout = view.layoutManager, let container = view.textContainer, let length = view.textStorage?.length, length > 0 else { return "no preview" }
+        let origin = view.textContainerOrigin
+        let visible = layout.glyphRange(forBoundingRect: view.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+        let picks = [0.1, 0.3, 0.5, 0.7].map { visible.location + Int(Double(visible.length) * $0) }
+        let hits = picks.map { glyph -> String in
+            let rect = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+            let inView = NSPoint(x: rect.midX + origin.x, y: rect.midY + origin.y)
+            // As a click: the window's point, into the view, as mouseDown converts it.
+            let clicked = view.convert(view.convert(inView, to: nil), from: nil)
+            let found = view.characterIndexForInsertion(at: clicked)
+            let screenFound = view.characterIndex(for: window.convertPoint(toScreen: view.convert(inView, to: nil)))
+            return "\(layout.characterIndexForGlyph(at: glyph))->\(found)/\(screenFound)"
+        }
+        return "origin=\(origin) inset=\(view.textContainerInset) frame=\(view.frame) container=\(container.size.width) " + hits.joined(separator: " ")
+    }
     var markdownPreviewShownForTesting: Bool { !markdownPreviewScroll.isHidden }
     var markdownPreviewForTesting: NSTextView { markdownPreviewView }
     /// "shown=true pages=3 page=2 find=1 of 3 marked=3 replace=false"
@@ -3297,6 +3319,17 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
 
     var tabStripForTesting: TabStrip { tabStrip }
     var openTabTitlesForTesting: [String] { openTabs.map { $0.url.lastPathComponent } }
+
+    /// Restored tabs into the remembered order; any other tab (opened meanwhile) after them.
+    private func arrangeRestoredTabs(in order: [String]) {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let activeID = activeTabIndex.flatMap { openTabs.indices.contains($0) ? openTabs[$0].id : nil }
+        let arranged = openTabs.enumerated().sorted { (rank[$0.element.url.path] ?? order.count + $0.offset, $0.offset) < (rank[$1.element.url.path] ?? order.count + $1.offset, $1.offset) }.map(\.element)
+        guard arranged.map(\.id) != openTabs.map(\.id) else { return }
+        openTabs = arranged
+        if let activeID { activeTabIndex = openTabs.firstIndex(where: { $0.id == activeID }) }
+        rebuildTabBar()
+    }
 
     /// A tab dragged to a new place: the model follows the strip, the active file with it.
     private func moveTab(from: Int, to: Int) {

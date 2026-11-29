@@ -248,4 +248,22 @@ final class MarkdownPreviewTests: XCTestCase {
             }
         }
     }
+
+    /// The preview's text takes the keyboard once clicked (⇧-arrows extend a selection) and has
+    /// a right-click menu with Copy.
+    @MainActor
+    func testThePreviewTakesTheKeyboardAndHasAMenu() throws {
+        let view = MarkdownPreviewTextView.make()
+        view.isEditable = false
+        view.isSelectable = true
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 400)
+        view.textStorage?.setAttributedString(NSAttributedString(string: "Some words to select"))
+        XCTAssertTrue(view.acceptsFirstResponder)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(view.menu(for: event))
+        XCTAssertTrue(menu.items.contains { $0.action == #selector(NSText.copy(_:)) }, menu.items.map(\.title).description)
+        view.setSelectedRange(NSRange(location: 0, length: 4))
+        view.moveRightAndModifySelection(nil)
+        XCTAssertEqual(view.selectedRange().length, 5, "⇧→ extends it")
+    }
 }

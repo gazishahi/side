@@ -699,6 +699,11 @@ final class FileExplorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelega
             add("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting(several.map(\.url)) }
             add("Copy Paths") { Self.copy(several.map(\.url.path).joined(separator: "\n")) }
             menu.addItem(.separator())
+            // In the folder of the one clicked, as with a single file.
+            let folder = (clickedNode ?? several.first).flatMap { $0.isDirectory ? $0 : $0.parent } ?? rootNode
+            add("New File") { [weak self] in self?.create(folder: false, in: folder) }
+            add("New Folder") { [weak self] in self?.create(folder: true, in: folder) }
+            menu.addItem(.separator())
             add("Move \(several.count) Items to Trash") { [weak self] in self?.trash(several) }
             return
         }
