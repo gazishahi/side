@@ -831,6 +831,7 @@ final class RunWorkspaceViewController: NSViewController {
             let terminalView = session.viewController.terminalView
             item.preview = { [weak terminalView] in terminalView?.snapshotImage() }
             item.menu = sessionMenu(for: session.id)
+            terminalView.menu = terminalMenu(for: session.id, surface: terminalView)
             return item
         }
         tabStrip.reload(items, active: activeSessionIndex)
@@ -854,6 +855,19 @@ final class RunWorkspaceViewController: NSViewController {
         menu.addItem(NSMenuItem.separator())
         let all = menu.addItem(withTitle: "Running Terminals\u{2026}", action: #selector(AppDelegate.showRunningTerminals), keyEquivalent: "")
         all.target = NSApp.delegate as? AppDelegate
+        return menu
+    }
+
+    /// The terminal's own right-click menu (the owner, 2026-11-28: "no right click menu on
+    /// Terminal?"): the edit actions on its text, then the tab's.
+    private func terminalMenu(for id: UUID, surface: NSView) -> NSMenu {
+        let menu = NSMenu()
+        for (title, action) in [("Copy", #selector(NSText.copy(_:))), ("Paste", #selector(NSText.paste(_:))), ("Select All", #selector(NSText.selectAll(_:)))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = surface
+        }
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(withTitle: "New Terminal", action: #selector(newSession), keyEquivalent: "").target = self
+        for item in sessionMenu(for: id).items { menu.addItem(item.copy() as! NSMenuItem) }
         return menu
     }
 
