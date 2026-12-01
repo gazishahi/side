@@ -353,6 +353,43 @@ final class EditorParityTests: XCTestCase {
                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
     }
 
+    /// A card is filled below short content with the colour of the content's bottom edge, not
+    /// with whatever one pixel in its corner is: a clear (translucent) editor's change bar there
+    /// made a Swift tab's card green (the owner, 2026-12-01).
+    func testACardIsntFilledFromAChangeBarInItsCorner() throws {
+        let green = NSColor(srgbRed: 0.2, green: 0.75, blue: 0.3, alpha: 1)
+        let dark = NSColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 1)
+        func content(background: NSColor?) -> NSImage {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 200, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            NSColor.clear.set()
+            NSRect(x: 0, y: 0, width: 200, height: 40).fill(using: .copy)
+            background?.setFill()
+            if background != nil { NSRect(x: 0, y: 0, width: 200, height: 40).fill() }
+            green.setFill()
+            NSRect(x: 0, y: 0, width: 4, height: 40).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            let image = NSImage(size: NSSize(width: 200, height: 40))
+            image.addRepresentation(rep)
+            return image
+        }
+        func fill(of content: NSImage) throws -> NSColor {
+            let card = TabChipView.miniWindow(content: content, size: NSSize(width: 200, height: 200 + TabDragOverlay.titleBarHeight))
+            let rep = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(card.tiffRepresentation)))
+            return try XCTUnwrap(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh - 4)?.usingColorSpace(.sRGB))
+        }
+        func near(_ a: NSColor, _ b: NSColor) -> Bool {
+            let b = b.usingColorSpace(.sRGB)!
+            return abs(a.redComponent - b.redComponent) < 0.03 && abs(a.greenComponent - b.greenComponent) < 0.03 && abs(a.blueComponent - b.blueComponent) < 0.03
+        }
+        XCTAssertFalse(near(try fill(of: content(background: nil)), green), "a clear editor's card isn't green")
+        XCTAssertNil(TabChipView.background(of: content(background: nil)), "nothing to carry on below a clear editor")
+        let carried = try XCTUnwrap(TabChipView.background(of: content(background: dark)), "an opaque editor's own background carries on below")
+        XCTAssertTrue(near(carried, dark))
+    }
+
     /// Direction 03 §4.2: a tab lifts after 3 pt in any direction, follows the pointer along the
     /// strip as its neighbours make way, stretches across the strip's edge, tears into a big card
     /// past it, comes back a chip over the strip, and sets down where it's dropped.

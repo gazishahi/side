@@ -1592,10 +1592,7 @@ final class TabChipView: NSView, PointerHoverSyncing {
         return NSImage(size: body, flipped: false) { rect in
             DS.Color.raised.setFill()
             rect.fill()
-            // Only an opaque corner: a translucent stage's is clear, and its colour channels
-            // are nothing to fill with.
-            if let rep = content.representations.first as? NSBitmapImageRep ?? content.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)),
-               let below = rep.colorAt(x: 2, y: rep.pixelsHigh - 2), below.alphaComponent > 0.99 {
+            if let below = background(of: content) {
                 below.setFill()
                 rect.fill()
             }
@@ -1606,6 +1603,26 @@ final class TabChipView: NSView, PointerHoverSyncing {
                          operation: .sourceOver, fraction: 1)
             return true
         }
+    }
+
+    /// The colour the content's bottom edge is, to carry on below it: the one most of the bottom
+    /// row agrees on, opaque. Nil when no colour holds most of it: a translucent stage's edge is
+    /// clear, and one pixel isn't enough (the owner, 2026-12-01: a Swift tab's card came out
+    /// green, filled from the change bar in the bottom-left corner of a clear editor).
+    static func background(of content: NSImage) -> NSColor? {
+        guard let rep = content.representations.first as? NSBitmapImageRep ?? content.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)),
+              rep.pixelsWide > 0, rep.pixelsHigh > 1 else { return nil }
+        let samples = 11
+        let colors = (0..<samples).compactMap { index -> NSColor? in
+            let x = Int(CGFloat(rep.pixelsWide - 1) * CGFloat(index + 1) / CGFloat(samples + 1))
+            return rep.colorAt(x: x, y: rep.pixelsHigh - 2)?.usingColorSpace(.sRGB)
+        }.filter { $0.alphaComponent > 0.99 }
+        func near(_ a: NSColor, _ b: NSColor) -> Bool {
+            abs(a.redComponent - b.redComponent) < 0.02 && abs(a.greenComponent - b.greenComponent) < 0.02 && abs(a.blueComponent - b.blueComponent) < 0.02
+        }
+        let best = colors.max { a, b in colors.filter { near($0, a) }.count < colors.filter { near($0, b) }.count }
+        guard let best, colors.filter({ near($0, best) }).count * 3 >= samples * 2 else { return nil }
+        return best
     }
 
     /// The title alone, whole (up to `TabDragOverlay.maxTitleWidth`): the layer that travels
