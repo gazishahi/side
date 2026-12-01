@@ -86,6 +86,20 @@ final class SessionRegistryTests: XCTestCase {
         XCTAssertFalse(SessionRegistry.mayAskClaude, "a test never runs the developer's Claude Code")
     }
 
+    /// 2026-12-01, the owner: Side lagged the whole Mac. Among the causes, Side started a whole
+    /// Claude Code (`claude agents --json`: 160 MB, 0.3 s) every ten seconds, whatever was going
+    /// on, on a Mac 14 GB into swap. Now: only while Side is in front, at most once a minute,
+    /// and at once when asked (the session switcher opening).
+    func testClaudeIsAskedRarelyAndOnlyWhileSideIsInFront() {
+        let now = Date()
+        typealias R = SessionRegistry
+        XCTAssertFalse(R.shouldAskClaude(now: now, lastAsked: .distantPast, active: false, asked: false), "in the background, never")
+        XCTAssertTrue(R.shouldAskClaude(now: now, lastAsked: .distantPast, active: true, asked: false))
+        XCTAssertFalse(R.shouldAskClaude(now: now, lastAsked: now.addingTimeInterval(-10), active: true, asked: false), "not every ten seconds")
+        XCTAssertTrue(R.shouldAskClaude(now: now, lastAsked: now.addingTimeInterval(-61), active: true, asked: false), "once a minute")
+        XCTAssertTrue(R.shouldAskClaude(now: now, lastAsked: now.addingTimeInterval(-2), active: true, asked: true), "the switcher asks now")
+    }
+
     /// The switcher: what needs you, then what's working, then the rest; plain shells at their
     /// prompt left out; a search matches title, program, branch, project or what it said.
     func testTheSwitcherGroupsAndFinds() {

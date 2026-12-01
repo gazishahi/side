@@ -1485,6 +1485,7 @@ final class ShellViewController: NSViewController {
         if projectSwitcher != nil { closeProjectSwitcher() }
         makeVC.hideFileExplorer()
         SessionRegistry.shared.refresh()
+        SessionRegistry.shared.lookAroundNow()
         let overlay = SessionSwitcherOverlay(frame: view.bounds)
         overlay.autoresizingMask = [.width, .height]
         overlay.placePanel = { [weak self, weak overlay] size in

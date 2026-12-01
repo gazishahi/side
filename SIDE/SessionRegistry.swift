@@ -110,8 +110,8 @@ final class SessionRegistry {
 
     private init() {}
 
-    /// Starts watching: terminal changes and status reports at once, checkouts and Claude's
-    /// background sessions every ten seconds.
+    /// Starts watching: terminal changes and status reports at once; checkouts every ten seconds
+    /// and Claude's own list at most once a minute, both only while Side is in front.
     func start() {
         guard timer == nil else { return }
         HookInbox.shared.start()
@@ -121,10 +121,26 @@ final class SessionRegistry {
             })
         }
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.lookAround() }
+            MainActor.assumeIsolated { if NSApp.isActive { self?.lookAround() } }
         }
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookAround() }
+        })
         lookAround()
     }
+
+    /// Looks now, Claude's list included: the session switcher opening.
+    func lookAroundNow() { lookAround(asked: true) }
+
+    /// When Claude's list is worth a whole Claude Code process (`claude agents --json`, about
+    /// 160 MB and 0.3 s): asked for (the switcher), or Side in front and a minute since the last.
+    /// Every ten seconds, whatever was happening, was a steady cost on a Mac short of memory
+    /// (the owner, 2026-12-01). Hooks keep the sessions in Side's own terminals current between.
+    nonisolated static func shouldAskClaude(now: Date, lastAsked: Date, active: Bool, asked: Bool) -> Bool {
+        asked || (active && now.timeIntervalSince(lastAsked) >= claudeInterval)
+    }
+    nonisolated static let claudeInterval: TimeInterval = 60
+    private var lastAskedClaude: Date = .distantPast
 
     /// One rebuild per burst of terminal events.
     func scheduleRefresh() {
@@ -224,11 +240,12 @@ final class SessionRegistry {
     }
 
     /// Off the main thread: every open project's checkouts, and Claude's background sessions.
-    private func lookAround() {
+    private func lookAround(asked: Bool = false) {
         guard !looking else { return }
         looking = true
         let roots = ProjectContextRegistry.openContexts().map(\.projectRoot)
-        let asksClaude = Self.mayAskClaude
+        let asksClaude = Self.mayAskClaude && Self.shouldAskClaude(now: Date(), lastAsked: lastAskedClaude, active: NSApp.isActive, asked: asked)
+        if asksClaude { lastAskedClaude = Date() }
         DispatchQueue.global(qos: .utility).async {
             var found: [String: [Checkout]] = [:]
             for root in roots {
@@ -240,7 +257,8 @@ final class SessionRegistry {
                 MainActor.assumeIsolated {
                     self.looking = false
                     self.checkouts = found
-                    self.claudeSessions = claude
+                    // Kept between asks: not asking isn't hearing that none are running.
+                    if asksClaude { self.claudeSessions = claude }
                     self.refresh()
                 }
             }
