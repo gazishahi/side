@@ -19,6 +19,10 @@ final class ReviewQueueRail: NSView {
     var onSelect: ((Int?) -> Void)?
     /// One of the chosen item's files: bring it up in the diff.
     var onSelectPath: ((String) -> Void)?
+    /// The file at the top of the diff: its row under the chosen item shows selected.
+    var currentPath: String? {
+        didSet { for row in stack.arrangedSubviews.compactMap({ $0 as? QueueFileRow }) { row.isCurrent = row.path == currentPath } }
+    }
 
     private let title = NSTextField(labelWithString: "TO REVIEW")
     private let stack = NSStackView()
@@ -81,7 +85,12 @@ final class ReviewQueueRail: NSView {
             })
             guard chosen else { continue }
             for path in item.paths {
-                add(QueueFileRow(path: path) { [weak self] in self?.onSelectPath?(path) })
+                let row = QueueFileRow(path: path) { [weak self] in
+                    self?.currentPath = path
+                    self?.onSelectPath?(path)
+                }
+                row.isCurrent = path == currentPath
+                add(row)
             }
         }
         let divider = NSBox()
@@ -101,19 +110,53 @@ final class ReviewQueueRail: NSView {
     }
 
     var titlesForTesting: [String] { items.map(\.title) }
+    /// Each row as "name=selected|hovered|none", top to bottom.
+    var rowCapsulesForTesting: [String] { stack.arrangedSubviews.compactMap { $0 as? CapsuleRow }.map { "\($0.name)=\($0.capsule)" } }
+    func hoverForTesting(_ name: String) { stack.arrangedSubviews.compactMap { $0 as? CapsuleRow }.first { $0.name == name }?.isHovered = true }
 }
 
-/// One entry: its mark, what it is, and a line about it; the selected capsule when chosen.
-private final class QueueRow: NSView {
-    private let action: () -> Void
+/// A row that's clicked: the selected capsule when it's the current one, a fainter one under the
+/// pointer (the owner, 2026-12-01: the rows had no hover, and a file row no selection).
+private class CapsuleRow: NSView {
+    let name: String
+    var isCurrent = false { didSet { if isCurrent != oldValue { applyFill() } } }
+    fileprivate(set) var isHovered = false { didSet { if isHovered != oldValue { applyFill() } } }
+    var capsule: String { isCurrent ? "selected" : isHovered ? "hovered" : "none" }
 
-    init(title: String, detail: String, icon: NSImage?, selected: Bool, action: @escaping () -> Void) {
-        self.action = action
+    init(name: String) {
+        self.name = name
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.cornerRadius = DS.Radius.control + 2
-        if selected { bindLayerBackground(DS.Color.selectedCapsule) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyFill() {
+        if isCurrent { bindLayerBackground(DS.Color.selectedCapsule) } else if isHovered { bindLayerBackground(DS.Color.hoverCapsule) } else { unbindLayerBackground() }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func isAccessibilitySelected() -> Bool { isCurrent }
+}
+
+/// One entry: its mark, what it is, and a line about it; the selected capsule when chosen.
+private final class QueueRow: CapsuleRow {
+    private let action: () -> Void
+
+    init(title: String, detail: String, icon: NSImage?, selected: Bool, action: @escaping () -> Void) {
+        self.action = action
+        super.init(name: title)
+        isCurrent = selected
+        applyFill()
         let image = NSImageView(image: icon ?? NSImage())
         image.translatesAutoresizingMaskIntoConstraints = false
         image.contentTintColor = .secondaryLabelColor
@@ -157,14 +200,22 @@ private final class QueueRow: NSView {
 }
 
 /// A file of the chosen entry, indented under it.
-private final class QueueFileRow: NSView {
+private final class QueueFileRow: CapsuleRow {
+    let path: String
     private let action: () -> Void
+    private let label: NSTextField
+
+    override func applyFill() {
+        super.applyFill()
+        label.textColor = isCurrent ? .labelColor : .secondaryLabelColor
+    }
 
     init(path: String, action: @escaping () -> Void) {
+        self.path = path
         self.action = action
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        let name = NSTextField(labelWithString: (path as NSString).lastPathComponent)
+        label = NSTextField(labelWithString: (path as NSString).lastPathComponent)
+        super.init(name: (path as NSString).lastPathComponent)
+        let name = label
         name.font = DS.Text.caption()
         name.textColor = .secondaryLabelColor
         name.lineBreakMode = .byTruncatingMiddle

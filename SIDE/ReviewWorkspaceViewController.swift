@@ -399,7 +399,12 @@ final class ReviewWorkspaceViewController: NSViewController {
 
         rail.onSelect = { [weak self] index in self?.diffViewer.scrollToFile(index) }
         rail.onToggleViewed = { [weak self] index, viewed in self?.setViewed(index, viewed) }
-        diffViewer.onTopFileChange = { [weak self] index in self?.rail.follow(index) }
+        diffViewer.onTopFileChange = { [weak self] index in
+            guard let self else { return }
+            self.rail.follow(index)
+            let files = self.diffViewer.diff.files
+            self.queueRail.currentPath = files.indices.contains(index) ? files[index].path : nil
+        }
     }
 
     @objc private func foldAllTapped() {

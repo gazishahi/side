@@ -216,4 +216,30 @@ final class ReviewLayoutTests: XCTestCase {
         rail.items[4].viewed = true
         XCTAssertEqual(rail.progressText, "2 of 5 viewed")
     }
+
+    /// Changes' lists show where the pointer is and which file is up (the owner, 2026-12-01):
+    /// the files list with Side's capsules, which stay when the diff has focus; the queue's
+    /// rows with a hover, and the file at the top of the diff selected under its entry.
+    func testChangesListsShowHoverAndTheSelectedFile() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: ReviewFileRail.width, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let rail = ReviewFileRail()
+        window.contentView = rail
+        rail.items = (0..<3).map { ReviewFileRail.Item(path: "Sources/f\($0).swift", added: 1, removed: 0, isNew: false, isDeleted: false, viewed: false) }
+        window.layoutIfNeeded()
+        rail.tableForTesting.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        let rows = try (0..<3).map { try XCTUnwrap(rail.tableForTesting.rowView(atRow: $0, makeIfNecessary: true) as? DS.SelectionRowView, "Side's capsule rows") }
+        rows[2].hoverForTesting(true)
+        XCTAssertEqual(rows.map(\.capsuleForTesting), ["none", "selected", "hovered"])
+        XCTAssertFalse(rows[1].isEmphasized, "the same capsule whether or not the list has focus")
+
+        let queue = ReviewQueueRail()
+        queue.items = [.init(title: "Fix login", detail: "Finished", icon: nil, paths: ["Sources/a.swift", "Sources/b.swift"]),
+                       .init(title: "Your edits", detail: "", icon: nil, paths: ["c.swift"])]
+        XCTAssertEqual(queue.rowCapsulesForTesting, ["Fix login=selected", "a.swift=none", "b.swift=none", "Your edits=none", "Whole branch=none"])
+        queue.currentPath = "Sources/b.swift"
+        queue.hoverForTesting("Your edits")
+        XCTAssertEqual(queue.rowCapsulesForTesting, ["Fix login=selected", "a.swift=none", "b.swift=selected", "Your edits=hovered", "Whole branch=none"])
+    }
 }

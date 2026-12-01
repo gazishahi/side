@@ -191,6 +191,10 @@ final class ReviewFileRail: NSView, NSTableViewDataSource, NSTableViewDelegate {
         return cell
     }
 
+    /// Side's capsules: the selected one for the file in view, a fainter one under the pointer.
+    /// The system's selection went grey whenever the diff had focus.
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DS.SelectionRowView(showsHover: true) }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !following, table.selectedRow >= 0 else { return }
         onSelect?(table.selectedRow)

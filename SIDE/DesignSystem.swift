@@ -1874,13 +1874,48 @@ extension DS {
     }
 
     final class SelectionRowView: NSTableRowView {
+        /// A fainter capsule under the pointer too, for a list that's clicked through (Changes'
+        /// files; the owner, 2026-12-01: no hover, and the selection hard to see).
+        private var showsHover = false
+        private var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
+
+        convenience init(showsHover: Bool) {
+            self.init(frame: .zero)
+            self.showsHover = showsHover
+        }
+
         override var isEmphasized: Bool { get { false } set {} }
+        override var isSelected: Bool { didSet { if isSelected != oldValue { needsDisplay = true } } }
+
         override func drawSelection(in dirtyRect: NSRect) {
             guard isSelected else { return }
-            Color.selectedCapsule.setFill()
+            fillCapsule(Color.selectedCapsule)
+        }
+
+        override func drawBackground(in dirtyRect: NSRect) {
+            super.drawBackground(in: dirtyRect)
+            if !isSelected, showsHover, isHovered { fillCapsule(Color.hoverCapsule) }
+        }
+
+        private func fillCapsule(_ color: NSColor) {
+            color.setFill()
             let rect = bounds.insetBy(dx: Spacing.m, dy: 1)
             NSBezierPath(roundedRect: rect, xRadius: Radius.control + 2, yRadius: Radius.control + 2).fill()
         }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            guard showsHover else { return }
+            trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+
+        override func mouseEntered(with event: NSEvent) { isHovered = true }
+        override func mouseExited(with event: NSEvent) { isHovered = false }
+
+        /// What's drawn under the row: "selected", "hovered" or "none".
+        var capsuleForTesting: String { isSelected ? "selected" : showsHover && isHovered ? "hovered" : "none" }
+        func hoverForTesting(_ on: Bool) { isHovered = on }
     }
 
     final class StatusDot: NSView {
