@@ -123,6 +123,37 @@ public final class SideToolServer: @unchecked Sendable {
 
     // MARK: MCP
 
+    // MARK: The app's own tools
+
+    /// A tool the app adds: it knows what this package can't (sessions, windows). Listed beside
+    /// Side's own to every agent, run on the main thread.
+    public struct AppTool: Sendable {
+        public let name: String
+        public let description: String
+        public let properties: [String: JSONValue]
+        public let required: [String]
+        public init(name: String, description: String, properties: [String: JSONValue] = [:], required: [String] = []) {
+            self.name = name
+            self.description = description
+            self.properties = properties
+            self.required = required
+        }
+    }
+
+    public typealias AppToolRunner = @MainActor @Sendable (_ name: String, _ input: JSONValue, _ registration: Registration) -> (text: String, isError: Bool)
+    private var appTools: [AppTool] = []
+    private var appToolRunner: AppToolRunner?
+
+    /// Sets the app's tools (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2).
+    public func setAppTools(_ tools: [AppTool], run: @escaping AppToolRunner) {
+        lock.withLock {
+            appTools = tools
+            appToolRunner = run
+        }
+    }
+
+    public var appToolNames: [String] { lock.withLock { appTools.map(\.name) } }
+
     // MARK: Agents in any terminal
 
     /// Turns the folder an agent in a terminal works in into its registration: the project open
@@ -216,6 +247,11 @@ public final class SideToolServer: @unchecked Sendable {
                     tools.append(["name": spec.name, "description": spec.description, "inputSchema": Self.plain(spec.inputSchema)])
                 }
             }
+            for tool in lock.withLock({ appTools }) {
+                var schema: [String: Any] = ["type": "object", "properties": tool.properties.mapValues(Self.plain)]
+                if !tool.required.isEmpty { schema["required"] = tool.required }
+                tools.append(["name": tool.name, "description": tool.description, "inputSchema": schema])
+            }
             result(["tools": tools])
         case "tools/call" where registration.coordination != nil && CoordinationBridge.toolSpecs().contains(where: { $0.name == params["name"] as? String }):
             guard let bridge = registration.coordination, let name = params["name"] as? String else { return }
@@ -250,6 +286,13 @@ public final class SideToolServer: @unchecked Sendable {
                     let outcome = bridge.run(name, input: input) ?? ("Unknown tool.", true)
                     text(outcome.output, outcome.isError)
                 }
+            }
+        case "tools/call" where lock.withLock({ appTools.contains { $0.name == params["name"] as? String } }):
+            guard let name = params["name"] as? String, let run = lock.withLock({ appToolRunner }) else { return failure(-32602, "Unknown tool.") }
+            let input = Self.jsonValue(params["arguments"] ?? [String: Any]())
+            DispatchQueue.main.async {
+                let outcome = MainActor.assumeIsolated { run(name, input, registration) }
+                result(["content": [["type": "text", "text": outcome.text]], "isError": outcome.isError])
             }
         case "tools/call":
             guard let name = params["name"] as? String, Self.tools.contains(where: { $0.name == name }) else {

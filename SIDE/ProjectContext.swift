@@ -303,10 +303,92 @@ extension ProjectContextRegistry {
         })
     }
 
+    // MARK: The app's tools (phase 2b)
+
+    struct ToolRefusal: Error, Equatable {
+        let message: String
+    }
+
+    /// The open project an agent's folder belongs to, if any.
+    static func project(holding folder: URL) -> ProjectContext? {
+        let path = folder.standardizedFileURL.path
+        return openContexts()
+            .filter { let root = $0.projectRoot.standardizedFileURL.path; return path == root || path.hasPrefix(root + "/") }
+            .max { $0.projectRoot.path.count < $1.projectRoot.path.count }
+    }
+
+    /// Side's tools that need the app, offered to every agent beside Side's own.
+    static func installAppTools() {
+        SideToolServer.shared.setAppTools([
+            .init(name: "list_sessions",
+                  description: "The sessions in this project as Side sees them: each terminal's program (Claude Code, a dev server, a shell) and each agent, with its state (working, needs the person, finished, failed, idle), its branch, its folder and what it last said. Read-only. Use it to see what else is working here before you start something that might collide, or to find the session the person means."),
+            .init(name: "open_file",
+                  description: "Shows the person a file of this project in Side's editor, at a line if you give one. Use it when they ask to see something, or to point them at what you mean. It changes nothing in the file. Paths outside the project are refused.",
+                  properties: [
+                    "path": .object(["type": .string("string"), "description": .string("The file: relative to the folder you work in, or absolute inside the project.")]),
+                    "line": .object(["type": .string("integer"), "description": .string("The line to show, counting from 1. Optional.")]),
+                  ], required: ["path"]),
+        ]) { name, input, registration in
+            runAppTool(name, input: input, registration: registration)
+        }
+    }
+
+    static func runAppTool(_ name: String, input: JSONValue, registration: SideToolServer.Registration) -> (text: String, isError: Bool) {
+        let folder = registration.root ?? URL(fileURLWithPath: NSHomeDirectory())
+        let context = project(holding: folder)
+        switch name {
+        case "list_sessions":
+            guard let context else { return ("Side has no project open for this folder, so it knows of no sessions here.", false) }
+            SessionRegistry.shared.refresh()
+            return (sessionsText(SessionRegistry.shared.sessions, project: context.projectRoot), false)
+        case "open_file":
+            guard let context else { return ("Side has no project open for this folder. Ask the person to open it in Side first.", true) }
+            guard case .object(let object) = input, case .string(let path)? = object["path"] else { return ("open_file needs a path.", true) }
+            let line: Int? = { if case .number(let value)? = object["line"], value >= 1 { return Int(value) }; return nil }()
+            switch fileToOpen(path, workingIn: folder, project: context.projectRoot) {
+            case .failure(let refusal): return (refusal.message, true)
+            case .success(let url):
+                AppDelegate.shared?.revealProject(context.projectRoot) { $0.revealFile(url, line: line) }
+                return ("Shown in Side\u{2019}s editor: \(url.path)" + (line.map { ", line \($0)" } ?? "") + ".", false)
+            }
+        default:
+            return ("Unknown tool.", true)
+        }
+    }
+
+    /// One line per session of `project`, needs-you first; never another project's. What a
+    /// program said is untrusted, quoted.
+    static func sessionsText(_ sessions: [SessionRegistry.Session], project: URL) -> String {
+        let root = project.standardizedFileURL.path
+        let mine = sessions.filter { $0.project?.standardizedFileURL.path == root }.sorted { $0.state.rank < $1.state.rank }
+        guard !mine.isEmpty else { return "No sessions in this project." }
+        return mine.map { session in
+            var parts = [session.title, session.program.map(ProgramMarks.displayName) ?? "shell", session.state.word]
+            if let branch = session.checkout?.branch { parts.append("branch \(branch)") }
+            if let cwd = session.cwd { parts.append("in \(cwd)") }
+            if !session.message.isEmpty { parts.append("\u{201C}\(session.message)\u{201D}") }
+            return "- " + parts.joined(separator: " \u{00B7} ")
+        }.joined(separator: "\n")
+    }
+
+    /// The file an agent asked to show: relative to its folder or absolute, inside the project
+    /// (after resolving ".." and links), and a file that's there.
+    static func fileToOpen(_ path: String, workingIn folder: URL, project: URL) -> Result<URL, ToolRefusal> {
+        let given = path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)
+        let url = given.standardizedFileURL.resolvingSymlinksInPath()
+        let root = project.standardizedFileURL.resolvingSymlinksInPath().path
+        guard url.path.hasPrefix(root + "/") else { return .failure(.init(message: "\(path) isn\u{2019}t in this project, so Side won\u{2019}t open it.")) }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return .failure(.init(message: "There\u{2019}s no file at \(path).")) }
+        guard !isDirectory.boolValue else { return .failure(.init(message: "\(path) is a folder, not a file.")) }
+        return .success(url)
+    }
+
     /// Serves agents in any terminal while the person has Side's tools on (`ClaudeMCP`), and
     /// stops when they turn them off or Side quits.
     static func serveTerminalAgents(_ on: Bool) {
         let server = SideToolServer.shared
+        installAppTools()
         if on {
             server.terminalResolver = { folder in toolRegistration(forFolder: folder) }
             // Off the main thread: listening can take a moment, and launch doesn't wait for it.

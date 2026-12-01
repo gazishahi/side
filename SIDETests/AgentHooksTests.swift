@@ -300,4 +300,54 @@ final class AgentHooksTests: XCTestCase {
         let elsewhere = ProjectContextRegistry.toolRegistration(forFolder: "/tmp")
         XCTAssertEqual(elsewhere.root?.path, "/tmp", "no open project: the folder alone")
     }
+
+    /// `list_sessions`: the agent's own project's sessions, one line each, never another
+    /// project's; untrusted messages on their own, quoted.
+    func testListSessionsSaysWhoIsWorkingWhereInThisProjectOnly() {
+        typealias S = SessionRegistry.Session
+        let app = URL(fileURLWithPath: "/p/app"), other = URL(fileURLWithPath: "/p/other")
+        let sessions = [
+            S(id: "1", source: .terminal(UUID()), program: "claude", title: "Fix login", state: .needsYou(.permission), message: "Run swift test?",
+              cwd: "/p/app", project: app, checkout: .init(path: "/p/app", branch: "main", isMain: true), reportsItself: true),
+            S(id: "2", source: .terminal(UUID()), program: "npm", title: "dev server", state: .working(progress: nil), message: "",
+              cwd: "/p/app/web", project: app, checkout: nil, reportsItself: false),
+            S(id: "3", source: .terminal(UUID()), program: "claude", title: "Secret elsewhere", state: .idle, message: "",
+              cwd: "/p/other", project: other, checkout: nil, reportsItself: true),
+        ]
+        let text = ProjectContextRegistry.sessionsText(sessions, project: app)
+        XCTAssertTrue(text.contains("Fix login"))
+        XCTAssertTrue(text.contains("Needs permission"))
+        XCTAssertTrue(text.contains("branch main"))
+        XCTAssertTrue(text.contains("\u{201C}Run swift test?\u{201D}"))
+        XCTAssertTrue(text.contains("dev server"))
+        XCTAssertFalse(text.contains("Secret elsewhere"), "another project's sessions aren't this agent's business")
+        XCTAssertEqual(ProjectContextRegistry.sessionsText([], project: app), "No sessions in this project.")
+    }
+
+    /// `open_file`: a path in the project (relative to where the agent works, or absolute) opens;
+    /// anything outside it, a way out through "..", or a file that isn't there is refused.
+    func testOpenFileOnlyOpensFilesInTheProject() throws {
+        let project = folder.appendingPathComponent("app", isDirectory: true).resolvingSymlinksInPath()
+        let sources = project.appendingPathComponent("Sources", isDirectory: true)
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        try "x\n".write(to: sources.appendingPathComponent("A.swift"), atomically: true, encoding: .utf8)
+        try "secret\n".write(to: folder.appendingPathComponent("outside.txt"), atomically: true, encoding: .utf8)
+        func open(_ path: String) -> Result<URL, ProjectContextRegistry.ToolRefusal> {
+            ProjectContextRegistry.fileToOpen(path, workingIn: sources, project: project)
+        }
+        XCTAssertEqual(try open("A.swift").get().path, sources.appendingPathComponent("A.swift").path)
+        XCTAssertEqual(try open(sources.appendingPathComponent("A.swift").path).get().lastPathComponent, "A.swift")
+        XCTAssertThrowsError(try open("../../outside.txt").get(), "out through ..")
+        XCTAssertThrowsError(try open(folder.appendingPathComponent("outside.txt").path).get(), "outside the project")
+        XCTAssertThrowsError(try open("Missing.swift").get(), "not there")
+        XCTAssertThrowsError(try open(".").get(), "a folder isn't a file")
+    }
+
+    /// The app's tools are offered beside Side's own, to every agent.
+    func testTheAppsToolsAreOffered() {
+        ProjectContextRegistry.installAppTools()
+        let names = SideToolServer.shared.appToolNames
+        XCTAssertTrue(names.contains("list_sessions"))
+        XCTAssertTrue(names.contains("open_file"))
+    }
 }

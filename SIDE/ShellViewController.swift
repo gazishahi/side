@@ -1390,9 +1390,9 @@ final class ShellViewController: NSViewController {
     func selectTrackForTesting(_ branch: String) { tracksVC.selectForTesting(branch: branch) }
 
     /// A tab torn out of another window landing here — jump to Make and show that file.
-    func revealFile(_ url: URL) {
+    func revealFile(_ url: URL, line: Int? = nil) {
         show(.make)
-        makeVC.revealFile(url, line: nil)
+        makeVC.revealFile(url, line: line)
     }
 
     /// side://run/<id>: brings this window to Run, on the tab with that keeper session, if this
