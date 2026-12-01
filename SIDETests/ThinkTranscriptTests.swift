@@ -167,6 +167,59 @@ for line in sys.stdin:
         XCTAssertEqual(agy.displayName, "Antigravity")
     }
 
+    /// 2026-12-01, the owner: switching projects slowed the whole Mac. A sample of Side 0.8.3
+    /// showed its main thread rebuilding Agent's branch panel, every changed file's row, once for
+    /// each terminal change (a switch changes every terminal), with Agent not even on screen.
+    /// A burst is one refresh; off screen, none, until Agent is back.
+    func testTheBranchPanelDoesntRebuildForEachTerminalChangeOrOffScreen() throws {
+        let track = try makeTrack()
+        context.trackStore.setHarness(agent.id, forTrackKey: track.branchName)
+        let think = ThinkWorkspaceViewController()
+        var tick = 0
+        let rootPath = root.path
+        think.branchPanelInputs = {
+            tick += 1
+            return .init(cwd: rootPath, branch: track.branchName, base: "main",
+                         terminals: [.init(id: UUID(), title: "zsh \(tick)", program: nil, state: .idle, word: "")], checkpoints: [])
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1600, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let container = NSView(frame: window.contentRect(forFrameRect: window.frame))
+        window.contentView = container
+        think.view.frame = container.bounds
+        container.addSubview(think.view)
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        window.orderFront(nil)
+        think.showBranchPanel()
+        waitUntil(1.5) { false }
+        func burst() { for _ in 0..<30 { NotificationCenter.default.post(name: TerminalSessionManager.didChangeNotification, object: nil) } }
+
+        let settled = think.branchPanelRebuildsForTesting
+        burst()
+        waitUntil(0.6) { false }
+        XCTAssertLessThanOrEqual(think.branchPanelRebuildsForTesting - settled, 1, "a burst is one rebuild")
+
+        think.view.removeFromSuperview()
+        let offStage = think.branchPanelRebuildsForTesting
+        burst()
+        waitUntil(0.6) { false }
+        XCTAssertEqual(think.branchPanelRebuildsForTesting, offStage, "off the stage: nothing rebuilt")
+        let ticksBefore = tick
+        container.addSubview(think.view)
+        waitUntil(1.5) { false }
+        XCTAssertGreaterThan(tick, ticksBefore, "back on the stage, it catches up")
+    }
+
+    /// A huge diff can't make a thousand rows: the first hundred, then how many more, in Changes.
+    func testTheBranchPanelListsAHundredFilesAndCountsTheRest() {
+        let panel = AgentBranchPanel()
+        let files = (0..<1000).map { AgentBranchPanel.FileChange(path: "Sources/f\($0).swift", added: 1, removed: 0) }
+        panel.show(.init(branch: "b", base: "main", files: files))
+        XCTAssertEqual(panel.fileRowCountForTesting, 100)
+        XCTAssertEqual(panel.moreFilesTextForTesting, "900 more in Changes")
+    }
+
     /// 2026-09-30 audit, UX-7: a reply finishing, on screen, said nothing to VoiceOver (focus
     /// is in the composer). It says so, with how the reply begins.
     func testAFinishedReplyIsAnnounced() throws {

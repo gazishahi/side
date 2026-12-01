@@ -61,6 +61,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private var panelFloatingShown = false
     private var panelMonitors: [Any] = []
     private var panelRefreshScheduled = false
+    private var terminalRefreshScheduled = false
     private var panelGeneration = 0
     private var panelTimer: Timer?
     private var panelObservers: [NSObjectProtocol] = []
@@ -523,6 +524,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             }
         }
         refreshSessionPill()
+        // What changed while another stage showed: the panel skipped it (`panelOnStage`).
+        scheduleBranchPanelRefresh()
         composer.focus()
         // Mirrors RunWorkspaceViewController.clearUnseenOutput: becoming visible is what counts
         // as "the human looked at this," clearing the doneUnread badge Tracks would otherwise
@@ -4692,14 +4695,14 @@ extension ThinkWorkspaceViewController {
 
     /// Once per burst of changes: the files take a git run.
     func scheduleBranchPanelRefresh() {
-        guard isViewLoaded, !branchPanel.isHidden, !panelRefreshScheduled else { return }
+        guard isViewLoaded, !branchPanel.isHidden, panelOnStage, !panelRefreshScheduled else { return }
         panelRefreshScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.refreshBranchPanelNow() }
     }
 
     private func refreshBranchPanelNow() {
         panelRefreshScheduled = false
-        guard !branchPanel.isHidden, let inputs = branchPanelInputs?() else { return }
+        guard !branchPanel.isHidden, panelOnStage, let inputs = branchPanelInputs?() else { return }
         let plan = (runner as? ACPHarness)?.plan ?? []
         let checkpoints = inputs.checkpoints.sorted { $0.createdAt > $1.createdAt }.prefix(4).map(AgentBranchPanel.checkpointLine)
         panelGeneration += 1
@@ -4715,13 +4718,26 @@ extension ThinkWorkspaceViewController {
         }
     }
 
-    /// Terminals change often (output, a title): only their part, and only when it differs.
+    /// Terminals change often (output, a title, every one of them on a project switch): their
+    /// part, once per burst, and only while Agent is on the stage. Each change rebuilt the panel
+    /// at once, off the stage too, and a switch's burst of them held the main thread for seconds
+    /// (the owner, 2026-12-01: the whole Mac slowed). Back on the stage, it catches up
+    /// (`viewDidAppear`).
     private func refreshBranchPanelTerminals() {
-        guard isViewLoaded, !branchPanel.isHidden, let inputs = branchPanelInputs?() else { return }
-        var content = branchPanel.content
-        content.terminals = inputs.terminals
-        branchPanel.show(content)
+        guard isViewLoaded, !branchPanel.isHidden, panelOnStage, !terminalRefreshScheduled else { return }
+        terminalRefreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self else { return }
+            self.terminalRefreshScheduled = false
+            guard self.panelOnStage, !self.branchPanel.isHidden, let inputs = self.branchPanelInputs?() else { return }
+            var content = self.branchPanel.content
+            content.terminals = inputs.terminals
+            self.branchPanel.show(content)
+        }
     }
+    /// Agent is the stage showing: a stage off it has no window.
+    private var panelOnStage: Bool { view.window != nil }
+    var branchPanelRebuildsForTesting: Int { branchPanel.rebuildsForTesting }
 
     var branchPanelStateForTesting: String {
         let content = branchPanel.content

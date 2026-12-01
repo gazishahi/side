@@ -120,7 +120,16 @@ final class AgentBranchPanel: NSView {
         }() : nil
     }
 
+    /// The most file rows the panel makes; the rest are counted, and are in Changes. A thousand
+    /// changed files made a thousand rows on every rebuild (the owner, 2026-12-01: a project
+    /// switch slowed the whole Mac).
+    static let fileRowLimit = 100
+    private(set) var rebuildsForTesting = 0
+    private(set) var fileRowCountForTesting = 0
+    private(set) var moreFilesTextForTesting: String?
+
     private func rebuild() {
+        rebuildsForTesting += 1
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let inner = Self.width - DS.Spacing.m * 2
         func add(_ section: NSView) {
@@ -137,7 +146,19 @@ final class AgentBranchPanel: NSView {
         }
         if !content.files.isEmpty {
             let added = content.files.reduce(0) { $0 + $1.added }, removed = content.files.reduce(0) { $0 + $1.removed }
-            add(section(content.files.count == 1 ? "1 Changed File" : "\(content.files.count) Changed Files", detail: counts(added, removed), rows: content.files.map(fileRow)))
+            var rows = content.files.prefix(Self.fileRowLimit).map(fileRow)
+            fileRowCountForTesting = rows.count
+            moreFilesTextForTesting = nil
+            if content.files.count > Self.fileRowLimit {
+                let rest = content.files[Self.fileRowLimit...]
+                let text = "\(rest.count) more in Changes"
+                let more = PanelRow(symbol: "ellipsis", tint: .tertiaryLabelColor, title: text, titleColor: .secondaryLabelColor, weight: .regular, wraps: false)
+                if let first = rest.first?.path { more.onClick = { [weak self] in self?.onShowFileInChanges?(first) } }
+                more.setAccessibilityLabel(text)
+                rows.append(more)
+                moreFilesTextForTesting = text
+            }
+            add(section(content.files.count == 1 ? "1 Changed File" : "\(content.files.count) Changed Files", detail: counts(added, removed), rows: rows))
         }
         if !content.terminals.isEmpty {
             add(section("Terminals", detail: nil, rows: content.terminals.map(terminalRow)))
