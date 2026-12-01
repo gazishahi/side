@@ -63,7 +63,16 @@ enum DS {
         /// Selected segment, running chip, popover and menu bodies.
         static let overlay = surface(.overlay, 0x25292E, 0xE8E8EC, contrast: 0x363B42, 0xD6D6DD)
         /// Think's received message bubble: the system chat grey in light, the raised tone in dark.
-        static let bubbleReceived = surface(.bubble, 0x24272C, 0xE9E9EB)
+        /// On translucent glass in light, a step darker: the glass is nearly white there, and the
+        /// chat grey all but vanished on it (the owner, 2026-12-01).
+        static let bubbleReceived = NSColor(name: nil) { appearance in
+            var base = bubbleSurface
+            appearance.performAsCurrentDrawingAppearance { base = bubbleSurface.usingColorSpace(.sRGB) ?? bubbleSurface }
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            guard !dark, Translucency.isOn else { return base }
+            return base.blended(withFraction: 0.07, of: .black) ?? base
+        }
+        private static let bubbleSurface = surface(.bubble, 0x24272C, 0xE9E9EB)
 
         /// The four surface tones taken from an editor theme's background (Settings › Appearance,
         /// Interface theme). Nil for an appearance keeps Side's own.

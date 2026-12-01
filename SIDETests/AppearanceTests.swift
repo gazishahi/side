@@ -123,6 +123,29 @@ final class AppearanceTests: XCTestCase {
         XCTAssertEqual(resolved(DS.Color.canvas, in: .darkAqua).redComponent * 255, 11, accuracy: 0.5, "Side's high-contrast canvas")
     }
 
+    /// 2026-12-01, the owner: Agent's received bubble all but vanished on light translucent glass
+    /// (the system chat grey on a nearly white material). On glass, in light, it's a step darker;
+    /// solid, and in dark, it's as it was.
+    func testTheReceivedBubbleStandsOffLightGlass() {
+        let (on, editor) = (DS.Translucency.chosen, DS.Translucency.editorChosen)
+        let (reduce, contrast) = (DS.Translucency.reduceTransparency, DS.Color.increaseContrast)
+        defer {
+            DS.Translucency.chosen = on; DS.Translucency.editorChosen = editor
+            DS.Translucency.reduceTransparency = reduce; DS.Color.increaseContrast = contrast
+        }
+        DS.Translucency.reduceTransparency = { false }
+        DS.Color.increaseContrast = { false }
+        DS.Translucency.chosen = false
+        let solidLight = luminance(DS.Color.bubbleReceived, in: .aqua)
+        let solidDark = luminance(DS.Color.bubbleReceived, in: .darkAqua)
+        DS.Translucency.chosen = true
+        // The light glass is nearly white: the bubble needs real distance from white to read.
+        XCTAssertLessThan(luminance(DS.Color.bubbleReceived, in: .aqua), 0.87, "a step darker on light glass")
+        XCTAssertLessThan(luminance(DS.Color.bubbleReceived, in: .aqua), solidLight)
+        XCTAssertEqual(luminance(DS.Color.bubbleReceived, in: .darkAqua), solidDark, accuracy: 0.001, "dark as it was")
+        XCTAssertGreaterThan(luminance(DS.Color.bubbleReceived, in: .aqua) - luminance(NSColor.labelColor, in: .aqua), 0.5, "text still reads on it")
+    }
+
     /// Translucent background: stage fills go clear over the backdrop, the editor only when it's
     /// included, and Reduce Transparency or Increase Contrast give the solid surfaces back.
     func testTranslucencyClearsStageFillsAndYieldsToAccessibility() {
