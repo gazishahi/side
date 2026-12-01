@@ -450,6 +450,9 @@ final class DiffDocumentView: NSView {
                 view.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(view)
             }
+            // Split, one bar, the right column's: the two scroll together, and the left one's
+            // sat under the file headers mid-row.
+            column.editor.scrollView.hasVerticalScroller = index == columns.count - 1
             let leading = previous?.trailingAnchor ?? leadingAnchor
             NSLayoutConstraint.activate([
                 gutter.topAnchor.constraint(equalTo: topAnchor), gutter.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -506,6 +509,14 @@ final class DiffDocumentView: NSView {
         refreshHeaders()
     }
 
+    /// How far the headers reach: to the scroll bar, not over it (the owner, 2026-12-01: the bar
+    /// went under a file's header). The whole width while there's no bar.
+    private var headerWidth: CGFloat {
+        guard let scroll = columns.last?.editor.scrollView, scroll.hasVerticalScroller,
+              let bar = scroll.verticalScroller, !bar.isHidden, bar.frame.width > 0 else { return bounds.width }
+        return min(bounds.width, convert(bar.frame, from: scroll).minX)
+    }
+
     /// Headers for the files whose header rows are in view, placed over them; the rest go.
     private func refreshHeaders() {
         guard let first = columns.first else { return }
@@ -551,7 +562,7 @@ final class DiffDocumentView: NSView {
                 let gap = folded.contains(file) ? 0 : layoutModel.lineHeight
                 if let next = top(of: file + 1) { y = min(y, next - clipTop - height - gap) }
             }
-            header.frame = NSRect(x: 0, y: y, width: bounds.width, height: height)
+            header.frame = NSRect(x: 0, y: y, width: headerWidth, height: height)
             header.isPinned = pinned
         }
         if let window {
@@ -592,7 +603,7 @@ final class DiffDocumentView: NSView {
             control.approved = approved
             control.onToggle = { [weak self] in self?.onToggleHunkApproval?(entry.file, entry.hunk, !approved) }
             let size = control.fittingSize
-            control.frame = NSRect(x: bounds.width - size.width - DS.Spacing.l, y: rowTop - clipTop + (layoutModel.lineHeight - size.height) / 2,
+            control.frame = NSRect(x: headerWidth - size.width - DS.Spacing.l, y: rowTop - clipTop + (layoutModel.lineHeight - size.height) / 2,
                                    width: size.width, height: size.height)
             // Under a file's header pinned at the top, it doesn't show through.
             control.isHidden = rowTop - clipTop < layoutModel.lineHeight * 2 && headers.values.contains { $0.isPinned }

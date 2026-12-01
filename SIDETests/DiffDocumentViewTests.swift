@@ -115,6 +115,33 @@ final class DiffDocumentViewTests: XCTestCase {
         XCTAssertEqual(right.scrollY, left.scrollY, "they scroll together")
     }
 
+    /// A file's header stops at the scroll bar: it ran across it, so the bar went under the
+    /// header (the owner, 2026-12-01). Split, only the right column has a bar: the two scroll
+    /// together, and the left one's sat under the headers mid-row.
+    func testHeadersStopAtTheScrollBar() throws {
+        let lines = (1...200).map { "+let line\($0) = \($0)" }.joined(separator: "\n")
+        let long = diff + "\ndiff --git a/long.swift b/long.swift\nnew file mode 100644\n--- /dev/null\n+++ b/long.swift\n@@ -0,0 +1,200 @@\n" + lines
+        for layout in [DiffLayout.unified, .sideBySide] {
+            view.diffLayout = layout
+            view.render(diffText: long)
+            settle()
+            for editor in view.editors { editor.scrollView.scrollerStyle = .legacy; editor.scrollView.tile() }
+            view.needsLayout = true
+            settle()
+            let headers = view.headerFramesForTesting.values
+            XCTAssertFalse(headers.isEmpty)
+            for editor in view.editors {
+                let scroll = editor.scrollView
+                guard scroll.hasVerticalScroller, let bar = scroll.verticalScroller, !bar.isHidden else { continue }
+                let frame = view.convert(bar.frame, from: scroll)
+                for header in headers {
+                    XCTAssertFalse(header.intersects(frame), "\(layout): a header \(header) over the bar \(frame)")
+                }
+            }
+            if layout == .sideBySide { XCTAssertFalse(view.editors[0].scrollView.hasVerticalScroller, "one bar for two columns that scroll together") }
+        }
+    }
+
     /// 2026-10-27, the themes pass: the diff's gutter kept Side's colors under any theme (set,
     /// then set again to Side's), and its headers sat on Side's surface.
     func testTheGutterAndHeadersTakeTheEditorTheme() throws {
