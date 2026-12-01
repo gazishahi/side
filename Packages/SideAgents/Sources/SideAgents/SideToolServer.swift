@@ -29,6 +29,9 @@ public final class SideToolServer: @unchecked Sendable {
         /// skip the card). The conversation shows a card unless Full may skip it or the user
         /// already allowed this call on the agent's own card.
         public let authorize: (@Sendable (String, String, Bool, @escaping @Sendable (Bool) -> Void) -> Void)?
+        /// For an agent in a terminal that another agent started (`start_session`): who started
+        /// it. Such a session can't start more (one level deep).
+        public var startedBy: String?
         public init(trackKey: String, root: URL? = nil, tracks: @escaping @MainActor @Sendable () -> [AgentTrackSummary], coordination: CoordinationBridge? = nil,
                     agentChoices: [(id: String, name: String)] = [],
                     authorize: (@Sendable (String, String, Bool, @escaping @Sendable (Bool) -> Void) -> Void)? = nil) {
@@ -140,7 +143,10 @@ public final class SideToolServer: @unchecked Sendable {
         }
     }
 
-    public typealias AppToolRunner = @MainActor @Sendable (_ name: String, _ input: JSONValue, _ registration: Registration) -> (text: String, isError: Bool)
+    /// Runs an app tool on the main thread and answers through `reply`, at once or later (a
+    /// question to the person, a worktree being made).
+    public typealias AppToolRunner = @MainActor @Sendable (_ name: String, _ input: JSONValue, _ registration: Registration,
+                                                         _ reply: @escaping @Sendable (_ text: String, _ isError: Bool) -> Void) -> Void
     private var appTools: [AppTool] = []
     private var appToolRunner: AppToolRunner?
 
@@ -200,10 +206,12 @@ public final class SideToolServer: @unchecked Sendable {
     private func handle(_ request: HTTPRequest, respond: @escaping @Sendable (Int, Data?) -> Void) {
         let parts = request.path.split(separator: "/").map(String.init)
         guard parts.first == "mcp" else { return respond(404, nil) }
-        if parts.count == 3, let token = lock.withLock({ terminalToken }), parts[1] == token,
+        if parts.count == 3 || parts.count == 4, let token = lock.withLock({ terminalToken }), parts[1] == token,
            let folder = Self.folder(fromPathComponent: parts[2]), let resolver = terminalResolver {
+            let startedBy = parts.count == 4 ? Self.folder(fromPathComponent: parts[3]) : nil
             DispatchQueue.main.async {
-                let registration = MainActor.assumeIsolated { resolver(folder) }
+                var registration = MainActor.assumeIsolated { resolver(folder) }
+                registration.startedBy = startedBy.flatMap { $0.isEmpty ? nil : $0 }
                 self.queue.async { self.serve(request, registration: registration, respond: respond) }
             }
             return
@@ -291,8 +299,9 @@ public final class SideToolServer: @unchecked Sendable {
             guard let name = params["name"] as? String, let run = lock.withLock({ appToolRunner }) else { return failure(-32602, "Unknown tool.") }
             let input = Self.jsonValue(params["arguments"] ?? [String: Any]())
             DispatchQueue.main.async {
-                let outcome = MainActor.assumeIsolated { run(name, input, registration) }
-                result(["content": [["type": "text", "text": outcome.text]], "isError": outcome.isError])
+                MainActor.assumeIsolated {
+                    run(name, input, registration) { text, isError in result(["content": [["type": "text", "text": text]], "isError": isError]) }
+                }
             }
         case "tools/call":
             guard let name = params["name"] as? String, Self.tools.contains(where: { $0.name == name }) else {

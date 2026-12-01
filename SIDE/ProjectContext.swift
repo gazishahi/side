@@ -328,8 +328,13 @@ extension ProjectContextRegistry {
                     "path": .object(["type": .string("string"), "description": .string("The file: relative to the folder you work in, or absolute inside the project.")]),
                     "line": .object(["type": .string("integer"), "description": .string("The line to show, counting from 1. Optional.")]),
                   ], required: ["path"]),
-        ]) { name, input, registration in
-            runAppTool(name, input: input, registration: registration)
+        ] + AgentStarts.tools) { name, input, registration, reply in
+            if AgentStarts.tools.contains(where: { $0.name == name }) {
+                AgentStarts.shared.run(name, input: input, registration: registration, reply: reply)
+                return
+            }
+            let outcome = runAppTool(name, input: input, registration: registration)
+            reply(outcome.text, outcome.isError)
         }
     }
 

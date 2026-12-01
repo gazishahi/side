@@ -140,7 +140,7 @@ final class ActivityCenter {
                     }
                     if let reported {
                         var item = Item(id: "term-\(session.id)", state: reported, title: name, place: place, program: program, target: .terminal(project: project, session: session.id))
-                        item.project = projectName
+                        item.project = Self.projectLine(projectName, session: session.id)
                         item.session = tabTitle
                         if case .needsYou(.some) = reading.state { item.word = reading.state.word }
                         item.reason = reading.message
@@ -160,7 +160,7 @@ final class ActivityCenter {
                 }
                 if let state {
                     var item = Item(id: "term-\(session.id)", state: state, title: name, place: place, program: program, target: .terminal(project: project, session: session.id))
-                    item.project = projectName
+                    item.project = Self.projectLine(projectName, session: session.id)
                     item.session = tabTitle
                     next.append(item)
                 }
@@ -193,6 +193,12 @@ final class ActivityCenter {
         guard next != items else { return }
         items = next
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    /// A row's project, with who started it when another agent did ("app · started by Claude
+    /// Code (Fix login)", SIDE_RFC_AGENTS_ANYWHERE.md, phase 2c).
+    static func projectLine(_ project: String, session: UUID) -> String {
+        AgentStarts.shared.startedBy(session: session).map { "\(project) \u{00B7} started by \($0)" } ?? project
     }
 
     /// What a project has to say, if anything wants you there: its most pressing item that isn't

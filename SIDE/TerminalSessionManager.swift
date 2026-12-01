@@ -186,6 +186,20 @@ final class TerminalSessionManager {
         return session
     }
 
+    /// A tab another agent asked for (`start_session`): a shell in `directory` that runs
+    /// `command` once it's ready. A shell, not a command tab, so it's kept, restored and resumed
+    /// like any other; appended, not selected, so nobody's tab changes under them.
+    func startAgentSession(directory: String, command: String, label: String) -> TerminalSession {
+        let session = makeSession(forTrackKey: "", inDirectory: directory)
+        session.customName = label
+        session.viewController.loadViewIfNeeded()
+        append(session)
+        // Started now, not when someone shows the tab: the agent works in the background.
+        session.viewController.start()
+        session.viewController.runWhenReady(command)
+        return session
+    }
+
     /// Takes one terminal out of whichever list holds it, ending its process if it still runs.
     func removeSession(_ session: TerminalSession) {
         session.viewController.prepareForClose()

@@ -350,4 +350,103 @@ final class AgentHooksTests: XCTestCase {
         XCTAssertTrue(names.contains("list_sessions"))
         XCTAssertTrue(names.contains("open_file"))
     }
+
+    // MARK: Agents starting agents (phase 2c)
+
+    private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
+    /// A stand-in agent: writes who started it into started.txt where it runs.
+    private func prepareStarts(asked: @escaping (Bool) -> Void = { _ in }, answer: Bool = true) -> AgentStarts {
+        let starts = AgentStarts.shared
+        starts.resetForTesting()
+        starts.limit = 4
+        starts.agents["fake"] = .init(name: "Fake", binary: "sh") { _ in ["-c", "printf '%s' \"$SIDE_STARTED_BY\" > started.txt"] }
+        starts.resolve = { _ in URL(fileURLWithPath: "/bin/sh") }
+        starts.ask = { _, _, _, reply in asked(true); reply(answer) }
+        AgentStarts.policy = .automatically
+        return starts
+    }
+
+    private func start(_ starts: AgentStarts, root: URL, startedBy: String? = nil, isolated: Bool? = nil) -> (text: String, isError: Bool)? {
+        var registration = SideToolServer.Registration(trackKey: "", root: root, tracks: { [] })
+        registration.startedBy = startedBy
+        var input: [String: JSONValue] = ["prompt": .string("Write the release notes"), "title": .string("Notes"), "agent": .string("fake")]
+        if let isolated { input["isolated"] = .bool(isolated) }
+        final class Box: @unchecked Sendable { var value: (String, Bool)? }
+        let box = Box()
+        starts.run("start_session", input: .object(input), registration: registration) { text, isError in box.value = (text, isError) }
+        waitUntil(30) { box.value != nil }
+        return box.value.map { (text: $0.0, isError: $0.1) }
+    }
+
+    private func gitProject(_ name: String) throws -> URL {
+        let root = folder.appendingPathComponent(name, isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for args in [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "T"]] { _ = GitPaths.runGit(args, cwd: root.path) }
+        try "hi\n".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        _ = GitPaths.runGit(["add", "."], cwd: root.path); _ = GitPaths.runGit(["commit", "-q", "-m", "base"], cwd: root.path)
+        return root
+    }
+
+    /// Automatically (the default): no question, a worktree of its own, a tab in Side running the
+    /// agent there, and "started by" kept for the activity list.
+    func testAnAgentStartsAnotherInAWorktreeOfItsOwn() throws {
+        let root = try gitProject("auto")
+        let context = ProjectContextRegistry.shared.acquire(projectRoot: root)
+        defer {
+            for session in context.terminals.everySession() { context.terminals.removeSession(session) }
+            ProjectContextRegistry.shared.release(projectRoot: root)
+        }
+        var asked = false
+        let starts = prepareStarts(asked: { asked = $0 })
+        let reply = try XCTUnwrap(start(starts, root: root))
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertFalse(asked, "automatically: no question")
+        XCTAssertTrue(reply.text.contains("worktree"), reply.text)
+        let session = try XCTUnwrap(context.terminals.everySession().first { $0.customName == "Notes" })
+        XCTAssertEqual(starts.startedBy(session: session.id), "an agent")
+        XCTAssertEqual(starts.running(in: context), 1)
+        let worktree = try XCTUnwrap(context.trackStore.tracks.first { $0.intent == "Notes" }?.workingDirectoryPath)
+        XCTAssertNotEqual(URL(fileURLWithPath: worktree).standardizedFileURL.path, root.standardizedFileURL.path, "not the person's folder")
+        let marker = URL(fileURLWithPath: worktree).appendingPathComponent("started.txt")
+        waitUntil(20) { FileManager.default.fileExists(atPath: marker.path) }
+        XCTAssertEqual(try? String(contentsOf: marker, encoding: .utf8), "an agent", "it ran there, knowing who started it")
+    }
+
+    /// One level deep, and at most `limit` at once.
+    func testAStartedSessionCantStartMoreAndTheLimitHolds() throws {
+        let root = try gitProject("limits")
+        let context = ProjectContextRegistry.shared.acquire(projectRoot: root)
+        defer { ProjectContextRegistry.shared.release(projectRoot: root) }
+        let starts = prepareStarts()
+        let nested = try XCTUnwrap(start(starts, root: root, startedBy: "Claude Code (Fix login)"))
+        XCTAssertTrue(nested.isError)
+        XCTAssertTrue(nested.text.contains("one level deep"), nested.text)
+        starts.limit = 0
+        let full = try XCTUnwrap(start(starts, root: root))
+        XCTAssertTrue(full.isError)
+        XCTAssertTrue(context.terminals.everySession().isEmpty, "nothing started")
+    }
+
+    /// In a folder without git there's no worktree to keep it apart: the person is asked, and
+    /// "Don't Start" starts nothing.
+    func testAFolderWithoutGitAsksFirst() throws {
+        let plain = folder.appendingPathComponent("plain", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        let context = ProjectContextRegistry.shared.acquire(projectRoot: plain)
+        defer {
+            ProjectContextRegistry.shared.release(projectRoot: plain)
+            try? FileManager.default.removeItem(at: context.stateDirectory)
+        }
+        var asked = false
+        let starts = prepareStarts(asked: { asked = $0 }, answer: false)
+        let reply = try XCTUnwrap(start(starts, root: plain))
+        XCTAssertTrue(asked)
+        XCTAssertFalse(reply.isError)
+        XCTAssertTrue(reply.text.contains("declined"))
+        XCTAssertTrue(context.terminals.everySession().isEmpty)
+    }
 }

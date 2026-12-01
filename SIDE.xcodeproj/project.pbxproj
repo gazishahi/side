@@ -93,6 +93,7 @@
 		A00000000000000000000619 /* JumpRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000618 /* JumpRail.swift */; };
 		A0000000000000000000061F /* WelcomeDemos.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000061E /* WelcomeDemos.swift */; };
 		A00000000000000000000621 /* SessionRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000620 /* SessionRegistry.swift */; };
+		A0000000000000000000AC04 /* AgentStarts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC03 /* AgentStarts.swift */; };
 		A00000000000000000000B01 /* AgentHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B00 /* AgentHooks.swift */; };
 		A00000000000000000000B11 /* BackgroundSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B10 /* BackgroundSessions.swift */; };
 		A00000000000000000000B07 /* Attribution.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B06 /* Attribution.swift */; };
@@ -252,6 +253,7 @@
 		A00000000000000000000618 /* JumpRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JumpRail.swift; sourceTree = "<group>"; };
 		A0000000000000000000061E /* WelcomeDemos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeDemos.swift; sourceTree = "<group>"; };
 		A00000000000000000000620 /* SessionRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRegistry.swift; sourceTree = "<group>"; };
+		A0000000000000000000AC03 /* AgentStarts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStarts.swift; sourceTree = "<group>"; };
 		A00000000000000000000B00 /* AgentHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHooks.swift; sourceTree = "<group>"; };
 		A00000000000000000000B10 /* BackgroundSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundSessions.swift; sourceTree = "<group>"; };
 		A00000000000000000000B06 /* Attribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attribution.swift; sourceTree = "<group>"; };
@@ -478,6 +480,7 @@
 				A00000000000000000000618 /* JumpRail.swift */,
 				A0000000000000000000061E /* WelcomeDemos.swift */,
 				A00000000000000000000620 /* SessionRegistry.swift */,
+				A0000000000000000000AC03 /* AgentStarts.swift */,
 				A00000000000000000000B00 /* AgentHooks.swift */,
 				A00000000000000000000B10 /* BackgroundSessions.swift */,
 				A00000000000000000000B06 /* Attribution.swift */,
@@ -833,6 +836,7 @@
 				A00000000000000000000619 /* JumpRail.swift in Sources */,
 				A0000000000000000000061F /* WelcomeDemos.swift in Sources */,
 				A00000000000000000000621 /* SessionRegistry.swift in Sources */,
+				A0000000000000000000AC04 /* AgentStarts.swift in Sources */,
 				A00000000000000000000B01 /* AgentHooks.swift in Sources */,
 				A00000000000000000000B11 /* BackgroundSessions.swift in Sources */,
 				A00000000000000000000B07 /* Attribution.swift in Sources */,

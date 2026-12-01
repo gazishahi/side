@@ -92,11 +92,25 @@ final class AgentsPreferencesViewController: NSViewController {
             : SettingsForm.button("Turn On", self, #selector(installTools))
         tools.setAccessibilityIdentifier("settings.claudeTools")
         rows.append(SettingsForm.row("Side\u{2019}s tools", detail: ClaudeMCP.isRegistered ? "On for every project." : "Off.", tools))
+        let starts = NSPopUpButton()
+        for policy in AgentStarts.Policy.allCases {
+            starts.addItem(withTitle: policy.title)
+            starts.lastItem?.representedObject = policy.rawValue
+        }
+        starts.selectItem(at: AgentStarts.Policy.allCases.firstIndex(of: AgentStarts.policy) ?? 0)
+        starts.target = self
+        starts.action = #selector(agentStartsChanged(_:))
+        starts.setAccessibilityLabel("Agents can start agents")
+        rows.append(SettingsForm.row("Agents can start agents", detail: "Each in a worktree of its own, at most four at once, one level deep. In a folder without git, Side always asks.", starts))
         let footer = "Side adds a small hook to Claude Code\u{2019}s settings (\(Self.shortPath(ClaudeHooks.userSettings))) so it hears from every Claude Code session, in Side or any other terminal: when it\u{2019}s working, what it\u{2019}s waiting for, and when it\u{2019}s done. Nothing else in the file changes, and the file as it was is kept beside it. Side\u{2019}s tools let a Claude Code session ask Side what its editor and debugger see and what else is in flight in the project; Claude Code adds them itself (claude mcp add). Side never reads your sign-in or your conversations."
         return SettingsForm.section("Claude Code sessions", footer: footer, rows)
     }
 
     private static func shortPath(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath }
+
+    @objc private func agentStartsChanged(_ sender: NSPopUpButton) {
+        if let raw = sender.selectedItem?.representedObject as? String, let policy = AgentStarts.Policy(rawValue: raw) { AgentStarts.policy = policy }
+    }
 
     @objc private func installTools() { changeTools(on: true) }
     @objc private func removeTools() { changeTools(on: false) }
