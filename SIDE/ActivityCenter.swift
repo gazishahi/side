@@ -67,6 +67,10 @@ final class ActivityCenter {
         /// The program's own line on what it wants or is doing ("Run swift test?"); untrusted text,
         /// shown plain. Empty when it said none.
         var reason: String = ""
+        /// `place` in its parts: the project ("audit-project") and the tab or task ("Refactor the
+        /// parser"). Empty for what has no project (an update).
+        var project: String = ""
+        var session: String = ""
 
         var stateWord: String { word ?? state.word }
 
@@ -136,6 +140,8 @@ final class ActivityCenter {
                     }
                     if let reported {
                         var item = Item(id: "term-\(session.id)", state: reported, title: name, place: place, program: program, target: .terminal(project: project, session: session.id))
+                        item.project = projectName
+                        item.session = tabTitle
                         if case .needsYou(.some) = reading.state { item.word = reading.state.word }
                         item.reason = reading.message
                         next.append(item)
@@ -153,7 +159,10 @@ final class ActivityCenter {
                 case nil: state = vc.isProgramWorking ? .working : nil
                 }
                 if let state {
-                    next.append(Item(id: "term-\(session.id)", state: state, title: name, place: place, program: program, target: .terminal(project: project, session: session.id)))
+                    var item = Item(id: "term-\(session.id)", state: state, title: name, place: place, program: program, target: .terminal(project: project, session: session.id))
+                    item.project = projectName
+                    item.session = tabTitle
+                    next.append(item)
                 }
             }
             for track in context.trackStore.tracks {
@@ -167,8 +176,11 @@ final class ActivityCenter {
                 default: state = nil
                 }
                 guard let state else { continue }
-                next.append(Item(id: "agent-\(project.path)-\(track.branchName)", state: state, title: "Agent", place: "\(projectName) \u{00B7} \(track.intent)",
-                                 program: nil, target: .agent(project: project, trackKey: track.branchName)))
+                var item = Item(id: "agent-\(project.path)-\(track.branchName)", state: state, title: "Agent", place: "\(projectName) \u{00B7} \(track.intent)",
+                                program: nil, target: .agent(project: project, trackKey: track.branchName))
+                item.project = projectName
+                item.session = track.intent
+                next.append(item)
             }
         }
         // Put away, until it's something else.
@@ -540,7 +552,7 @@ final class ActivityListViewController: NSViewController {
         let actions = items.map { (review: center.reviewSession(of: $0) != nil, dismiss: center.canDismiss($0)) }
         // One column for the states, as wide as the widest (or the actions shown in its place on
         // hover), so every dot lines up.
-        let stateWidth = (items.map { DS.StatusLabel(state: $0.state.status, text: $0.stateWord).fittingSize.width }
+        let stateWidth = (items.map { ActivityRow.stateLabel(for: $0).fittingSize.width }
             + zip(items, actions).map { ActivityRow.actionsWidth(review: $1.review, dismiss: $1.dismiss) }).max() ?? 0
         rows = []
         for (item, action) in zip(items, actions) {
@@ -593,39 +605,63 @@ final class ActivityRow: NSView {
         return parts.reduce(0, +) + CGFloat(max(parts.count - 1, 0)) * DS.Spacing.s
     }
 
+    /// The row's two lines: what it is, then where and what it last said. Named for its tab or
+    /// task, not its program: the mark's corner already says Claude Code, and every row saying
+    /// it again cost a line each (the owner, 2026-12-01).
+    static func lines(for item: ActivityCenter.Item) -> (headline: String, detail: String) {
+        let headline = item.session.isEmpty ? item.title : item.session
+        let detail = [item.project.isEmpty ? item.place : item.project, item.reason].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+        return (headline, detail)
+    }
+
+    /// The state at the row's end: a dot, with a word only where the dot can't say it alone
+    /// (needs you, failed, a program's own word). "Finished" on every row took the room the
+    /// words wanted (the owner, 2026-12-01).
+    static func stateLabel(for item: ActivityCenter.Item) -> DS.StatusLabel {
+        let label = DS.StatusLabel(state: item.state.status, text: item.stateWord)
+        let plain = item.word == nil && (item.state == .finished || item.state == .working)
+        label.label.isHidden = plain
+        label.setAccessibilityLabel(item.stateWord)
+        label.toolTip = item.stateWord
+        return label
+    }
+
     init(item: ActivityCenter.Item, stateWidth: CGFloat, canReview: Bool = false, canDismiss: Bool = false) {
         self.item = item
-        state = DS.StatusLabel(state: item.state.status, text: item.stateWord)
+        state = Self.stateLabel(for: item)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         // Where it is, with what's running there on its corner (the owner, 2026-11-07).
         let icon = NSImageView(image: ActivityPill.listMark(for: item))
         icon.imageScaling = .scaleProportionallyDown
-        let title = NSTextField(labelWithString: item.title)
+        let lines = Self.lines(for: item)
+        let title = NSTextField(labelWithString: lines.headline)
         title.font = DS.Text.body(.medium)
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        title.toolTip = item.title
-        let place = NSTextField(labelWithString: item.place)
+        let place = NSTextField(labelWithString: lines.detail)
         place.font = DS.Text.caption()
         place.textColor = .secondaryLabelColor
         place.lineBreakMode = .byTruncatingTail
         place.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        // What it's waiting for, in its own words, under where it is.
-        let reason = NSTextField(labelWithString: item.reason)
-        reason.font = DS.Text.caption()
-        reason.textColor = .labelColor
-        reason.lineBreakMode = .byTruncatingTail
-        reason.isHidden = item.reason.isEmpty
-        reason.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let words = NSStackView(views: [title, place, reason])
+        toolTip = ([item.title, item.place, item.reason].filter { !$0.isEmpty }).joined(separator: "\n")
+        let words = NSStackView(views: [title, place])
         words.orientation = .vertical
         words.alignment = .leading
         words.spacing = 1
         // The state never gives way to a long title: it's what the row is for.
         state.setContentCompressionResistancePriority(.required, for: .horizontal)
         state.label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        state.widthAnchor.constraint(equalToConstant: ceil(stateWidth)).isActive = true
+        // Its column is as wide as the list's widest state or actions; the state sits at its end.
+        let stateColumn = NSView()
+        stateColumn.translatesAutoresizingMaskIntoConstraints = false
+        stateColumn.addSubview(state)
+        NSLayoutConstraint.activate([
+            stateColumn.widthAnchor.constraint(equalToConstant: ceil(stateWidth)),
+            state.trailingAnchor.constraint(equalTo: stateColumn.trailingAnchor),
+            state.centerYAnchor.constraint(equalTo: stateColumn.centerYAnchor),
+            stateColumn.heightAnchor.constraint(greaterThanOrEqualTo: state.heightAnchor),
+        ])
         // On hover, where the state was: Review, then the ×.
         actions.orientation = .horizontal
         actions.alignment = .centerY
@@ -646,7 +682,7 @@ final class ActivityRow: NSView {
             dismiss.toolTip = "Dismiss"
             actions.addArrangedSubview(dismiss)
         }
-        let row = NSStackView(views: [icon, words, NSView(), state])
+        let row = NSStackView(views: [icon, words, NSView(), stateColumn])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = DS.Spacing.m
@@ -677,6 +713,10 @@ final class ActivityRow: NSView {
 
     /// UI testing: the pointer over the row, and what it then offers.
     func hoverForTesting(_ on: Bool) { hovered = on }
+    var linesForTesting: [String] { [Self.lines(for: item).headline, Self.lines(for: item).detail] }
+    /// The state's word as shown; "" for the dot alone.
+    var stateWordForTesting: String { state.label.isHidden ? "" : state.label.stringValue }
+    var stateFrameForTesting: NSRect { state.convert(state.bounds, to: self) }
     var actionsForTesting: [String] {
         actions.isHidden ? [] : actions.arrangedSubviews.map { $0 is DS.CircleButton ? "Dismiss" : "Review" }
     }

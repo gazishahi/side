@@ -165,13 +165,39 @@ final class ChromeTests: XCTestCase {
         func wordsEnd() -> CGFloat {
             host.layoutSubtreeIfNeeded()
             func fields(_ view: NSView) -> [NSTextField] { (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(fields) }
-            return fields(row).filter { $0.stringValue.hasPrefix("A long reason") }.map { $0.convert($0.bounds, to: row).maxX }.max() ?? 0
+            return fields(row).filter { $0.stringValue.contains("A long reason") }.map { $0.convert($0.bounds, to: row).maxX }.max() ?? 0
         }
         let resting = wordsEnd()
         row.hoverForTesting(true)
         XCTAssertEqual(row.actionsForTesting, ["Dismiss"])
         XCTAssertEqual(wordsEnd(), resting, accuracy: 0.5, "the words don't take the state's column")
         XCTAssertLessThan(resting, 360 - stateWidth - DS.Spacing.m)
+    }
+
+    /// 2026-12-01, the owner: every row said "Claude Code" (its mark says so already) over three
+    /// lines, and "Finished" took the room the words wanted. Two lines named for the tab, the
+    /// state a dot at the row's end, with a word only where a dot can't say it.
+    func testAnActivityRowIsTwoLinesNamedForItsTab() {
+        typealias Item = ActivityCenter.Item
+        var finished = Item(id: "a", state: .finished, title: "Claude Code", place: "khidma · HubSpot", program: "claude", target: .update)
+        finished.project = "khidma"
+        finished.session = "HubSpot"
+        finished.reason = "Email 1 letters marked"
+        let row = ActivityRow(item: finished, stateWidth: 80, canDismiss: true)
+        XCTAssertEqual(row.linesForTesting, ["HubSpot", "khidma · Email 1 letters marked"])
+        XCTAssertEqual(row.stateWordForTesting, "", "finished is the dot alone")
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 80))
+        host.addSubview(row)
+        NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: host.leadingAnchor), row.trailingAnchor.constraint(equalTo: host.trailingAnchor), row.topAnchor.constraint(equalTo: host.topAnchor)])
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(row.stateFrameForTesting.maxX, row.bounds.maxX - DS.Spacing.m, accuracy: 0.5, "at the row's end, nothing after it")
+
+        var asks = Item(id: "b", state: .needsYou, title: "Claude Code", place: "app · tab", program: "claude", target: .update)
+        asks.project = "app"
+        asks.session = "tab"
+        XCTAssertEqual(ActivityRow(item: asks, stateWidth: 80).stateWordForTesting, "Needs you")
+        let update = Item(id: "c", state: .working, title: "Side 0.9.0", place: "Downloading", program: nil, target: .update)
+        XCTAssertEqual(ActivityRow(item: update, stateWidth: 80).linesForTesting, ["Side 0.9.0", "Downloading"], "no project: as before")
     }
 
     /// 2026-11-23, the owner: a logo with a see-through background ran into the others in the
