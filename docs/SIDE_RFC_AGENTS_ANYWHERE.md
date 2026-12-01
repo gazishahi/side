@@ -1,6 +1,6 @@
 # Agents anywhere: no git required, Side's tools for agents, more agents, remote machines
 
-Status: draft (2026-12-01), for the owner's decisions at the end. Builds on `SIDE_RFC_SESSIONS.md`
+Status: in progress (2026-12-01: the owner took the decisions below; phase 1 built). Builds on `SIDE_RFC_SESSIONS.md`
 (agreed 2026-11-12) and finishes its phase 6; research in
 `SIDE_RESEARCH_AGENT_LANDSCAPE_2026-12.md`.
 
@@ -17,10 +17,11 @@ What the code does today:
   works on a track" until one is chosen. A track is a branch (`TrackStore`).
 - **Changes needs commits.** "Changes works from commits, and this project isn't a git
   repository yet" (`ReviewWorkspaceViewController`, ~1014).
-- **Agents have no tools from Side.** `SideToolServer` (Packages/SideAgents) still exists: an
-  MCP server on 127.0.0.1 with `list_tracks`, `create_subtrack`, `promote_subtrack`,
-  `read_diagnostics`, `read_debug_state`. `ACPHarness` takes one, but the app never makes one
-  (since Heron's retirement), so no agent sees any of it.
+- **Only Agent's agents have tools from Side.** `SideToolServer` (Packages/SideAgents) is an MCP
+  server on 127.0.0.1 with `list_tracks`, `create_subtrack`, `promote_subtrack`,
+  `read_diagnostics`, `read_debug_state`. `AgentRunnerManager` hands it (`.shared`) to every ACP
+  agent Agent runs; agents in a Terminal tab, such as Claude Code, never see it. (Corrected
+  2026-12-01: the draft said no agent had it.)
 - **Terminal agents already work anywhere.** Claude Code in a Terminal tab needs no git; the
   session registry, hooks, activity list and resume all work in a plain folder. Only Agent and
   Changes are tied to git.
@@ -55,7 +56,7 @@ the built-in list, agents driving Side, remote machines, and phone access.
 
 ## Proposal
 
-Five parts, each useful alone.
+Six parts, each useful alone.
 
 ### A. Agent belongs to the project, not a branch
 
@@ -92,7 +93,8 @@ Still needs the git binary (Command Line Tools), which Side already requires.
 
 ### C. Side's tools, for any agent (MCP)
 
-Wire the existing `SideToolServer` into the app and offer it to agents:
+Offer the existing `SideToolServer`, which Agent's ACP agents already get, to every agent,
+terminal ones included:
 
 - One local server per Side (127.0.0.1, a token per session), registered for Claude Code
   user-wide by the same opt-in that installs hooks (`claude mcp add --transport http`), and per
@@ -147,15 +149,40 @@ PC through **WSL2** (Ubuntu in Windows, the recommended way to develop there).
 
 Native Windows (ConPTY, Windows paths) is not planned; WSL2 gives the same machine.
 
+### F. What's running, and where
+
+Added by the owner, 2026-12-01: Side should say what the project has running (a dev server, a
+database, a watcher), where to reach it, and when it stops.
+
+- **Scope: the project's processes, not the Mac's.** What runs under Side's terminals and agents
+  (the keepers' process trees), and anything listening on the project's port blocks
+  (`TrackPorts`). Not a system-wide list; Activity Monitor is that.
+- **Found by events, not polling.** Checked when a process starts or exits in a terminal (the
+  keeper sees both) and a few seconds after, through libproc (the listening sockets of those
+  processes), never by running `lsof` on a timer.
+- **Where to reach it:** the URL the server prints ("Local: http://localhost:5173/") when it
+  printed one, else `localhost:<port>`. Side never probes a port to guess what's behind it.
+- **Filtered:** language servers, debuggers, hot-reload sockets and Side's own tool server are
+  folded away; one process's several ports show as one entry, its main one first.
+- **Where it shows** (no sidebar, decision 3 of the sessions RFC): on the terminal tab that runs
+  it and its status row, as a link; in the session switcher; and in the activity list when
+  something that was serving stops ("Dev server exited", with its last lines).
+- **For agents:** `list_running` among Side's tools (C): what runs, where, started by whom, so an
+  agent stops starting a second server or killing the wrong one.
+- **Remote (E1):** the Linux keeper reads `/proc` for the same answers, and the ports become what
+  Side offers to forward from the host.
+
 ## Phases
 
 1. **A, Agent without tracks**, with `agy`'s name and mark (D, small). Removes the git wall.
 2. **C, Side's tools over MCP.** Small: the server exists; the work is wiring, the session tools
    and the opt-in.
-3. **B, the shadow history.** Changes and attribution in any folder.
-4. **E1, remote terminals**, Linux keeper first. Usable with the Windows PC through WSL2.
-5. **E2, remote projects.** Its own RFC first, for the file-system layer.
-6. **E3** and Agent's GUI for more agents, as needed.
+3. **F, what's running.** Shares phase 2's tool server (`list_running`); E1 reuses it for
+   forwarding.
+4. **B, the shadow history.** Changes and attribution in any folder.
+5. **E1, remote terminals**, Linux keeper first. Usable with the Windows PC through WSL2.
+6. **E2, remote projects.** Its own RFC first, for the file-system layer.
+7. **E3** and Agent's GUI for more agents, as needed.
 
 ## Risks
 
@@ -167,10 +194,26 @@ Native Windows (ConPTY, Windows paths) is not planned; WSL2 gives the same machi
   itself; the same rules as hooks apply (opt-in, listed, removable, credentials never touched).
 - **Remote keeper versions:** a Mac and a host can run different Side versions; the keeper's
   protocol needs a version handshake before E1 ships.
+- **F's noise and cost.** Too many entries, or polling, would make it worse than nothing; the
+  filter and the event-driven check are the feature, not details.
 - **E2's size.** It changes how Side reads every file; underestimating it would stall
   everything else. Hence its own RFC.
 
-## Decisions for the owner
+## Decisions (2026-12-01)
+
+- **1 (A), agreed:** Agent in the project folder by default; worktree only on request.
+- **2 (B), keep the history:** the shadow repository, outside the folder, with default excludes
+  and a visible size cap; measured on a large folder before shipping.
+- **3 (C), the tools as listed; agents start agents automatically by default:** a per-project
+  setting, "Agents can start agents: Automatically / Ask", Automatically by default, within
+  limits: each in its own worktree (asking instead in a folder without git), at most four
+  running at once, one level deep, each shown as "started by …" and stoppable from the
+  activity list. Approve, commit, discard and push stay the person's.
+- **4 (E), agreed:** Linux/WSL2 first, no native Windows; E1 before E2.
+- **5, agreed:** phases in the order above; E2 after its own RFC. F (what's running) added as
+  phase 3 by the owner the same day.
+
+## Decisions as asked
 
 1. **Agent without git (A):** conversations in the project folder by default, worktree only on
    request. Agree?

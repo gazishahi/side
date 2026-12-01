@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SideAgents
 
@@ -99,7 +100,7 @@ final class ProjectContext {
         LaunchSignposts.end("probeResolve")
         if cached == nil { GitLaunchProbe.cache(probe, projectRoot: projectRoot) }
         let stateDirectory = probe.commonGitDir.map { URL(fileURLWithPath: $0).appendingPathComponent("side") }
-            ?? projectRoot.appendingPathComponent(".git/side")
+            ?? Self.plainFolderStateDirectory(for: projectRoot)
         self.stateDirectory = stateDirectory
         LaunchSignposts.begin("trackStoreInit")
         self.trackStore = TrackStore(projectRoot: projectRoot, stateDirectory: stateDirectory, probe: probe)
@@ -113,6 +114,27 @@ final class ProjectContext {
         // Being wrong costs one frame of a stale branch name, never a wrong decision — every
         // operation that acts on git state re-reads it at the time it acts.
         if cached != nil { verifyProbeInBackground(projectRoot: projectRoot, assumed: probe) }
+    }
+
+    /// Where Side keeps a folder's records when it isn't a repository: Application Support,
+    /// never the folder. `.git/side` there made a `.git` folder of Side's own, which other tools
+    /// take for a repository, and Agent now works in any folder (SIDE_RFC_AGENTS_ANYWHERE.md).
+    /// Records an older Side left there move out, and the `.git` goes if they were all it held.
+    static func plainFolderStateDirectory(for projectRoot: URL) -> URL {
+        let path = projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        let digest = SHA256.hash(data: Data(path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let directory = HookPaths.home.appendingPathComponent("Projects/\(projectRoot.lastPathComponent)-\(digest)", isDirectory: true)
+        let fileManager = FileManager.default
+        let strayGit = projectRoot.appendingPathComponent(".git", isDirectory: true)
+        let legacy = strayGit.appendingPathComponent("side", isDirectory: true)
+        if !fileManager.fileExists(atPath: directory.path), fileManager.fileExists(atPath: legacy.path) {
+            try? fileManager.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? fileManager.moveItem(at: legacy, to: directory)) != nil,
+               (try? fileManager.contentsOfDirectory(atPath: strayGit.path))?.isEmpty == true {
+                try? fileManager.removeItem(at: strayGit)
+            }
+        }
+        return directory
     }
 
     private func verifyProbeInBackground(projectRoot: URL, assumed: GitLaunchProbe) {

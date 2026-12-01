@@ -40,7 +40,7 @@ public struct ACPAgent: Equatable, Sendable, Codable {
     public var isVerified: Bool { Self.verifiedIds.contains(id) }
 
     /// The agents Side ships knowing how to launch. Claude Code, Codex and Pi speak ACP through
-    /// small adapters; Gemini CLI and OpenCode speak it natively. Anything else in the ACP
+    /// small adapters; Antigravity, Gemini CLI and OpenCode speak it natively. Anything else in the ACP
     /// registry can be added as a custom agent. OpenCode keeps its providers' keys itself
     /// (`opencode auth login`), so it takes none from Side.
     public static let builtIn: [ACPAgent] = [
@@ -56,6 +56,11 @@ public struct ACPAgent: Equatable, Sendable, Codable {
                  installHint: "npm install -g @google/gemini-cli",
                  apiKeyVariables: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
                  subscriptionName: "Google account"),
+        // Antigravity's CLI replaced Gemini CLI for individual accounts (2026-06); it speaks ACP
+        // itself (`agy acp`).
+        ACPAgent(id: "antigravity", displayName: "Antigravity", binary: "agy", arguments: ["acp"],
+                 installHint: "Install the Antigravity CLI (agy) from antigravity.google",
+                 subscriptionName: "Google account (agy's own sign-in)"),
         ACPAgent(id: "pi", displayName: "Pi", binary: "pi-acp",
                  installHint: "npm install -g pi-acp @earendil-works/pi-coding-agent",
                  subscriptionName: "Pi's own login"),

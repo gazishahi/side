@@ -19,7 +19,7 @@ enum ProgramMarks {
     /// The program as people call it: `claude` is Claude Code.
     static func displayName(_ program: String) -> String {
         let name = (program as NSString).lastPathComponent
-        let known = ["claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "gemini": "Gemini", "aider": "Aider", "goose": "Goose", "amp": "Amp"]
+        let known = ["claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "gemini": "Gemini", "agy": "Antigravity", "aider": "Aider", "goose": "Goose", "amp": "Amp"]
         return known[name.lowercased()] ?? name
     }
 

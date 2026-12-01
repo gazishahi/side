@@ -99,6 +99,74 @@ for line in sys.stdin:
         XCTAssertTrue(context.trackStore.hasHeronHistory(kept.branchName))
     }
 
+    /// SIDE_RFC_AGENTS_ANYWHERE.md, phase 1 (the owner, 2026-12-01: Agent wouldn't start in a
+    /// folder that isn't a repository). Agent belongs to the project: in a plain folder, with no
+    /// track and no git, it has a conversation on the folder's own agent, and Side writes nothing
+    /// into the folder (its records live in Application Support; `.git/side` made a `.git`).
+    func testAgentWorksInAPlainFolderAndWritesNothingIntoIt() throws {
+        let plain = FileManager.default.temporaryDirectory.appendingPathComponent("plainagent-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        try "notes\n".write(to: plain.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        let folder = ProjectContextRegistry.shared.acquire(projectRoot: plain)
+        defer {
+            folder.runnerManager.discardRunner(forTrackKey: "")
+            ProjectContextRegistry.shared.release(projectRoot: plain)
+            try? FileManager.default.removeItem(at: folder.stateDirectory)
+            try? FileManager.default.removeItem(at: plain)
+        }
+        XCTAssertFalse(folder.stateDirectory.path.hasPrefix(plain.path), "Side's records live outside the folder")
+        DefaultAgent.chosenId = agent.id
+        defer { DefaultAgent.chosenId = nil }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let think = ThinkWorkspaceViewController()
+        window.contentViewController = think
+        think.configure(runnerManager: folder.runnerManager, trackStore: folder.trackStore, projectPath: plain.path, trackKey: nil)
+        XCTAssertTrue(think.isAttachedToRunner, "a conversation, with no track and no git")
+        XCTAssertEqual(think.attachedHarnessName, agent.displayName)
+        let harness = folder.runnerManager.runner(forTrackKey: "")
+        harness.send("What's in this folder?")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        XCTAssertEqual(harness.phase, .finishedTurn)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".git").path), "nothing written into the folder")
+    }
+
+    /// Records an older Side left in a plain folder (`.git/side`, the only thing in that `.git`)
+    /// move out to Application Support, and the stray `.git` goes.
+    func testAnOlderSidesRecordsMoveOutOfAPlainFolder() throws {
+        let plain = FileManager.default.temporaryDirectory.appendingPathComponent("plainlegacy-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        let legacy = plain.appendingPathComponent(".git/side/think", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try "{}".write(to: legacy.appendingPathComponent("kept.json"), atomically: true, encoding: .utf8)
+        let state = ProjectContext.plainFolderStateDirectory(for: plain)
+        defer { try? FileManager.default.removeItem(at: state); try? FileManager.default.removeItem(at: plain) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: state.appendingPathComponent("think/kept.json").path), "moved, not lost")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".git").path), "the stray .git is gone")
+    }
+
+    /// The base (the project's own folder, key "") keeps its own mode and agent settings, as a
+    /// track does: before, choosing them there did nothing.
+    func testTheBaseKeepsItsOwnModeAndAgentOptions() {
+        let store = context.trackStore
+        store.setMode(AgentMode(scope: .default, autonomy: .guarded), forTrackKey: "")
+        XCTAssertEqual(store.mode(forTrackKey: "").autonomy, .guarded)
+        store.setHarnessOption("model", value: "fast", forTrackKey: "")
+        XCTAssertEqual(store.harnessOptions(forTrackKey: "")["model"], "fast")
+        store.setMode(.default, forTrackKey: "")
+        XCTAssertEqual(store.mode(forTrackKey: ""), .default)
+    }
+
+    /// Antigravity's CLI (`agy`, which replaced Gemini CLI for individual accounts) is an agent
+    /// Side knows: named in tabs and the activity list, and in Agent through `agy acp`.
+    func testAntigravityIsAKnownAgent() throws {
+        XCTAssertEqual(ProgramMarks.displayName("/Users/me/.local/bin/agy"), "Antigravity")
+        let agy = try XCTUnwrap(ACPAgent.agent(id: "antigravity"))
+        XCTAssertEqual(agy.binary, "agy")
+        XCTAssertEqual(agy.arguments, ["acp"])
+        XCTAssertEqual(agy.displayName, "Antigravity")
+    }
+
     /// 2026-09-30 audit, UX-7: a reply finishing, on screen, said nothing to VoiceOver (focus
     /// is in the composer). It says so, with how the reply begins.
     func testAFinishedReplyIsAnnounced() throws {

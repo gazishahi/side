@@ -165,8 +165,10 @@ final class ActivityCenter {
                     next.append(item)
                 }
             }
-            for track in context.trackStore.tracks {
-                guard let runner = context.runnerManager.existingRunner(forTrackKey: track.branchName) else { continue }
+            // The project's own conversation (the base, "") and each track's.
+            let conversations = [(key: "", intent: "Agent")] + context.trackStore.tracks.map { (key: $0.branchName, intent: $0.intent) }
+            for track in conversations {
+                guard let runner = context.runnerManager.existingRunner(forTrackKey: track.key) else { continue }
                 let state: Item.State?
                 switch runner.activity {
                 case .working: state = .working
@@ -176,8 +178,8 @@ final class ActivityCenter {
                 default: state = nil
                 }
                 guard let state else { continue }
-                var item = Item(id: "agent-\(project.path)-\(track.branchName)", state: state, title: "Agent", place: "\(projectName) \u{00B7} \(track.intent)",
-                                program: nil, target: .agent(project: project, trackKey: track.branchName))
+                var item = Item(id: "agent-\(project.path)-\(track.key)", state: state, title: "Agent", place: "\(projectName) \u{00B7} \(track.intent)",
+                                program: nil, target: .agent(project: project, trackKey: track.key))
                 item.project = projectName
                 item.session = track.intent
                 next.append(item)

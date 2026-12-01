@@ -575,10 +575,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         detach()
         attachedTrackKey = trackKey
         refreshFileIndex()
-        // Think works on a track (§6): with none, there's no conversation to attach to — the
-        // empty state offers to start one.
+        // Agent belongs to the project (SIDE_RFC_AGENTS_ANYWHERE.md, phase 1): with no track,
+        // the conversation is the base's, in the project's own folder; no track or git needed.
         runner = nil
-        if let runnerManager, let trackKey, !trackKey.isEmpty {
+        if let runnerManager {
+            let trackKey = trackKey ?? ""
             // A track still on Heron with nothing of Heron's to read moves to the default agent
             // before anything is made for it (SIDE_RFC_HERON_RETIREMENT.md, step 3).
             if let store = trackStore, store.harness(forTrackKey: trackKey) == nil, !store.hasHeronHistory(trackKey), let agent = DefaultAgent.agent {
@@ -614,32 +615,27 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         let act: (EmptyStateAction) -> () -> Void = { action in { [weak self] in self?.onEmptyStateAction?(action) } }
         if runnerManager == nil {
             emptyState.configure("Open a project to start a conversation.", action: "Open Project…", handler: act(.openProject))
-        } else if let repository = trackStore?.soleRepositoryInside {
-            emptyState.configure("Conversations happen on tracks, and tracks need git. This folder isn\u{2019}t a repository, but \u{201C}\(repository.lastPathComponent)\u{201D} inside it is.",
-                                 action: "Open \u{201C}\(repository.lastPathComponent)\u{201D}", handler: act(.openRepositoryInside))
-        } else if trackStore?.repoState == .notAGitRepo {
-            let installed = DeveloperTools.gitInstalled
-            emptyState.configure(installed ? "Conversations happen on tracks, and tracks need git." : "Conversations happen on tracks, and tracks need git. \(DeveloperTools.missingMessage)",
-                                 action: installed ? "Initialize Git…" : "Install Git…", handler: act(.initializeGit))
         } else if runner == nil {
-            let hasTracks = trackStore?.tracks.contains { $0.status != .archived } ?? false
-            emptyState.configure("Agent works on a track.", action: hasTracks ? "Choose a Track…" : "New Track", handler: act(hasTracks ? .chooseTrack : .newTrack))
+            emptyState.configure("Opening the conversation\u{2026}", action: nil, handler: nil)
         } else if isRetiredHeron {
-            emptyState.configure("Heron is retired. Set up an agent to start a conversation on this track.", action: nil, handler: nil)
+            emptyState.configure("Heron is retired. Set up an agent to start a conversation here.", action: nil, handler: nil)
         } else if let acp = sharedChatHarness, acp.isOpeningChat {
             // A chat just picked is on its way in: not the offer to pick one, as if it hadn't.
             emptyState.configure("Opening the chat\u{2026}", action: nil, handler: nil)
         } else if let acp = sharedChatHarness {
             // The first offer on an empty stage: the chats the owner already has in Terminal.
-            emptyState.configure("Ask anything about this track, or pick up where you left off in Terminal.",
+            emptyState.configure("Ask anything about this \(scopeWord), or pick up where you left off in Terminal.",
                                  action: "Continue a \(acp.agent.displayName) Chat\u{2026}") { [weak self] in
                 guard let self else { return }
                 self.showAgentChats(relativeTo: self.emptyState, edge: .minY)
             }
         } else {
-            emptyState.configure("Ask anything about this track. Every change waits for your approval.", action: nil, handler: nil)
+            emptyState.configure("Ask anything about this \(scopeWord). Every change waits for your approval.", action: nil, handler: nil)
         }
     }
+
+    /// What the conversation is about: a track's branch, or the project's own folder.
+    private var scopeWord: String { (attachedTrackKey ?? "").isEmpty ? "project" : "track" }
 
     /// Heron is retired (SIDE_RFC_HERON_RETIREMENT.md, step 3): a track still on it shows its
     /// conversation to read, and Send gives way to carrying on with an agent.
@@ -1194,9 +1190,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// change swaps the engine and reattaches Think (`ShellViewController.syncHarnesses`).
     private func chooseAgent(_ id: String) {
         sessionPopover?.close()
-        guard let trackKey = attachedTrackKey, !trackKey.isEmpty, runner != nil else {
-            // Before there's a track, picking an agent was silently dropped (the owner,
-            // 2026-11-06): it's the default agent, the one a new track starts on.
+        let trackKey = attachedTrackKey ?? ""
+        guard runner != nil else {
+            // With no project, picking an agent was silently dropped (the owner, 2026-11-06):
+            // it's the default agent, the one a project starts on.
             guard let agent = ACPAgent.agent(id: id) else { return }
             guard AgentAvailability.isInstalled(agent) != false else {
                 // Not installed: say how, rather than closing the popover on nothing (the review).

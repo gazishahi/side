@@ -847,6 +847,12 @@ final class TrackStore {
     /// downgrade (or any code still reading the bool) sees a consistent picture rather than a
     /// track that silently stopped auto-running.
     func setMode(_ mode: AgentMode, forTrackKey trackKey: String) {
+        if trackKey.isEmpty {
+            guard baseMode != mode else { return }
+            baseMode = mode
+            notifyChange()
+            return
+        }
         guard let index = tracks.firstIndex(where: { $0.branchName == trackKey }) else { return }
         tracks[index].toolScope = mode.scope
         tracks[index].autonomy = mode.autonomy
@@ -874,12 +880,17 @@ final class TrackStore {
     }
 
     func harnessOptions(forTrackKey trackKey: String) -> [String: String] {
-        tracks.first { $0.branchName == trackKey }?.harnessOptions ?? [:]
+        if trackKey.isEmpty { return baseSetting(Self.baseOptionsKey) as? [String: String] ?? [:] }
+        return tracks.first { $0.branchName == trackKey }?.harnessOptions ?? [:]
     }
 
     /// Remembers one of the outside agent's settings for this track. No change notification:
     /// the harness already shows it, and nothing else renders these.
     func setHarnessOption(_ id: String, value: String, forTrackKey trackKey: String) {
+        if trackKey.isEmpty {
+            setBaseSetting(harnessOptions(forTrackKey: "").merging([id: value]) { $1 }, Self.baseOptionsKey)
+            return
+        }
         guard let index = tracks.firstIndex(where: { $0.branchName == trackKey }), tracks[index].harnessOptions?[id] != value else { return }
         tracks[index].harnessOptions = (tracks[index].harnessOptions ?? [:]).merging([id: value]) { $1 }
         save()
@@ -911,7 +922,33 @@ final class TrackStore {
     }
 
     func mode(forTrackKey trackKey: String) -> AgentMode {
-        tracks.first { $0.branchName == trackKey }?.mode ?? .default
+        if trackKey.isEmpty { return baseMode }
+        return tracks.first { $0.branchName == trackKey }?.mode ?? .default
+    }
+
+    // The base's own settings, as a track keeps its own: Agent works on the base, with no track
+    // (SIDE_RFC_AGENTS_ANYWHERE.md, phase 1). Per project, beside its agent (`baseHarnessKey`).
+    private static let baseModeKey = "agents.base.mode"
+    private static let baseOptionsKey = "agents.base.options"
+
+    private func baseSetting(_ key: String) -> Any? {
+        (ACPAgent.defaults.dictionary(forKey: key))?[projectRoot.standardizedFileURL.path]
+    }
+
+    private func setBaseSetting(_ value: Any, _ key: String) {
+        var all = ACPAgent.defaults.dictionary(forKey: key) ?? [:]
+        all[projectRoot.standardizedFileURL.path] = value
+        ACPAgent.defaults.set(all, forKey: key)
+    }
+
+    /// Stored as "scope autonomy", the two raw values.
+    private var baseMode: AgentMode {
+        get {
+            let parts = (baseSetting(Self.baseModeKey) as? String)?.split(separator: " ").map(String.init) ?? []
+            guard parts.count == 2, let scope = AgentToolScope(rawValue: parts[0]), let autonomy = AgentAutonomy(rawValue: parts[1]) else { return .default }
+            return AgentMode(scope: scope, autonomy: autonomy)
+        }
+        set { setBaseSetting("\(newValue.scope.rawValue) \(newValue.autonomy.rawValue)", Self.baseModeKey) }
     }
 
     func modelSelection(forTrackKey trackKey: String) -> (providerId: String?, modelId: String?, effort: AgentEffort?) {
