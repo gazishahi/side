@@ -50,9 +50,11 @@ enum HookPaths {
     /// Puts the app's hook in place (and keeps it current after an update): written only when
     /// it differs, executable, readable only by the person.
     @discardableResult
-    static func installExecutable() -> Bool {
+    static func installExecutable() -> Bool { install(bundled, at: executable) }
+
+    /// A script from the app, copied where agents' settings can name it for good.
+    static func install(_ bundled: URL?, at target: URL) -> Bool {
         guard let bundled, let data = try? Data(contentsOf: bundled) else { return false }
-        let target = executable
         if (try? Data(contentsOf: target)) == data { return true }
         do {
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -379,6 +381,70 @@ final class HookInbox {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
         return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? info : nil
+    }
+}
+
+/// Side's tools in Claude Code (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2): `side-mcp`, registered as
+/// the user-wide MCP server "side" through Claude Code's own CLI (`claude mcp add`). Side never
+/// edits `~/.claude.json`, where Claude Code keeps MCP servers beside the person's account.
+/// Turned on with the hooks, or on its own in Settings › Agents; removable.
+enum ClaudeMCP {
+    static let name = "side"
+    static var executable: URL { HookPaths.home.appendingPathComponent("bin/side-mcp") }
+    static var bundled: URL? { Bundle.main.url(forResource: "side-mcp", withExtension: nil) }
+    /// Where the running Side writes its address for `side-mcp`: readable only by the person.
+    static var endpointFile: URL { HookPaths.home.appendingPathComponent("mcp/endpoint") }
+
+    /// Runs `claude` with these arguments: its exit status and what it printed; nil when there's
+    /// no `claude`. Never the person's under test (tests set their own).
+    nonisolated(unsafe) static var runClaude: ([String]) -> (status: Int32, output: String)? = { arguments in
+        guard !HookPaths.isUnderTest, let claude = LanguageServerRegistry.resolveExecutable(named: "claude") else { return nil }
+        let process = Process()
+        process.executableURL = claude
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    private static let registeredKey = "side.claude-mcp.registered"
+    static var isRegistered: Bool { ClaudeHooks.defaults.bool(forKey: registeredKey) }
+
+    enum Failure: LocalizedError {
+        case noClaude, taken, refused(String)
+        var errorDescription: String? {
+            switch self {
+            case .noClaude: return "Side couldn\u{2019}t find Claude Code (the claude command)."
+            case .taken: return "Claude Code already has an MCP server called \u{201C}side\u{201D} that isn\u{2019}t Side\u{2019}s, so it was left alone."
+            case .refused(let output): return "Claude Code didn\u{2019}t add it: \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
+            }
+        }
+    }
+
+    /// Adds Side's server for every project. One already there that's Side's counts; one of the
+    /// person's own by that name is never replaced.
+    static func register() throws {
+        guard HookPaths.install(bundled, at: executable) else { throw Failure.refused("side-mcp couldn\u{2019}t be put in place.") }
+        if let existing = runClaude(["mcp", "get", name]), existing.status == 0 {
+            guard existing.output.contains(executable.path) else { throw Failure.taken }
+        } else {
+            guard let added = runClaude(["mcp", "add", "--scope", "user", name, "--", executable.path]) else { throw Failure.noClaude }
+            guard added.status == 0 else { throw Failure.refused(added.output) }
+        }
+        ClaudeHooks.defaults.set(true, forKey: registeredKey)
+    }
+
+    /// Takes Side's server out of Claude Code, if it's Side's.
+    static func unregister() {
+        if let existing = runClaude(["mcp", "get", name]), existing.status == 0, existing.output.contains(executable.path) {
+            _ = runClaude(["mcp", "remove", "--scope", "user", name])
+        }
+        ClaudeHooks.defaults.set(false, forKey: registeredKey)
     }
 }
 

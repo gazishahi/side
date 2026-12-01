@@ -123,11 +123,67 @@ public final class SideToolServer: @unchecked Sendable {
 
     // MARK: MCP
 
+    // MARK: Agents in any terminal
+
+    /// Turns the folder an agent in a terminal works in into its registration: the project open
+    /// there, or the folder alone. Called on the main thread. Set by the app.
+    public var terminalResolver: (@MainActor @Sendable (String) -> Registration)?
+    private var terminalToken: String?
+
+    /// Serves agents in any terminal (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2): one address for all
+    /// of them, written to `file`, readable only by the person, which `side-mcp` reads and adds
+    /// the agent's folder to. False if it can't listen or write.
+    @discardableResult
+    public func startForTerminals(writingEndpointTo file: URL) -> Bool {
+        guard let port = ensureListening() else { return false }
+        let token = lock.withLock { () -> String in
+            if let terminalToken { return terminalToken }
+            let made = (0..<2).map { _ in UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }.joined()
+            terminalToken = made
+            return made
+        }
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Data("http://127.0.0.1:\(port)/mcp/\(token)".utf8).write(to: file, options: .atomic)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Side is quitting, or the person turned the tools off: the address goes, and stops answering.
+    public func stopForTerminals(endpointFile file: URL) {
+        lock.withLock { terminalToken = nil }
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    /// The folder in a terminal request's path: base64url, as `side-mcp` writes it.
+    static func folder(fromPathComponent component: String) -> String? {
+        var base64 = component.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while base64.count % 4 != 0 { base64 += "=" }
+        return Data(base64Encoded: base64).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
     private func handle(_ request: HTTPRequest, respond: @escaping @Sendable (Int, Data?) -> Void) {
         let parts = request.path.split(separator: "/").map(String.init)
-        guard parts.count == 2, parts[0] == "mcp", let registration = lock.withLock({ registrations[parts[1]] }) else {
+        guard parts.first == "mcp" else { return respond(404, nil) }
+        if parts.count == 3, let token = lock.withLock({ terminalToken }), parts[1] == token,
+           let folder = Self.folder(fromPathComponent: parts[2]), let resolver = terminalResolver {
+            DispatchQueue.main.async {
+                let registration = MainActor.assumeIsolated { resolver(folder) }
+                self.queue.async { self.serve(request, registration: registration, respond: respond) }
+            }
+            return
+        }
+        guard parts.count == 2, let registration = lock.withLock({ registrations[parts[1]] }) else {
             return respond(404, nil)
         }
+        serve(request, registration: registration, respond: respond)
+    }
+
+    private func serve(_ request: HTTPRequest, registration: Registration, respond: @escaping @Sendable (Int, Data?) -> Void) {
         // Streamable HTTP: requests are POSTed; this server offers no server-initiated stream.
         guard request.method == "POST" else { return respond(405, nil) }
         guard let message = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],

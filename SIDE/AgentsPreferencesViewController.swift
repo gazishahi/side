@@ -86,11 +86,39 @@ final class AgentsPreferencesViewController: NSViewController {
         if status == .notInstalled {
             rows.append(SettingsForm.row("For one project", SettingsForm.button("Choose Project\u{2026}", self, #selector(installProjectHooks))))
         }
-        let footer = "Side adds a small hook to Claude Code\u{2019}s settings (\(Self.shortPath(ClaudeHooks.userSettings))) so it hears from every Claude Code session, in Side or any other terminal: when it\u{2019}s working, what it\u{2019}s waiting for, and when it\u{2019}s done. Nothing else in the file changes, and the file as it was is kept beside it. Side never reads your sign-in or your conversations."
+        // Side's tools (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2).
+        let tools = ClaudeMCP.isRegistered
+            ? SettingsForm.button("Remove", self, #selector(removeTools))
+            : SettingsForm.button("Turn On", self, #selector(installTools))
+        tools.setAccessibilityIdentifier("settings.claudeTools")
+        rows.append(SettingsForm.row("Side\u{2019}s tools", detail: ClaudeMCP.isRegistered ? "On for every project." : "Off.", tools))
+        let footer = "Side adds a small hook to Claude Code\u{2019}s settings (\(Self.shortPath(ClaudeHooks.userSettings))) so it hears from every Claude Code session, in Side or any other terminal: when it\u{2019}s working, what it\u{2019}s waiting for, and when it\u{2019}s done. Nothing else in the file changes, and the file as it was is kept beside it. Side\u{2019}s tools let a Claude Code session ask Side what its editor and debugger see and what else is in flight in the project; Claude Code adds them itself (claude mcp add). Side never reads your sign-in or your conversations."
         return SettingsForm.section("Claude Code sessions", footer: footer, rows)
     }
 
     private static func shortPath(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath }
+
+    @objc private func installTools() { changeTools(on: true) }
+    @objc private func removeTools() { changeTools(on: false) }
+
+    /// Through Claude Code's CLI, off the main thread (it takes a moment); then the page again.
+    private func changeTools(on: Bool) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: Error?
+            if on { do { try ClaudeMCP.register() } catch { failure = error } } else { ClaudeMCP.unregister() }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    ProjectContextRegistry.serveTerminalAgents(ClaudeMCP.isRegistered)
+                    self?.rebuild()
+                    guard let failure, let self else { return }
+                    let alert = NSAlert()
+                    alert.messageText = "Side\u{2019}s tools weren\u{2019}t added"
+                    alert.informativeText = failure.localizedDescription
+                    if let window = self.view.window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+                }
+            }
+        }
+    }
 
     @objc private func installHooks() { changeHooks { try ClaudeHooks.install(at: ClaudeHooks.userSettings) } }
     @objc private func removeHooks() { changeHooks { try ClaudeHooks.remove(at: ClaudeHooks.userSettings) } }

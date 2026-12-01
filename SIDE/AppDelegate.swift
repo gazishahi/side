@@ -35,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Side's tools for agents in any terminal, when the person has them on.
+        ProjectContextRegistry.serveTerminalAgents(ClaudeMCP.isRegistered)
         Self.shared = self
         TextScaleFollower.start()
         SystemNotifier.shared.start()
@@ -1062,6 +1064,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// before decided" tool results — leaving `think.json` with an orphaned `tool_use` the
     /// Messages API rejects outright on the next launch.
     func applicationWillTerminate(_ notification: Notification) {
+        ProjectContextRegistry.serveTerminalAgents(false)
         if relaunchWhenQuit { startRelaunchWaiter() }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil, !Self.isUITesting, !relaunchWhenQuit { startMenuBar() }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil, !Self.isUITesting { CrashReports.runEnded() }

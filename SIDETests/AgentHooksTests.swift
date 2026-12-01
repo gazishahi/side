@@ -1,5 +1,6 @@
 import XCTest
 @testable import Side
+import SideAgents
 
 /// Sessions, phase 2 (SIDE_RFC_SESSIONS.md): what Claude Code's hooks say, and the hooks
 /// themselves in its settings. Never the developer's real `~/.claude`: every test has its own.
@@ -180,5 +181,123 @@ final class AgentHooksTests: XCTestCase {
         try ClaudeHooks.install(at: url)
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: url.path), real.path)
         XCTAssertEqual(ClaudeHooks.status(at: real), .installed)
+    }
+
+    // MARK: Side's tools in any terminal (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2)
+
+    /// Runs the app's `side-mcp` in `cwd` with these lines on stdin, pumping the main run loop
+    /// (Side's server answers there) until it ends; its stdout lines.
+    private func runSideMCP(_ lines: [String], cwd: URL, endpoint: URL) throws -> [String] {
+        let script = try XCTUnwrap(ClaudeMCP.bundled, "side-mcp is in the app")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path]
+        process.currentDirectoryURL = cwd
+        process.environment = ["SIDE_MCP_ENDPOINT": endpoint.path, "PATH": "/usr/bin:/bin", "PWD": cwd.path]
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        final class Box: @unchecked Sendable { var data = Data(); let lock = NSLock() }
+        let box = Box()
+        output.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            box.lock.withLock { box.data.append(chunk) }
+        }
+        try process.run()
+        input.fileHandleForWriting.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+        try input.fileHandleForWriting.close()
+        let deadline = Date().addingTimeInterval(20)
+        while process.isRunning, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        output.fileHandleForReading.readabilityHandler = nil
+        let rest = output.fileHandleForReading.readDataToEndOfFile()
+        let text = box.lock.withLock { String(decoding: box.data + rest, as: UTF8.self) }
+        return text.split(separator: "\n").map(String.init)
+    }
+
+    /// An agent in any terminal reaches Side's tools through `side-mcp`: each request answered
+    /// on its own line, a notification with nothing, and Side told the folder the agent is in.
+    func testAnAgentInAnyTerminalReachesSidesTools() throws {
+        let work = folder.appendingPathComponent("my project", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let endpoint = folder.appendingPathComponent("mcp/endpoint")
+        var asked: [String] = []
+        let server = SideToolServer.shared
+        server.terminalResolver = { folder in
+            asked.append(folder)
+            return .init(trackKey: "", root: URL(fileURLWithPath: folder), tracks: { [] })
+        }
+        defer { server.stopForTerminals(endpointFile: endpoint); server.terminalResolver = nil }
+        XCTAssertTrue(server.startForTerminals(writingEndpointTo: endpoint))
+        let attributes = try FileManager.default.attributesOfItem(atPath: endpoint.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600, "only the person can read the address")
+
+        let replies = try runSideMCP([
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            #"{"jsonrpc":"2.0","id":"two","method":"tools/list"}"#,
+        ], cwd: work, endpoint: endpoint)
+        XCTAssertEqual(replies.count, 2, "two requests, two lines; the notification, none: \(replies)")
+        XCTAssertTrue(replies.first?.contains(#""serverInfo""#) == true)
+        XCTAssertTrue(replies.last?.contains(#""id":"two""#) == true)
+        XCTAssertTrue(replies.last?.contains("read_diagnostics") == true)
+        XCTAssertEqual(asked.first, work.path, "Side knows the folder, spaces and all")
+    }
+
+    /// With Side not running, a request is told so, with its own id; a notification, nothing.
+    func testWithSideNotRunningARequestIsToldSo() throws {
+        let replies = try runSideMCP([
+            #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            #"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#,
+        ], cwd: folder, endpoint: folder.appendingPathComponent("nowhere/endpoint"))
+        XCTAssertEqual(replies.count, 1)
+        XCTAssertTrue(replies[0].contains(#""id":"a""#))
+        XCTAssertTrue(replies[0].contains("Side isn\u{2019}t running"))
+    }
+
+    /// Turned on through Claude Code's own CLI (never by editing ~/.claude.json), user-wide; a
+    /// "side" server of the person's own is never replaced; turned off only if it's Side's.
+    func testSidesToolsAreAddedAndRemovedThroughClaudeCodesCLI() throws {
+        let saved = ClaudeMCP.runClaude
+        defer { ClaudeMCP.runClaude = saved; ClaudeMCP.unregister() }
+        var calls: [[String]] = []
+        var existing: String?
+        ClaudeMCP.runClaude = { arguments in
+            calls.append(arguments)
+            if arguments.starts(with: ["mcp", "get"]) { return existing.map { (0, $0) } ?? (1, "No MCP server found") }
+            return (0, "")
+        }
+        try ClaudeMCP.register()
+        XCTAssertEqual(calls.last, ["mcp", "add", "--scope", "user", "side", "--", ClaudeMCP.executable.path])
+        XCTAssertTrue(ClaudeMCP.isRegistered)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: ClaudeMCP.executable.path), "side-mcp put in place")
+
+        existing = "side:\n  Command: \(ClaudeMCP.executable.path)"
+        ClaudeMCP.unregister()
+        XCTAssertEqual(calls.last, ["mcp", "remove", "--scope", "user", "side"])
+        XCTAssertFalse(ClaudeMCP.isRegistered)
+
+        existing = "side:\n  Command: /usr/local/bin/someone-elses-side"
+        calls = []
+        XCTAssertThrowsError(try ClaudeMCP.register(), "the person's own \"side\" is left alone")
+        XCTAssertFalse(calls.contains { $0.starts(with: ["mcp", "add"]) || $0.starts(with: ["mcp", "remove"]) })
+        ClaudeMCP.unregister()
+        XCTAssertFalse(calls.contains { $0.starts(with: ["mcp", "remove"]) }, "and never removed")
+    }
+
+    /// The folder decides the tools' project: the open project holding it, from any folder in it.
+    func testAnAgentsFolderFindsItsProject() throws {
+        let project = folder.appendingPathComponent("app", isDirectory: true).resolvingSymlinksInPath()
+        let nested = project.appendingPathComponent("Sources/Feature", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let context = ProjectContextRegistry.shared.acquire(projectRoot: project)
+        defer {
+            ProjectContextRegistry.shared.release(projectRoot: project)
+            try? FileManager.default.removeItem(at: context.stateDirectory)
+        }
+        let registration = ProjectContextRegistry.toolRegistration(forFolder: nested.path)
+        XCTAssertEqual(registration.root?.standardizedFileURL.path, project.standardizedFileURL.path)
+        XCTAssertEqual(registration.trackKey, "")
+        let elsewhere = ProjectContextRegistry.toolRegistration(forFolder: "/tmp")
+        XCTAssertEqual(elsewhere.root?.path, "/tmp", "no open project: the folder alone")
     }
 }

@@ -279,3 +279,41 @@ final class ProjectContextRegistry {
         }
     }
 }
+
+// MARK: Side's tools for agents in any terminal (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2)
+
+extension ProjectContextRegistry {
+    /// What an agent in a terminal gets, by the folder it works in: the open project holding
+    /// that folder (the deepest, for nested ones), on the track whose folder it's in, else the
+    /// project's own; the folder alone when no open project holds it.
+    static func toolRegistration(forFolder folder: String) -> SideToolServer.Registration {
+        let path = URL(fileURLWithPath: folder).standardizedFileURL.path
+        func holds(_ root: String) -> Bool { path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/") }
+        let context = openContexts()
+            .filter { holds($0.projectRoot.standardizedFileURL.path) }
+            .max { $0.projectRoot.path.count < $1.projectRoot.path.count }
+        guard let context else { return .init(trackKey: "", root: URL(fileURLWithPath: path), tracks: { [] }) }
+        let track = context.trackStore.tracks.first { track in
+            track.workingDirectoryPath.map { holds(URL(fileURLWithPath: $0).standardizedFileURL.path) } ?? false
+        }
+        let key = track?.branchName ?? ""
+        let projectRoot = context.projectRoot
+        return .init(trackKey: key, root: context.workingDirectory(forTrackKey: key), tracks: {
+            openContexts().first { $0.projectRoot == projectRoot }?.trackSummaries(currentTrackKey: key) ?? []
+        })
+    }
+
+    /// Serves agents in any terminal while the person has Side's tools on (`ClaudeMCP`), and
+    /// stops when they turn them off or Side quits.
+    static func serveTerminalAgents(_ on: Bool) {
+        let server = SideToolServer.shared
+        if on {
+            server.terminalResolver = { folder in toolRegistration(forFolder: folder) }
+            // Off the main thread: listening can take a moment, and launch doesn't wait for it.
+            let file = ClaudeMCP.endpointFile
+            DispatchQueue.global(qos: .utility).async { server.startForTerminals(writingEndpointTo: file) }
+        } else {
+            server.stopForTerminals(endpointFile: ClaudeMCP.endpointFile)
+        }
+    }
+}

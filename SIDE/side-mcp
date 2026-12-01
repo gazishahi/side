@@ -1,0 +1,35 @@
+#!/bin/sh
+# side-mcp: Side's tools for an agent in any terminal (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2).
+#
+# Claude Code runs it as an MCP server over stdio (`claude mcp add --scope user side -- …`,
+# which Side does when the person turns its tools on). Each JSON-RPC message on stdin goes to
+# the Side that's running, to its server on 127.0.0.1, with the folder the agent works in; each
+# reply comes back as one line on stdout. The server's address, with its key, is in a file only
+# the person can read, written by Side while it runs: nothing here is a secret.
+#
+# With Side not running, a request is answered with an error that says so; a notification,
+# with nothing.
+#
+# SIDE_MCP_ENDPOINT overrides the address file, for tests.
+endpoint="${SIDE_MCP_ENDPOINT:-$HOME/Library/Application Support/Side/mcp/endpoint}"
+# The folder, base64url: safe in a URL path whatever it's called.
+folder=$(printf '%s' "$PWD" | base64 | tr -d '\n=' | tr '+/' '-_')
+while IFS= read -r line || [ -n "$line" ]; do
+    [ -z "$line" ] && continue
+    reply=""
+    url=$(cat "$endpoint" 2>/dev/null)
+    if [ -n "$url" ]; then
+        reply=$(printf '%s' "$line" | curl -sf --max-time 120 -X POST -H 'Content-Type: application/json' --data-binary @- "$url/$folder" 2>/dev/null)
+    fi
+    if [ -n "$reply" ]; then
+        printf '%s\n' "$reply"
+        continue
+    fi
+    # No answer: a request still gets one, with its own id; a notification gets none.
+    id=$(printf '%s' "$line" | plutil -extract id raw -o - - 2>/dev/null)
+    if [ -n "$id" ] && [ "$(printf '%s' "$line" | plutil -type id - 2>/dev/null)" = string ]; then
+        id="\"$(printf '%s' "$id" | sed 's/\\/\\\\/g; s/"/\\"/g')\""
+    fi
+    [ -n "$id" ] && printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Side isn’t running, so its tools aren’t available. Open Side and try again."}}\n' "$id"
+done
+exit 0

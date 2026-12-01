@@ -292,6 +292,11 @@ final class SessionSwitcherOverlay: NSView, NSTextFieldDelegate {
             try ClaudeHooks.install(at: ClaudeHooks.userSettings)
             HookInbox.shared.start()
             hooksOfferView?.isHidden = true
+            // Side's tools come with them (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2): one opt-in.
+            DispatchQueue.global(qos: .utility).async {
+                try? ClaudeMCP.register()
+                DispatchQueue.main.async { MainActor.assumeIsolated { ProjectContextRegistry.serveTerminalAgents(ClaudeMCP.isRegistered) } }
+            }
         } catch {
             let alert = NSAlert()
             alert.messageText = "Claude Code\u{2019}s settings weren\u{2019}t changed"

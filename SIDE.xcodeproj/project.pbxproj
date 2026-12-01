@@ -101,6 +101,7 @@
 		A00000000000000000000B0D /* ReviewQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B0C /* ReviewQueueTests.swift */; };
 		A00000000000000000000B09 /* AttributionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B08 /* AttributionTests.swift */; };
 		A00000000000000000000B03 /* side-hook in Resources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B02 /* side-hook */; };
+		A0000000000000000000AC02 /* side-mcp in Resources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC01 /* side-mcp */; };
 		A00000000000000000000625 /* SessionSwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000624 /* SessionSwitcher.swift */; };
 		A0000000000000000000061B /* RichBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000061A /* RichBlocks.swift */; };
 		A0000000000000000000061D /* mermaid.min.js in Resources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000061C /* mermaid.min.js */; };
@@ -259,6 +260,7 @@
 		A00000000000000000000B0C /* ReviewQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewQueueTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000B08 /* AttributionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttributionTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000B02 /* side-hook */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "side-hook"; sourceTree = "<group>"; };
+		A0000000000000000000AC01 /* side-mcp */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "side-mcp"; sourceTree = "<group>"; };
 		A00000000000000000000624 /* SessionSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionSwitcher.swift; sourceTree = "<group>"; };
 		A0000000000000000000061A /* RichBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichBlocks.swift; sourceTree = "<group>"; };
 		A0000000000000000000061C /* mermaid.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = mermaid.min.js; sourceTree = "<group>"; };
@@ -482,6 +484,7 @@
 				A00000000000000000000B0A /* ReviewQueue.swift */,
 				A00000000000000000000B0E /* ReviewQueueRail.swift */,
 				A00000000000000000000B02 /* side-hook */,
+				A0000000000000000000AC01 /* side-mcp */,
 				A00000000000000000000624 /* SessionSwitcher.swift */,
 				A0000000000000000000061A /* RichBlocks.swift */,
 				A0000000000000000000061C /* mermaid.min.js */,
@@ -719,6 +722,7 @@
 				A00000000000000000000901 /* ThirdPartyNotices.txt in Resources */,
 				A0000000000000000000061D /* mermaid.min.js in Resources */,
 				A00000000000000000000B03 /* side-hook in Resources */,
+				A0000000000000000000AC02 /* side-mcp in Resources */,
 				795FB477306D83ED000E2346 /* AppIcon.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
