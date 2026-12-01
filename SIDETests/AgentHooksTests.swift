@@ -449,4 +449,56 @@ final class AgentHooksTests: XCTestCase {
         XCTAssertTrue(reply.text.contains("declined"))
         XCTAssertTrue(context.terminals.everySession().isEmpty)
     }
+
+    // MARK: Asking for review (phase 2d)
+
+    /// `request_review`: kept for the agent's session (found by its hooks, in its folder) when it
+    /// has changes to review; refused, saying why, when Side can't tell the session or there's
+    /// nothing; cleared when the person opens it.
+    func testAnAgentAsksForReview() throws {
+        let requests = ReviewRequests.shared
+        requests.resetForTesting()
+        let (savedSession, savedChanges) = (requests.sessionInFolder, requests.hasChanges)
+        defer { requests.sessionInFolder = savedSession; requests.hasChanges = savedChanges; requests.resetForTesting() }
+        func ask(_ summary: String) -> (String, Bool)? {
+            final class Box: @unchecked Sendable { var value: (String, Bool)? }
+            let box = Box()
+            requests.run(input: .object(["summary": .string(summary)]), registration: .init(trackKey: "", root: folder, tracks: { [] })) { box.value = ($0, $1) }
+            return box.value
+        }
+        requests.sessionInFolder = { _ in nil }
+        XCTAssertEqual(ask("Done")?.1, true, "no hooks: it can't tell whose")
+        requests.sessionInFolder = { _ in "s1" }
+        requests.hasChanges = { _, _ in false }
+        XCTAssertEqual(ask("Done")?.1, true, "nothing to review")
+        requests.hasChanges = { _, _ in true }
+        let asked = try XCTUnwrap(ask("Fixed the login race; tests pass.\nLook closely at Session.swift."))
+        XCTAssertFalse(asked.1, asked.0)
+        XCTAssertEqual(requests.request(forSession: "s1")?.summary, "Fixed the login race; tests pass.\nLook closely at Session.swift.")
+        requests.clear(session: "s1")
+        XCTAssertNil(requests.request(forSession: "s1"))
+    }
+
+    /// A session an agent started can be stopped from the activity list; others can't.
+    func testOnlyAgentStartedSessionsCanBeStoppedFromTheList() throws {
+        let root = try gitProject("stop")
+        let context = ProjectContextRegistry.shared.acquire(projectRoot: root)
+        defer {
+            for session in context.terminals.everySession() { context.terminals.removeSession(session) }
+            ProjectContextRegistry.shared.release(projectRoot: root)
+        }
+        let starts = prepareStarts()
+        _ = try XCTUnwrap(start(starts, root: root))
+        let session = try XCTUnwrap(context.terminals.everySession().first { $0.customName == "Notes" })
+        let item = ActivityCenter.Item(id: "term-\(session.id)", state: .working, title: "Fake", place: "stop · Notes", program: "sh", target: .terminal(project: root, session: session.id))
+        XCTAssertTrue(ActivityCenter.shared.canStop(item))
+        let row = ActivityRow(item: item, stateWidth: 80, canStop: true)
+        row.hoverForTesting(true)
+        XCTAssertEqual(row.actionsForTesting, ["Stop"])
+        ActivityCenter.shared.stop(item)
+        XCTAssertFalse(context.terminals.everySession().contains { $0.id == session.id }, "its tab closed")
+        let other = ActivityCenter.Item(id: "x", state: .working, title: "Claude Code", place: "stop · tab", program: "claude", target: .terminal(project: root, session: UUID()))
+        XCTAssertFalse(ActivityCenter.shared.canStop(other), "a session the person started isn't stopped from here")
+    }
 }
+

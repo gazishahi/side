@@ -175,8 +175,19 @@ database, a watcher), where to reach it, and when it stops.
 ## Phases
 
 1. **A, Agent without tracks**, with `agy`'s name and mark (D, small). Removes the git wall.
+   *Built 2026-12-01:* Agent on the base (`""`) in any folder; a plain folder's records in
+   Application Support; the base's own mode and options; Antigravity (`agy acp`) as an agent
+   (named, no mark bundled).
 2. **C, Side's tools over MCP.** Small: the server exists; the work is wiring, the session tools
    and the opt-in.
+   *Built 2026-12-01:* `side-mcp` (a script beside `side-hook`), registered user-wide through
+   `claude mcp add` (Settings › Agents › Side's tools, and with the hooks' offer), forwarding to
+   one terminal address on `SideToolServer` with the agent's folder; the app's tools beside
+   Side's own: `list_sessions`, `open_file`, `start_session` (`AgentStarts`: automatically in a
+   worktree of its own, asked first without git or when set to Ask First, four at most, one level
+   deep, "started by" in the activity list, Stop there) and `request_review` (`ReviewRequests`:
+   the session's row says "Asks for review" with the summary; its Changes entry too). Not yet:
+   the setting per project (it's for all projects), and `read_review` (comments back).
 3. **F, what's running.** Shares phase 2's tool server (`list_running`); E1 reuses it for
    forwarding.
 4. **B, the shadow history.** Changes and attribution in any folder.

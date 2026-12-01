@@ -539,7 +539,8 @@ final class ReviewWorkspaceViewController: NSViewController {
             if next.groups.isEmpty { queueSelection = 0 }
         }
         queueRail.items = next.groups.map { group in
-            ReviewQueueRail.Item(title: group.title, detail: queueDetail(group), icon: queueIcon(group.author), paths: group.paths)
+            ReviewQueueRail.Item(title: group.title, detail: queueDetail(group), icon: queueIcon(group.author), paths: group.paths,
+                                 note: group.author.sessionID.flatMap(ReviewRequests.shared.request(forSession:))?.summary)
         }
         if let id = pendingSessionChoice {
             pendingSessionChoice = nil
@@ -567,7 +568,9 @@ final class ReviewWorkspaceViewController: NSViewController {
     /// "Finished · +12 −3 · 2 files": the session's state when the hooks know it, its size.
     private func queueDetail(_ group: ReviewQueue.Group) -> String {
         var parts: [String] = []
-        if group.author.kind == .session, let id = group.author.sessionID, let session = HookInbox.shared.sessions.sessions[id] {
+        if let id = group.author.sessionID, ReviewRequests.shared.request(forSession: id) != nil {
+            parts.append("Asks for review")
+        } else if group.author.kind == .session, let id = group.author.sessionID, let session = HookInbox.shared.sessions.sessions[id] {
             parts.append(session.state.word)
         } else if group.author.kind == .session {
             parts.append(group.author.name)

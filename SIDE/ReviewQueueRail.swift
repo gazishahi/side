@@ -11,6 +11,8 @@ final class ReviewQueueRail: NSView {
         var detail: String
         var icon: NSImage?
         var paths: [String]
+        /// What the agent said when it asked for review (`request_review`), in full on hover.
+        var note: String? = nil
     }
 
     var items: [Item] = [] { didSet { rebuild() } }
@@ -79,7 +81,7 @@ final class ReviewQueueRail: NSView {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for (index, item) in items.enumerated() {
             let chosen = selected == index
-            add(QueueRow(title: item.title, detail: item.detail, icon: item.icon, selected: chosen) { [weak self] in
+            add(QueueRow(title: item.title, detail: item.detail, icon: item.icon, selected: chosen, note: item.note) { [weak self] in
                 self?.selected = index
                 self?.onSelect?(index)
             })
@@ -152,7 +154,7 @@ private class CapsuleRow: NSView {
 private final class QueueRow: CapsuleRow {
     private let action: () -> Void
 
-    init(title: String, detail: String, icon: NSImage?, selected: Bool, action: @escaping () -> Void) {
+    init(title: String, detail: String, icon: NSImage?, selected: Bool, note: String? = nil, action: @escaping () -> Void) {
         self.action = action
         super.init(name: title)
         isCurrent = selected
@@ -187,8 +189,8 @@ private final class QueueRow: CapsuleRow {
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("\(title), \(detail)")
-        toolTip = title
+        setAccessibilityLabel("\(title), \(detail)" + (note.map { ". \($0)" } ?? ""))
+        toolTip = note.map { "\(title)\n\n\($0)" } ?? title
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

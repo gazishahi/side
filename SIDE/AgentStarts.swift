@@ -80,9 +80,11 @@ final class AgentStarts {
                 "agent": .object(["type": .string("string"), "enum": .array([.string("claude"), .string("codex"), .string("antigravity")]), "description": .string("Which agent. Defaults to claude.")]),
                 "isolated": .object(["type": .string("boolean"), "description": .string("In a new worktree and branch of its own (the default). False runs it in the project's own folder, which the person is asked about first.")]),
               ], required: ["prompt"]),
+        ReviewRequests.tool,
     ]
 
     func run(_ name: String, input: JSONValue, registration: SideToolServer.Registration, reply: @escaping @Sendable (String, Bool) -> Void) {
+        if name == "request_review" { return ReviewRequests.shared.run(input: input, registration: registration, reply: reply) }
         guard case .object(let object) = input, case .string(let prompt)? = object["prompt"], !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return reply("start_session needs a prompt.", true)
         }
@@ -158,3 +160,62 @@ final class AgentStarts {
     /// Tests: forget what was started.
     func resetForTesting() { started = [:] }
 }
+
+/// An agent asking the person to review its work (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2d):
+/// `request_review(summary)`. Its session's row in the activity list says "Asks for review"
+/// with the summary, Review there opens its entry in Changes, and the entry says so too. Asking
+/// is all an agent can do: approving, committing and discarding stay the person's.
+@MainActor
+final class ReviewRequests {
+    static let shared = ReviewRequests()
+    static let didChangeNotification = Notification.Name("SideReviewRequestsDidChange")
+
+    struct Request: Equatable {
+        let summary: String
+        let at: Date
+    }
+    /// By the agent's session id (its hooks').
+    private(set) var requests: [String: Request] = [:]
+
+    /// The agent session working in a folder, by its hooks: the latest still running there.
+    var sessionInFolder: (URL) -> String? = { folder in
+        let path = folder.standardizedFileURL.path
+        return HookInbox.shared.sessions.sessions.values
+            .filter { !$0.ended && $0.cwd.map { URL(fileURLWithPath: $0).standardizedFileURL.path } == path }
+            .max { $0.updatedAt < $1.updatedAt }?.id
+    }
+    /// Whether a session wrote anything there still to review.
+    var hasChanges: (String, URL) -> Bool = { id, folder in Attribution.shared.hasLines(bySession: id, in: folder) }
+
+    static let tool = SideToolServer.AppTool(
+        name: "request_review",
+        description: "Asks the person to review what you changed, with your summary: Side shows it in their activity list and on your entry in Changes, where they approve, commit or discard your work hunk by hunk. Use it when a piece of work is ready, instead of committing it yourself. Summarize what changed and why, what you verified (tests, a build), and anything they should look at closely.",
+        properties: ["summary": .object(["type": .string("string"), "description": .string("What changed and why, what you checked, and what deserves a close look. Plain text.")])],
+        required: ["summary"])
+
+    func run(input: JSONValue, registration: SideToolServer.Registration, reply: @escaping @Sendable (String, Bool) -> Void) {
+        guard case .object(let object) = input, case .string(let summary)? = object["summary"],
+              !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return reply("request_review needs a summary.", true) }
+        let folder = registration.root ?? URL(fileURLWithPath: NSHomeDirectory())
+        guard let session = sessionInFolder(folder) else {
+            return reply("Side can\u{2019}t tell which session this is: it learns that from Claude Code\u{2019}s session hooks (Settings \u{203A} Agents). Tell the person your work is ready instead.", true)
+        }
+        guard hasChanges(session, folder) else {
+            return reply("Side sees no changes from this session left to review here.", true)
+        }
+        requests[session] = Request(summary: summary.trimmingCharacters(in: .whitespacesAndNewlines), at: Date())
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        reply("Asked. The person sees your summary in Side\u{2019}s activity list and on your entry in Changes. Don\u{2019}t commit this work yourself.", false)
+    }
+
+    func request(forSession id: String) -> Request? { requests[id] }
+
+    /// The person opened it in Changes: dealt with.
+    func clear(session id: String) {
+        guard requests.removeValue(forKey: id) != nil else { return }
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    func resetForTesting() { requests = [:] }
+}
+

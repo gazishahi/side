@@ -92,7 +92,7 @@ final class ActivityCenter {
     /// notification of its own (a title spinner turning, a download's progress).
     func start() {
         guard timer == nil else { return }
-        let names: [Notification.Name] = [TerminalSessionManager.didChangeNotification, UpdateDriver.didChangeNotification,
+        let names: [Notification.Name] = [TerminalSessionManager.didChangeNotification, UpdateDriver.didChangeNotification, ReviewRequests.didChangeNotification,
                                           NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification]
         for name in names {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -123,7 +123,20 @@ final class ActivityCenter {
                 guard front?.isShowingTerminalSession(session.id) != true else { continue }
                 // What's running is asked only of a terminal with something to report: it can read
                 // the keeper's record from disk, and this runs every second.
-                guard vc.isProgramWorking || vc.lastBellAt != nil || vc.turnFinishedAt != nil || !vc.programStatus.records.isEmpty else { continue }
+                // An agent's request for review (`request_review`): the row says so, whatever else.
+                let asked = ReviewRequests.shared.requests.isEmpty ? nil
+                    : ReviewWorkspaceViewController.hookSessionID(of: session).flatMap(ReviewRequests.shared.request(forSession:))
+                guard vc.isProgramWorking || vc.lastBellAt != nil || vc.turnFinishedAt != nil || !vc.programStatus.records.isEmpty || asked != nil else { continue }
+                if let asked {
+                    var item = Item(id: "term-\(session.id)", state: .needsYou, title: Self.programName(vc.runningProgramName), place: "\(projectName) \u{00B7} \(tabTitle)",
+                                    program: vc.runningProgramName, target: .terminal(project: project, session: session.id))
+                    item.word = "Asks for review"
+                    item.reason = asked.summary.split(whereSeparator: \.isNewline).first.map(String.init) ?? asked.summary
+                    item.project = Self.projectLine(projectName, session: session.id)
+                    item.session = tabTitle
+                    next.append(item)
+                    continue
+                }
                 let program = vc.runningProgramName
                 let name = Self.programName(program)
                 let place = "\(projectName) \u{00B7} \(tabTitle)"
@@ -249,6 +262,22 @@ final class ActivityCenter {
 
     // MARK: Actions on an item (the activity list's, on hover)
 
+    /// A session another agent started can be stopped from the list (SIDE_RFC_AGENTS_ANYWHERE.md,
+    /// decision 3): its tab closes, ending what runs there.
+    func canStop(_ item: Item) -> Bool {
+        guard case .terminal(_, let id) = item.target else { return false }
+        return AgentStarts.shared.startedBy(session: id) != nil && item.state != .finished && item.state != .failed
+    }
+
+    func stop(_ item: Item) {
+        guard canStop(item), case .terminal(let project, let id) = item.target else { return }
+        let path = project.standardizedFileURL.path
+        guard let context = ProjectContextRegistry.openContexts().first(where: { $0.projectRoot.standardizedFileURL.path == path }),
+              let session = context.terminals.everySession().first(where: { $0.id == id }) else { return }
+        context.terminals.removeSession(session)
+        refresh()
+    }
+
     /// Something that has ended can be put away; something working or waiting on you can't.
     func canDismiss(_ item: Item) -> Bool { item.state == .finished || item.state == .failed }
 
@@ -260,7 +289,7 @@ final class ActivityCenter {
     /// The agent session behind a finished terminal item, when it changed something that's in
     /// Changes' queue: Review goes there.
     func reviewSession(of item: Item) -> (project: URL, session: String)? {
-        guard item.state == .finished || item.state == .failed, case .terminal(let project, let id) = item.target,
+        guard item.state == .finished || item.state == .failed || item.word == "Asks for review", case .terminal(let project, let id) = item.target,
               let session = ProjectContextRegistry.openContexts().lazy.compactMap({ $0.terminals.everySession().first { $0.id == id } }).first,
               let hookID = ReviewWorkspaceViewController.hookSessionID(of: session) else { return nil }
         let folder = HookInbox.shared.sessions.sessions[hookID]?.cwd.map { URL(fileURLWithPath: $0) } ?? project
@@ -272,6 +301,7 @@ final class ActivityCenter {
     func review(_ item: Item) {
         guard let target = reviewSession(of: item), let delegate = AppDelegate.shared else { return }
         dismissed[item.id] = item.state
+        ReviewRequests.shared.clear(session: target.session)
         delegate.revealProject(target.project) { $0.revealReview(ofSession: target.session) }
         refresh()
     }
@@ -557,15 +587,16 @@ final class ActivityListViewController: NSViewController {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let center = ActivityCenter.shared
         let items = center.items
-        let actions = items.map { (review: center.reviewSession(of: $0) != nil, dismiss: center.canDismiss($0)) }
+        let actions = items.map { (review: center.reviewSession(of: $0) != nil, dismiss: center.canDismiss($0), stop: center.canStop($0)) }
         // One column for the states, as wide as the widest (or the actions shown in its place on
         // hover), so every dot lines up.
         let stateWidth = (items.map { ActivityRow.stateLabel(for: $0).fittingSize.width }
-            + zip(items, actions).map { ActivityRow.actionsWidth(review: $1.review, dismiss: $1.dismiss) }).max() ?? 0
+            + zip(items, actions).map { ActivityRow.actionsWidth(review: $1.review, dismiss: $1.dismiss, stop: $1.stop) }).max() ?? 0
         rows = []
         for (item, action) in zip(items, actions) {
-            let row = ActivityRow(item: item, stateWidth: stateWidth, canReview: action.review, canDismiss: action.dismiss)
+            let row = ActivityRow(item: item, stateWidth: stateWidth, canReview: action.review, canDismiss: action.dismiss, canStop: action.stop)
             row.onPick = { [weak self] in self?.onPick?(item) }
+            row.onStop = { center.stop(item) }
             row.onReview = { [weak self] in self?.onReview?(item) }
             row.onDismiss = { center.dismiss(item) }
             rows.append(row)
@@ -582,6 +613,7 @@ final class ActivityRow: NSView {
     var onPick: (() -> Void)?
     var onReview: (() -> Void)?
     var onDismiss: (() -> Void)?
+    var onStop: (() -> Void)?
     private let item: ActivityCenter.Item
     private let state: DS.StatusLabel
     private let actions = NSStackView()
@@ -605,9 +637,18 @@ final class ActivityRow: NSView {
     }
     private static let dismissDiameter: CGFloat = 18
 
+    private static func stopButton() -> NSButton {
+        let button = NSButton(title: "Stop", target: nil, action: nil)
+        button.bezelStyle = .push
+        button.controlSize = .small
+        button.font = DS.Text.caption()
+        return button
+    }
+
     /// The room the actions take, for the list's state column.
-    static func actionsWidth(review: Bool, dismiss: Bool) -> CGFloat {
+    static func actionsWidth(review: Bool, dismiss: Bool, stop: Bool = false) -> CGFloat {
         var parts: [CGFloat] = []
+        if stop { parts.append(stopButton().fittingSize.width) }
         if review { parts.append(reviewButton().fittingSize.width) }
         if dismiss { parts.append(dismissDiameter) }
         return parts.reduce(0, +) + CGFloat(max(parts.count - 1, 0)) * DS.Spacing.s
@@ -634,7 +675,7 @@ final class ActivityRow: NSView {
         return label
     }
 
-    init(item: ActivityCenter.Item, stateWidth: CGFloat, canReview: Bool = false, canDismiss: Bool = false) {
+    init(item: ActivityCenter.Item, stateWidth: CGFloat, canReview: Bool = false, canDismiss: Bool = false, canStop: Bool = false) {
         self.item = item
         state = Self.stateLabel(for: item)
         super.init(frame: .zero)
@@ -676,6 +717,13 @@ final class ActivityRow: NSView {
         actions.spacing = DS.Spacing.s
         actions.isHidden = true
         actions.translatesAutoresizingMaskIntoConstraints = false
+        if canStop {
+            let stop = Self.stopButton()
+            stop.target = self
+            stop.action = #selector(stopTapped)
+            stop.toolTip = "Stop it: its tab closes"
+            actions.addArrangedSubview(stop)
+        }
         if canReview {
             let review = Self.reviewButton()
             review.target = self
@@ -711,12 +759,14 @@ final class ActivityRow: NSView {
         setAccessibilityRole(.button)
         setAccessibilityLabel("\(item.title), \(item.stateWord), \(item.place)" + (item.reason.isEmpty ? "" : ", \(item.reason)"))
         var custom: [NSAccessibilityCustomAction] = []
+        if canStop { custom.append(NSAccessibilityCustomAction(name: "Stop") { [weak self] in self?.onStop?(); return true }) }
         if canReview { custom.append(NSAccessibilityCustomAction(name: "Review") { [weak self] in self?.onReview?(); return true }) }
         if canDismiss { custom.append(NSAccessibilityCustomAction(name: "Dismiss") { [weak self] in self?.onDismiss?(); return true }) }
         setAccessibilityCustomActions(custom)
     }
 
     @objc private func reviewTapped() { onReview?() }
+    @objc private func stopTapped() { onStop?() }
     @objc private func dismissTapped() { onDismiss?() }
 
     /// UI testing: the pointer over the row, and what it then offers.
@@ -726,7 +776,7 @@ final class ActivityRow: NSView {
     var stateWordForTesting: String { state.label.isHidden ? "" : state.label.stringValue }
     var stateFrameForTesting: NSRect { state.convert(state.bounds, to: self) }
     var actionsForTesting: [String] {
-        actions.isHidden ? [] : actions.arrangedSubviews.map { $0 is DS.CircleButton ? "Dismiss" : "Review" }
+        actions.isHidden ? [] : actions.arrangedSubviews.map { $0 is DS.CircleButton ? "Dismiss" : ($0 as? NSButton)?.title ?? "?" }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
