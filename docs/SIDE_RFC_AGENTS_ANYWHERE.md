@@ -191,6 +191,12 @@ database, a watcher), where to reach it, and when it stops.
 3. **F, what's running.** Shares phase 2's tool server (`list_running`); E1 reuses it for
    forwarding.
 4. **B, the shadow history.** Changes and attribution in any folder.
+   *Built 2026-12-01:* `ShadowHistory` (history in `Application Support/Side/Projects/…/history.git`,
+   used with `--git-dir`/`--work-tree`; dependencies, build output and files over 5 MB left out;
+   folders over 20,000 files refused); Changes reviews against it with Mark Reviewed; attribution
+   kept there; a snapshot when each Claude Code turn starts and stops (its own index, beside the
+   review), and Undo a Turn; snapshots stop past about 1 GB. Not yet: moving the history into a
+   repository made later with Initialize Git.
 5. **E1, remote terminals**, Linux keeper first. Usable with the Windows PC through WSL2.
 6. **E2, remote projects.** Its own RFC first, for the file-system layer.
 7. **E3** and Agent's GUI for more agents, as needed.
