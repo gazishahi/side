@@ -152,13 +152,13 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(MakeWorkspaceViewController.commandSymbol("Something new"), "command")
     }
 
-    /// 2026-11-23, the owner: on hover a long reason ran on under the row's ×. The words keep
-    /// their width when the actions take the state's place.
+    /// 2026-11-23, the owner: on hover a long reason ran on under the row's ×. 2026-12-01: and
+    /// room kept for the hover actions was a column of white. The words have the row at rest,
+    /// and make way for the actions on hover, never running under them.
     func testAnActivityRowsWordsStayClearOfItsActions() {
         var item = ActivityCenter.Item(id: "a", state: .finished, title: "Claude Code", place: "app · tab", program: "claude", target: .update)
         item.reason = String(repeating: "A long reason that runs on and on, ", count: 6)
-        let stateWidth = max(60, ActivityRow.actionsWidth(review: false, dismiss: true))
-        let row = ActivityRow(item: item, stateWidth: stateWidth, canDismiss: true)
+        let row = ActivityRow(item: item, stateWidth: 8, canDismiss: true)
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 80))
         host.addSubview(row)
         NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: host.leadingAnchor), row.trailingAnchor.constraint(equalTo: host.trailingAnchor), row.topAnchor.constraint(equalTo: host.topAnchor)])
@@ -170,8 +170,11 @@ final class ChromeTests: XCTestCase {
         let resting = wordsEnd()
         row.hoverForTesting(true)
         XCTAssertEqual(row.actionsForTesting, ["Dismiss"])
-        XCTAssertEqual(wordsEnd(), resting, accuracy: 0.5, "the words don't take the state's column")
-        XCTAssertLessThan(resting, 360 - stateWidth - DS.Spacing.m)
+        let hovering = wordsEnd()
+        let actionsStart = row.actionsFrameForTesting.minX
+        XCTAssertLessThanOrEqual(hovering, actionsStart - DS.Spacing.s + 0.5, "never under the actions")
+        XCTAssertGreaterThan(resting, hovering, "at rest the words have the room the actions take on hover")
+        XCTAssertGreaterThan(resting, 360 - 8 - DS.Spacing.m * 3 - 2, "no column kept for them")
     }
 
     /// 2026-12-01, the owner: every row said "Claude Code" (its mark says so already) over three

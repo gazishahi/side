@@ -610,8 +610,10 @@ final class ActivityListViewController: NSViewController {
         let actions = items.map { (review: center.reviewSession(of: $0) != nil, dismiss: center.canDismiss($0), stop: center.canStop($0)) }
         // One column for the states, as wide as the widest (or the actions shown in its place on
         // hover), so every dot lines up.
-        let stateWidth = (items.map { ActivityRow.stateLabel(for: $0).fittingSize.width }
-            + zip(items, actions).map { ActivityRow.actionsWidth(review: $1.review, dismiss: $1.dismiss, stop: $1.stop) }).max() ?? 0
+        // As wide as the widest state, not the hover actions: those come over the row's end
+        // and the words give way to them then (the owner, 2026-12-01: room kept for buttons
+        // only seen on hover was a column of white).
+        let stateWidth = items.map { ActivityRow.stateLabel(for: $0).fittingSize.width }.max() ?? 0
         rows = []
         for (item, action) in zip(items, actions) {
             let row = ActivityRow(item: item, stateWidth: stateWidth, canReview: action.review, canDismiss: action.dismiss, canStop: action.stop)
@@ -639,13 +641,15 @@ final class ActivityRow: NSView {
     private let item: ActivityCenter.Item
     private let state: DS.StatusLabel
     private let actions = NSStackView()
+    private var rowTrailing: NSLayoutConstraint?
     private var hovered = false {
         didSet {
             needsDisplay = true
             let showsActions = hovered && !actions.arrangedSubviews.isEmpty
             actions.isHidden = !showsActions
-            // Kept in the row, only unseen: hidden, the stack gave its column to the words,
-            // which ran on under the × (the owner, 2026-11-23).
+            // The words make way for the actions, never running under them (the owner,
+            // 2026-11-23); at rest they have the row (2026-12-01).
+            rowTrailing?.constant = -DS.Spacing.m - (showsActions ? actions.fittingSize.width + DS.Spacing.s : 0)
             state.alphaValue = showsActions ? 0 : 1
         }
     }
@@ -768,12 +772,14 @@ final class ActivityRow: NSView {
         words.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(row)
         addSubview(actions)
+        let trailing = row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.m)
+        rowTrailing = trailing
         NSLayoutConstraint.activate([
-            actions.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            actions.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.m),
             actions.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 25), icon.heightAnchor.constraint(equalToConstant: 25),
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Spacing.m),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.m),
+            trailing,
             row.topAnchor.constraint(equalTo: topAnchor, constant: DS.Spacing.s),
             row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -DS.Spacing.s),
         ])
@@ -796,6 +802,7 @@ final class ActivityRow: NSView {
 
     /// UI testing: the pointer over the row, and what it then offers.
     func hoverForTesting(_ on: Bool) { hovered = on }
+    var actionsFrameForTesting: NSRect { actions.frame }
     var linesForTesting: [String] { [Self.lines(for: item).headline, Self.lines(for: item).detail] }
     /// The state's word as shown; "" for the dot alone.
     var stateWordForTesting: String { state.label.isHidden ? "" : state.label.stringValue }
