@@ -81,10 +81,12 @@ final class AgentStarts {
                 "isolated": .object(["type": .string("boolean"), "description": .string("In a new worktree and branch of its own (the default). False runs it in the project's own folder, which the person is asked about first.")]),
               ], required: ["prompt"]),
         ReviewRequests.tool,
+        ReviewComments.tool,
     ]
 
     func run(_ name: String, input: JSONValue, registration: SideToolServer.Registration, reply: @escaping @Sendable (String, Bool) -> Void) {
         if name == "request_review" { return ReviewRequests.shared.run(input: input, registration: registration, reply: reply) }
+        if name == "read_review" { return ReviewComments.shared.run(registration: registration, reply: reply) }
         guard case .object(let object) = input, case .string(let prompt)? = object["prompt"], !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return reply("start_session needs a prompt.", true)
         }
@@ -217,5 +219,35 @@ final class ReviewRequests {
     }
 
     func resetForTesting() { requests = [:] }
+}
+
+/// The person's comments on an agent's changes, for a session Side can't type into (it runs in
+/// a terminal outside Side): kept until the agent collects them with `read_review`
+/// (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2). A session in one of Side's tabs gets them typed in
+/// at once instead (Changes' Ask for Changes and line comments).
+@MainActor
+final class ReviewComments {
+    static let shared = ReviewComments()
+    /// By the agent's session id (its hooks'), oldest first.
+    private(set) var pending: [String: [String]] = [:]
+
+    static let tool = SideToolServer.AppTool(
+        name: "read_review",
+        description: "The person's review comments on your changes, from Side's Changes: what to change, on which file and lines. Each comment is given once. Check it after you request_review, and before you call a piece of work done.")
+
+    func add(_ comment: String, forSession id: String) {
+        pending[id, default: []].append(comment)
+    }
+
+    func run(registration: SideToolServer.Registration, reply: @escaping @Sendable (String, Bool) -> Void) {
+        let folder = registration.root ?? URL(fileURLWithPath: NSHomeDirectory())
+        guard let session = ReviewRequests.shared.sessionInFolder(folder) else {
+            return reply("Side can\u{2019}t tell which session this is: it learns that from Claude Code\u{2019}s session hooks (Settings \u{203A} Agents).", true)
+        }
+        guard let comments = pending.removeValue(forKey: session), !comments.isEmpty else { return reply("No review comments for you right now.", false) }
+        reply("The person\u{2019}s review comments, oldest first:\n" + comments.map { "- " + $0 }.joined(separator: "\n"), false)
+    }
+
+    func resetForTesting() { pending = [:] }
 }
 

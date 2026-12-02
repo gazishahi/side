@@ -712,7 +712,7 @@ final class ReviewWorkspaceViewController: NSViewController {
         alert.messageText = "What should \(group.author.name) change?"
         alert.informativeText = tab != nil
             ? "It\u{2019}s sent to its terminal tab, about its changes to \(Self.fileList(group.paths))."
-            : "Its session is in a terminal outside Side: this is copied for you to paste there."
+            : "Its session is in a terminal outside Side: this is copied for you to paste there, and kept for it to read with Side\u{2019}s tools."
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 96))
         let text = NSTextView(frame: scroll.bounds)
         text.font = DS.Text.body()
@@ -734,7 +734,12 @@ final class ReviewWorkspaceViewController: NSViewController {
     private func askForChanges(_ group: ReviewQueue.Group, comment: String) {
         let request = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !request.isEmpty else { return }
-        let message = Self.changeRequest(request, paths: group.paths)
+        deliver(Self.changeRequest(request, paths: group.paths), to: group)
+    }
+
+    /// Into the session's tab when Side has it, as a paste then Return; else copied, and kept for
+    /// the agent to collect with `read_review`.
+    private func deliver(_ message: String, to group: ReviewQueue.Group) {
         if let tab = Self.terminalTab(of: group.author) {
             // As a paste, then Return: one message, however many lines.
             tab.viewController.terminalView.paste(text: message)
@@ -747,11 +752,31 @@ final class ReviewWorkspaceViewController: NSViewController {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(message, forType: .string)
             }
-            setStatus("Copied. Paste it into \(group.author.name)\u{2019}s terminal.")
+            if let id = group.author.sessionID { ReviewComments.shared.add(message, forSession: id) }
+            setStatus("Copied, and kept for \(group.author.name) to read with Side\u{2019}s tools.")
             lastAskForChanges = "copied: " + message
         }
     }
     private(set) var lastAskForChanges: String?
+
+    /// Who a comment on the entry shown goes to: its agent session, by name; nil for your own
+    /// edits or the branch.
+    var commentTarget: String? {
+        guard let group = chosenGroup, group.author.kind == .session else { return nil }
+        return group.title == group.author.name ? group.author.name : "\(group.author.name) (\(group.title))"
+    }
+
+    /// A comment on lines of the shown agent's change: typed into its tab, as Ask for Changes is.
+    func comment(_ text: String, path: String, lines: ClosedRange<Int>) {
+        guard let group = chosenGroup, group.author.kind == .session else { return }
+        deliver(Self.lineComment(text, path: path, lines: lines), to: group)
+    }
+
+    /// "About your change to Session.swift, lines 40–52: …"
+    static func lineComment(_ comment: String, path: String, lines: ClosedRange<Int>) -> String {
+        let place = lines.count == 1 ? "line \(lines.lowerBound)" : "lines \(lines.lowerBound)\u{2013}\(lines.upperBound)"
+        return "About your change to \(path), \(place): \(comment.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
 
     /// "About your changes to Login.swift and README.md: …"
     static func changeRequest(_ comment: String, paths: [String]) -> String {

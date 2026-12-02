@@ -1919,6 +1919,12 @@ final class ShellViewController: NSViewController {
         reviewInstructPopover?.close()
         let url = workingDirectoryURL(for: currentTrackKey).appendingPathComponent(path)
         let controller = InstructPopoverController(pointer: FileMention.pointer(relativePath: path, lines: lines))
+        // On an agent's entry, a comment goes back to that agent.
+        controller.commentTarget = reviewVC.commentTarget
+        controller.onComment = { [weak self] text in
+            self?.reviewVC.comment(text, path: path, lines: lines)
+            self?.reviewInstructPopover?.close()
+        }
         controller.onSubmit = { [weak self] verb, instruction in
             self?.startInstruct(InlineInstruct.Request(verb: verb, instruction: instruction, url: url, relativePath: path, lines: lines, diagnostic: nil))
         }

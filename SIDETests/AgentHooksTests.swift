@@ -595,5 +595,55 @@ final class AgentHooksTests: XCTestCase {
         servers.noteStopped(previous: [], next: [server])
         XCTAssertTrue(servers.stopped.isEmpty, "serving again: no longer stopped")
     }
+
+    // MARK: Comments back to the agent (read_review)
+
+    /// A comment on lines of an agent's change says which file and lines; one for a session
+    /// outside Side's terminals is kept for the agent to collect with `read_review`, once.
+    func testCommentsGoBackToTheAgent() throws {
+        XCTAssertEqual(ReviewWorkspaceViewController.lineComment("Use the cached value", path: "Sources/Session.swift", lines: 40...52),
+                       "About your change to Sources/Session.swift, lines 40\u{2013}52: Use the cached value")
+        XCTAssertEqual(ReviewWorkspaceViewController.lineComment("Typo", path: "README.md", lines: 7...7), "About your change to README.md, line 7: Typo")
+
+        let comments = ReviewComments.shared
+        comments.resetForTesting()
+        let requests = ReviewRequests.shared
+        let saved = requests.sessionInFolder
+        defer { requests.sessionInFolder = saved; comments.resetForTesting() }
+        func read() -> (String, Bool)? {
+            final class Box: @unchecked Sendable { var value: (String, Bool)? }
+            let box = Box()
+            comments.run(registration: .init(trackKey: "", root: folder, tracks: { [] })) { box.value = ($0, $1) }
+            return box.value
+        }
+        requests.sessionInFolder = { _ in nil }
+        XCTAssertEqual(read()?.1, true, "no hooks: it can't tell whose")
+        requests.sessionInFolder = { _ in "s1" }
+        XCTAssertEqual(read()?.0, "No review comments for you right now.")
+        comments.add("About your change to A.swift, line 3: Rename this", forSession: "s1")
+        comments.add("About your changes to B.swift: Add a test", forSession: "s1")
+        comments.add("Not yours", forSession: "s2")
+        let got = try XCTUnwrap(read())
+        XCTAssertFalse(got.1)
+        XCTAssertTrue(got.0.contains("Rename this") && got.0.contains("Add a test"))
+        XCTAssertFalse(got.0.contains("Not yours"))
+        XCTAssertEqual(read()?.0, "No review comments for you right now.", "delivered once")
+    }
+
+    /// Reviewing an agent's session, the Instruct popover offers a comment for it, as the default.
+    func testTheInstructPopoverOffersACommentForTheSession() {
+        let controller = InstructPopoverController(pointer: "@A.swift:3")
+        controller.commentTarget = "Claude Code (Fix login)"
+        controller.loadViewIfNeeded()
+        XCTAssertEqual(controller.buttonsForTesting, ["Ask", "Change", "Comment"])
+        XCTAssertEqual(controller.defaultButtonForTesting, "Comment")
+        XCTAssertTrue(controller.view.fittingSize.width <= 381, "fits the popover")
+        func labels(_ view: NSView) -> [String] { ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(labels) }
+        XCTAssertTrue(labels(controller.view).contains("Comment goes to Claude Code (Fix login)"), "says who it goes to")
+        let plain = InstructPopoverController(pointer: "@A.swift:3")
+        plain.loadViewIfNeeded()
+        XCTAssertEqual(plain.buttonsForTesting, ["Ask", "Change"])
+        XCTAssertEqual(plain.defaultButtonForTesting, "Change")
+    }
 }
 

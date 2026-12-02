@@ -51,6 +51,11 @@ enum InlineInstruct {
 final class InstructPopoverController: NSViewController, NSTextFieldDelegate {
     var onSubmit: ((InlineInstruct.Verb, String) -> Void)?
     var onContinueInThink: (() -> Void)?
+    /// Reviewing an agent's session: who a comment goes to ("Claude Code (Fix login)"); its
+    /// Comment button is then the default. Nil: no Comment.
+    var commentTarget: String?
+    var onComment: ((String) -> Void)?
+    private var buttons: [NSButton] = []
     private let field = NSTextField()
     private let stack = NSStackView()
     private let pointer: String
@@ -91,18 +96,29 @@ final class InstructPopoverController: NSViewController, NSTextFieldDelegate {
     private func showInput() {
         reset()
         stack.addArrangedSubview(caption(pointer, code: true))
+        if let commentTarget { stack.addArrangedSubview(caption("Comment goes to \(commentTarget)")) }
         field.placeholderString = "Describe a change, or ask about it"
         field.delegate = self
         field.setAccessibilityLabel("Instruction")
         stack.addArrangedSubview(field)
         field.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
         let change = NSButton(title: "Change", target: self, action: #selector(changeTapped))
-        change.keyEquivalent = "\r"
         // One default button: ⌥⏎ reaches Ask through the field, not a second Return equivalent.
         let ask = NSButton(title: "Ask", target: self, action: #selector(askTapped))
-        let hint = caption("⏎ Change · ⌥⏎ Ask")
+        var views: [NSView] = [ask, change]
+        if let commentTarget {
+            field.placeholderString = "A comment for it, or a change to make"
+            let comment = NSButton(title: "Comment", target: self, action: #selector(commentTapped))
+            comment.keyEquivalent = "\r"
+            comment.toolTip = "Send it to \(commentTarget)"
+            views.append(comment)
+        } else {
+            change.keyEquivalent = "\r"
+        }
+        buttons = views.compactMap { $0 as? NSButton }
+        let hint = caption(commentTarget == nil ? "⏎ Change · ⌥⏎ Ask" : "⏎ Comment · ⌥⏎ Ask")
         hint.textColor = .tertiaryLabelColor
-        let row = NSStackView(views: [hint, NSView(), ask, change])
+        let row = NSStackView(views: [hint, NSView()] + views)
         row.orientation = .horizontal
         stack.addArrangedSubview(row)
         row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
@@ -123,6 +139,15 @@ final class InstructPopoverController: NSViewController, NSTextFieldDelegate {
     }
 
     @objc private func changeTapped() { submit(.change) }
+    @objc private func commentTapped() {
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { NSSound.beep(); return }
+        onComment?(text)
+    }
+
+    var buttonsForTesting: [String] { buttons.map(\.title) }
+    var targetLineForTesting: String? { commentTarget.map { "Comment goes to \($0)" } }
+    var defaultButtonForTesting: String? { buttons.first { $0.keyEquivalent == "\r" }?.title }
     @objc private func askTapped() { submit(.ask) }
 
     private func submit(_ verb: InlineInstruct.Verb) {
