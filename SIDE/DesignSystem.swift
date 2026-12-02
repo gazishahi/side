@@ -1928,10 +1928,23 @@ extension DS {
     }
 
     final class StatusDot: NSView {
-        var state: StatusState { didSet { if state != oldValue { apply() } } }
+        var state: StatusState {
+            didSet {
+                guard state != oldValue else { return }
+                // Finishing plays the working arc out (Resolve, the owner's pick, 2026-12-01):
+                // the ring closes, a check draws, then the finished dot.
+                if oldValue == .working, state == .verified, spinner != nil, !Self.reducesMotion() { resolve() } else { apply() }
+            }
+        }
         /// One size everywhere (Direction 03 §3.2): four sizes made the same state look different.
         static let diameter: CGFloat = 6
         private var diameter: CGFloat { Self.diameter }
+        /// Working's arc: larger than a dot so it reads as an arc (at 6 pt it was a smudge, the
+        /// owner, 2026-12-01), centred where the dot sits so nothing in its row moves.
+        static let spinnerDiameter: CGFloat = 11
+        static let spinnerLine: CGFloat = 1.6
+        /// Reduce Motion, as System Settings has it; tests set their own.
+        nonisolated(unsafe) static var reducesMotion: () -> Bool = { Motion.reduceMotion }
 
         init(state: StatusState) {
             self.state = state
@@ -1940,6 +1953,7 @@ extension DS {
             translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: diameter), heightAnchor.constraint(equalToConstant: diameter)])
             layer?.cornerRadius = diameter / 2
+            layer?.masksToBounds = false
             setAccessibilityElement(true)
             setAccessibilityRole(.image)
             apply()
@@ -1947,19 +1961,37 @@ extension DS {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        /// Working's arc, turning.
+        /// Working's arc, turning; and the check it draws when it finishes.
         private var spinner: CAShapeLayer?
+        private var tick: CAShapeLayer?
+        /// The play-out in progress: a later state change cancels it.
+        private var resolving: DispatchWorkItem?
+
+        private var spinnerFrame: CGRect {
+            let side = Self.spinnerDiameter
+            return CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
+        }
 
         override func layout() {
             super.layout()
-            spinner?.frame = bounds
-            spinner?.path = CGPath(ellipseIn: bounds.insetBy(dx: 0.75, dy: 0.75), transform: nil)
+            spinner?.frame = spinnerFrame
+            tick?.frame = spinnerFrame
+        }
+
+        private func resolvedColor(_ color: NSColor) -> CGColor {
+            var resolved = color.cgColor
+            effectiveAppearance.performAsCurrentDrawingAppearance { resolved = color.cgColor }
+            return resolved
         }
 
         private func apply() {
+            resolving?.cancel()
+            resolving = nil
             setAccessibilityLabel(state.name)
             spinner?.removeFromSuperlayer()
             spinner = nil
+            tick?.removeFromSuperlayer()
+            tick = nil
             layer?.opacity = 1
             if state == .idle {
                 // Quiet is a still ring: a filled grey dot read as a dimmed state of the others.
@@ -1971,28 +2003,36 @@ extension DS {
                 unbindLayerBackground()
                 unbindLayerBorder()
                 layer?.borderWidth = 0
-                // Three quarters of the ring, its ends rounded, turning once a second; still under
-                // Reduce Motion.
+                // An arc that turns and breathes (grows and shrinks as it goes), its ends rounded.
+                // Under Reduce Motion it holds still, three quarters round.
                 let arc = CAShapeLayer()
-                arc.frame = bounds
-                arc.path = CGPath(ellipseIn: bounds.insetBy(dx: 0.75, dy: 0.75), transform: nil)
+                let side = Self.spinnerDiameter, line = Self.spinnerLine
+                arc.frame = spinnerFrame
+                arc.path = CGPath(ellipseIn: CGRect(x: line / 2, y: line / 2, width: side - line, height: side - line), transform: nil)
                 arc.fillColor = nil
-                arc.lineWidth = 1.5
+                arc.lineWidth = line
                 arc.lineCap = .round
                 arc.strokeEnd = 0.72
-                var color = state.color.cgColor
-                effectiveAppearance.performAsCurrentDrawingAppearance { color = self.state.color.cgColor }
-                arc.strokeColor = color
+                arc.strokeColor = resolvedColor(state.color)
                 layer?.addSublayer(arc)
                 spinner = arc
-                guard !Motion.reduceMotion else { return }
+                guard !Self.reducesMotion() else { return }
                 let turn = CABasicAnimation(keyPath: "transform.rotation.z")
                 turn.fromValue = 0
                 turn.toValue = -2 * CGFloat.pi
-                turn.duration = 1.0
+                turn.duration = 1.1
                 turn.repeatCount = .infinity
                 turn.isRemovedOnCompletion = false
                 arc.add(turn, forKey: "turn")
+                let breathe = CABasicAnimation(keyPath: "strokeEnd")
+                breathe.fromValue = 0.25
+                breathe.toValue = 0.8
+                breathe.duration = 0.9
+                breathe.autoreverses = true
+                breathe.repeatCount = .infinity
+                breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                breathe.isRemovedOnCompletion = false
+                arc.add(breathe, forKey: "breathe")
             } else {
                 unbindLayerBorder()
                 layer?.borderWidth = 0
@@ -2001,10 +2041,76 @@ extension DS {
             }
         }
 
+        /// Working to finished: the arc stops where it is and closes into a ring in the finished
+        /// colour, a check draws inside it, it holds a moment, and the finished dot takes its place.
+        private func resolve() {
+            guard let arc = spinner else { return apply() }
+            setAccessibilityLabel(state.name)
+            let shown = arc.presentation() ?? arc
+            let angle = (shown.value(forKeyPath: "transform.rotation.z") as? CGFloat) ?? 0
+            let reach = shown.strokeEnd
+            arc.removeAllAnimations()
+            arc.setValue(angle, forKeyPath: "transform.rotation.z")
+            let color = resolvedColor(state.color)
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.28)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            let close = CABasicAnimation(keyPath: "strokeEnd")
+            close.fromValue = reach
+            arc.strokeEnd = 1
+            arc.add(close, forKey: "close")
+            arc.strokeColor = color
+            CATransaction.commit()
+
+            let check = CAShapeLayer()
+            check.frame = spinnerFrame
+            let s = Self.spinnerDiameter
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: s * 0.31, y: s * 0.50))
+            path.addLine(to: CGPoint(x: s * 0.45, y: s * 0.36))
+            path.addLine(to: CGPoint(x: s * 0.70, y: s * 0.64))
+            check.path = path
+            check.fillColor = nil
+            check.strokeColor = color
+            check.lineWidth = Self.spinnerLine
+            check.lineCap = .round
+            check.lineJoin = .round
+            check.strokeEnd = 0
+            layer?.addSublayer(check)
+            tick = check
+            let draw = CABasicAnimation(keyPath: "strokeEnd")
+            draw.fromValue = 0
+            draw.toValue = 1
+            draw.beginTime = CACurrentMediaTime() + 0.22
+            draw.duration = 0.24
+            draw.fillMode = .backwards
+            draw.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            check.strokeEnd = 1
+            check.add(draw, forKey: "draw")
+
+            // Held long enough to be seen, then the dot.
+            let settle = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.resolving = nil
+                self.apply()
+            }
+            resolving = settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: settle)
+        }
+
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
+            guard resolving == nil else { return }
             apply()
         }
+
+        /// "spinning", "still" (working under Reduce Motion), "resolving", or "dot".
+        var phaseForTesting: String {
+            if resolving != nil { return "resolving" }
+            guard let spinner else { return "dot" }
+            return spinner.animation(forKey: "turn") == nil ? "still" : "spinning"
+        }
+        var spinnerSizeForTesting: CGFloat { spinner?.bounds.width ?? 0 }
     }
 
     /// Dot plus 12 pt secondary text: `● Needs you`.

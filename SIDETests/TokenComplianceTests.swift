@@ -147,6 +147,40 @@ final class TokenComplianceTests: XCTestCase {
         XCTAssertLessThan(arc?.strokeEnd ?? 1, 1, "an open arc, not a whole ring")
         XCTAssertNil(dot.layer?.animation(forKey: "breathe"))
         dot.state = .verified
+        // Finishing plays the arc out first (Resolve, 2026-12-01), then it's the dot.
+        let deadline = Date().addingTimeInterval(3)
+        while dot.phaseForTesting != "dot", Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         XCTAssertNil(dot.layer?.sublayers?.first { $0 is CAShapeLayer }, "a finished dot is filled, with no arc left over")
     }
+
+    /// 2026-12-01, the owner: the working spinner was a 6 pt smudge. Working is now an arc that
+    /// turns and breathes, a little larger than the dots and centred where the dot sits (so rows
+    /// don't move); finishing plays it out: the ring closes, a check draws, then the finished dot.
+    /// Under Reduce Motion it holds still and simply changes.
+    @MainActor
+    func testWorkingResolvesIntoACheckWhenItFinishes() {
+        let saved = DS.StatusDot.reducesMotion
+        defer { DS.StatusDot.reducesMotion = saved }
+        DS.StatusDot.reducesMotion = { false }
+        let dot = DS.StatusDot(state: .working)
+        XCTAssertEqual(dot.fittingSize, NSSize(width: 6, height: 6), "its place in a row stays the dot's")
+        XCTAssertEqual(dot.phaseForTesting, "spinning")
+        XCTAssertGreaterThan(dot.spinnerSizeForTesting, 6, "larger than a dot, to read as an arc")
+        dot.state = .verified
+        XCTAssertEqual(dot.phaseForTesting, "resolving")
+        let deadline = Date().addingTimeInterval(3)
+        while dot.phaseForTesting != "dot", Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertEqual(dot.phaseForTesting, "dot", "then the finished dot")
+
+        DS.StatusDot.reducesMotion = { true }
+        let still = DS.StatusDot(state: .working)
+        XCTAssertEqual(still.phaseForTesting, "still")
+        still.state = .verified
+        XCTAssertEqual(still.phaseForTesting, "dot", "no play-out under Reduce Motion")
+        let failing = DS.StatusDot(state: .working)
+        DS.StatusDot.reducesMotion = { false }
+        failing.state = .failed
+        XCTAssertEqual(failing.phaseForTesting, "dot", "only finishing resolves into a check")
+    }
 }
+
