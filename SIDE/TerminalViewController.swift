@@ -908,12 +908,8 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
         }
         // What the program says it's doing (OSC 7501), kept by the keeper: the session registry
         // reads it (SIDE_RFC_SESSIONS.md). A reattach starts from the record's copy.
-        programStatus = ProgramStatusRecords(link.record?.programStatus ?? [])
-        link.onProgramStatus = { [weak self] records in
-            guard let self else { return }
-            self.programStatus = ProgramStatusRecords(records)
-            NotificationCenter.default.post(name: Self.programStatusDidChangeNotification, object: self)
-        }
+        noteProgramStatus(ProgramStatusRecords(link.record?.programStatus ?? []))
+        link.onProgramStatus = { [weak self] records in self?.noteProgramStatus(ProgramStatusRecords(records)) }
         link.onExit = { [weak self] exit in self?.keeperSessionEnded(exitCode: exit.status) }
         link.onLost = { [weak self] replaced in self?.keeperConnectionLost(replaced: replaced) }
     }
@@ -1749,7 +1745,26 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
 
     func noteTitleGlyph(_ title: String) {
         let glyph = title.unicodeScalars.first { !CharacterSet.whitespaces.contains($0) }
-        setProgramWorking(glyph.map(Self.isSpinnerGlyph) ?? false)
+        titleSaysWorking = glyph.map(Self.isSpinnerGlyph) ?? false
+        settleProgramWorking()
+    }
+
+    func noteProgramStatus(_ records: ProgramStatusRecords) {
+        programStatus = records
+        settleProgramWorking()
+        NotificationCenter.default.post(name: Self.programStatusDidChangeNotification, object: self)
+    }
+
+    /// The spinner in the title, the only sign a program gave before OSC 7501.
+    private var titleSaysWorking = false
+
+    /// What the program reports wins over its title, as in the activity list
+    /// (`SessionRegistry.state`): Claude Code 2.1.333 stops animating its title once the
+    /// terminal answers its OSC 7501 probe, and reports its state there instead. The tab read
+    /// only the title and stopped shimmering (the owner, 2026-12-02).
+    private func settleProgramWorking() {
+        let reported = programStatus.root ?? programStatus.records.max { $0.updatedAt < $1.updatedAt }
+        setProgramWorking(reported.map { $0.state == .working } ?? titleSaysWorking)
     }
 
     static func isSpinnerGlyph(_ scalar: Unicode.Scalar) -> Bool {

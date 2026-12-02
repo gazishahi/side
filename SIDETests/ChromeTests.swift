@@ -1,6 +1,7 @@
 import XCTest
 @testable import Side
 @testable import SideAgents
+import SideSessionsKit
 
 /// Direction 02 §3: stage pinning, window titles, and the revert-readiness of the floating bar.
 @MainActor
@@ -133,6 +134,25 @@ final class ChromeTests: XCTestCase {
         terminal.noteTitleGlyph("vim main.swift")
         XCTAssertFalse(terminal.isProgramWorking)
         XCTAssertEqual(changes, 4)
+    }
+
+    /// Claude Code 2.1.333 keeps a plain title once Side answers its OSC 7501 probe and says
+    /// it's working there instead (the owner, 2026-12-02: the tab stopped shimmering).
+    func testATerminalIsWorkingWhileItsProgramReportsWorking() {
+        let terminal = TerminalViewController()
+        func record(_ state: ProgramStatusRecord.State) -> ProgramStatusRecords {
+            ProgramStatusRecords([ProgramStatusRecord(id: "", state: state, kind: nil, progress: nil, app: "claude-code", title: "", message: "", updatedAt: Date())])
+        }
+        terminal.noteTitleGlyph("Side 0.5.0 polish issues")
+        terminal.noteProgramStatus(record(.working))
+        XCTAssertTrue(terminal.isProgramWorking, "working, as reported, under a plain title")
+        terminal.noteTitleGlyph("Side 0.5.0 polish issues")
+        XCTAssertTrue(terminal.isProgramWorking, "a title change doesn't undo the report")
+        terminal.noteProgramStatus(record(.blocked))
+        XCTAssertFalse(terminal.isProgramWorking, "waiting on you isn't working")
+        terminal.noteProgramStatus(ProgramStatusRecords())
+        terminal.noteTitleGlyph("\u{25D0} Counting")
+        XCTAssertTrue(terminal.isProgramWorking, "no report: the title's spinner, as before")
     }
 
     /// The sweep after the visual audit (2026-11-04).
