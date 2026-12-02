@@ -185,4 +185,24 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertEqual(leading, trailing, accuracy: 1)
         XCTAssertGreaterThanOrEqual(trailing, DS.Spacing.s)
     }
+
+    func testAWorkingArcBesideAStageIconHasRoomInsideItsHoverTint() {
+        // The floating nav's icon-only segments placed the 11 pt working arc as if it were the
+        // 6 pt dot: it touched the icon and the hover tint's edge (the owner, 2026-12-02).
+        let control = SlidingSegmentedControl(titles: ["Editor", "Agent", "Changes", "Terminal"], style: .capsule, height: 32)
+        control.expandsSelected = true
+        control.setSegments(["Editor", "Agent", "Changes", "Terminal"],
+                            symbols: [DS.Glyph.name("editor"), DS.Glyph.name("agent"), DS.Glyph.name("changes"), DS.Glyph.name("terminal")], selected: 0)
+        control.frame = NSRect(origin: .zero, size: control.fittingSize)
+        control.setBadge(.working, spokenState: "working", at: 1)
+        control.layoutSubtreeIfNeeded()
+        let parts = control.iconAndMarkForTesting(1)
+        let tint = parts.segment.insetBy(dx: 2, dy: 2)
+        let arc = NSRect(x: parts.mark.midX - DS.StatusDot.spinnerDiameter / 2, y: parts.mark.midY - DS.StatusDot.spinnerDiameter / 2,
+                         width: DS.StatusDot.spinnerDiameter, height: DS.StatusDot.spinnerDiameter)
+        XCTAssertGreaterThanOrEqual(arc.minX - parts.icon.maxX, DS.Spacing.xxs, "the arc clears the icon")
+        XCTAssertGreaterThanOrEqual(tint.maxX - arc.maxX, DS.Spacing.xs, "the arc sits inside the hover tint")
+        XCTAssertGreaterThanOrEqual(parts.icon.minX - tint.minX, DS.Spacing.xs)
+        XCTAssertEqual(parts.icon.minX - tint.minX, tint.maxX - arc.maxX, accuracy: 1, "icon and arc centre as a group")
+    }
 }

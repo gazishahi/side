@@ -14,6 +14,10 @@ enum MarkdownRenderer {
     /// The custom scheme fragment links render as (`side-anchor:<slug>`) — a preview's link
     /// delegate intercepts these and scrolls; real http(s) links keep their default behavior.
     static let anchorScheme = "side-anchor"
+    /// A fenced code block's text: the view draws one rounded panel behind the whole run.
+    static let codeBlockKey = NSAttributedString.Key("SideMarkdownCodeBlock")
+    /// Inline code: the view draws a rounded chip behind it.
+    static let inlineCodeKey = NSAttributedString.Key("SideMarkdownInlineCode")
 
     /// GitHub-style: lowercase, alphanumerics kept, spaces to hyphens, everything else dropped.
     static func anchorSlug(for headerText: String) -> String {
@@ -32,24 +36,61 @@ enum MarkdownRenderer {
         var inCodeBlock = false
         var codeBlockLines: [String] = []
         var paragraphBuffer = ""
+        // Blocks are spaced by their paragraph styles, not by blank lines: a blank line is a
+        // whole line's height, which pushed a reply's parts apart unevenly (the owner, 2026-12-02).
+        let gap = ceil(baseFont.pointSize * 0.6)
+        /// The last list item or quote line, given the gap once what follows isn't one.
+        var openRun: NSRange?
 
-        func codeFont() -> NSFont { .monospacedSystemFont(ofSize: baseFont.pointSize - 1, weight: .regular) }
+        func codeFont() -> NSFont { .monospacedSystemFont(ofSize: baseFont.pointSize - 1.5, weight: .regular) }
+
+        func style(_ configure: (NSMutableParagraphStyle) -> Void) -> NSParagraphStyle {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineHeightMultiple = 1.08
+            configure(paragraph)
+            return paragraph
+        }
+
+        func closeRun() {
+            guard let range = openRun else { return }
+            openRun = nil
+            let current = result.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle ?? NSParagraphStyle()
+            let spaced = current.mutableCopy() as! NSMutableParagraphStyle
+            spaced.paragraphSpacing = gap
+            result.addAttribute(.paragraphStyle, value: spaced, range: range)
+        }
 
         func flushParagraph() {
             guard !paragraphBuffer.isEmpty else { return }
-            result.append(renderInline(paragraphBuffer, baseFont: baseFont, textColor: textColor))
-            result.append(NSAttributedString(string: "\n\n"))
+            closeRun()
+            let paragraph = NSMutableAttributedString(attributedString: renderInline(paragraphBuffer, baseFont: baseFont, textColor: textColor))
+            paragraph.append(NSAttributedString(string: "\n", attributes: [.font: baseFont]))
+            paragraph.addAttribute(.paragraphStyle, value: style { $0.paragraphSpacing = gap }, range: NSRange(location: 0, length: paragraph.length))
+            result.append(paragraph)
             paragraphBuffer = ""
         }
 
+        /// One panel: its lines indented inside it, room above and below for its padding.
         func flushCodeBlock() {
             guard !codeBlockLines.isEmpty else { return }
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: codeFont(), .foregroundColor: textColor,
-                .backgroundColor: DS.Color.scrimSoft
-            ]
-            result.append(NSAttributedString(string: codeBlockLines.joined(separator: "\n"), attributes: attrs))
-            result.append(NSAttributedString(string: "\n\n"))
+            closeRun()
+            let pad: CGFloat = 8
+            let block = NSMutableAttributedString()
+            for (index, line) in codeBlockLines.enumerated() {
+                let first = index == 0, last = index == codeBlockLines.count - 1
+                let paragraph = style {
+                    $0.lineHeightMultiple = 1.05
+                    $0.firstLineHeadIndent = 10
+                    $0.headIndent = 10
+                    $0.tailIndent = -10
+                    $0.lineBreakMode = .byCharWrapping
+                    $0.paragraphSpacingBefore = first ? pad : 0
+                    $0.paragraphSpacing = last ? gap + pad : 0
+                }
+                block.append(NSAttributedString(string: line + "\n", attributes: [.font: codeFont(), .foregroundColor: textColor, .paragraphStyle: paragraph]))
+            }
+            block.addAttribute(codeBlockKey, value: true, range: NSRange(location: 0, length: block.length - 1))
+            result.append(block)
             codeBlockLines = []
         }
 
@@ -64,13 +105,19 @@ enum MarkdownRenderer {
 
             if let (level, text) = matchHeader(line) {
                 flushParagraph()
-                // Scaled with the text setting (audit 29.3), and semibold: nothing is bold below 15.
-                let size: CGFloat = [28, 24, 20, 17, 15, 14][min(level - 1, 5)]
-                let font = DS.Text.custom(size, weight: size >= 15 ? .bold : .semibold)
+                closeRun()
+                // Sized for a message, not a document: a reply's # was 28 pt. Semibold, scaled
+                // with the text setting (audit 29.3).
+                let size = baseFont.pointSize + [6, 4, 2, 1, 0, 0][min(level - 1, 5)]
+                let font = DS.Text.custom(size, weight: .semibold)
                 let header = NSMutableAttributedString(attributedString: renderInline(text, baseFont: font, textColor: textColor))
-                header.addAttribute(anchorSlugKey, value: anchorSlug(for: text), range: NSRange(location: 0, length: header.length))
+                header.append(NSAttributedString(string: "\n", attributes: [.font: font]))
+                header.addAttribute(anchorSlugKey, value: anchorSlug(for: text), range: NSRange(location: 0, length: header.length - 1))
+                header.addAttribute(.paragraphStyle, value: style {
+                    $0.paragraphSpacingBefore = result.length == 0 ? 0 : gap / 2
+                    $0.paragraphSpacing = gap * 0.6
+                }, range: NSRange(location: 0, length: header.length))
                 result.append(header)
-                result.append(NSAttributedString(string: "\n\n"))
                 continue
             }
             if let (marker, itemText) = matchListItem(line) {
@@ -78,15 +125,20 @@ enum MarkdownRenderer {
                 // Hanging indent: wrapped lines align under the item's *text*, not under the
                 // bullet/number — without this, any list item long enough to wrap collapsed
                 // back to the left margin and stopped reading as a list at all.
-                let markerString = NSAttributedString(string: marker, attributes: [.font: baseFont, .foregroundColor: textColor])
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.firstLineHeadIndent = 0
-                paragraph.headIndent = ceil(markerString.size().width)
-                paragraph.paragraphSpacing = 2
+                // Quieter than the words: the system's secondary label, which follows dark mode (a
+                // label colour with alpha resolved once, and went dark on dark).
+                let markerColor = textColor == .labelColor ? NSColor.secondaryLabelColor : textColor.withAlphaComponent(0.7)
+                let markerString = NSAttributedString(string: marker, attributes: [.font: baseFont, .foregroundColor: markerColor])
+                let paragraph = style {
+                    $0.firstLineHeadIndent = 2
+                    $0.headIndent = 2 + ceil(markerString.size().width)
+                    $0.paragraphSpacing = 3
+                }
                 let item = NSMutableAttributedString(attributedString: markerString)
                 item.append(renderInline(itemText, baseFont: baseFont, textColor: textColor))
-                item.append(NSAttributedString(string: "\n"))
+                item.append(NSAttributedString(string: "\n", attributes: [.font: baseFont]))
                 item.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: item.length))
+                openRun = NSRange(location: result.length, length: item.length)
                 result.append(item)
                 continue
             }
@@ -94,16 +146,20 @@ enum MarkdownRenderer {
                 flushParagraph()
                 let text = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
                 let markerString = NSAttributedString(string: "\u{258E} ", attributes: [.font: baseFont, .foregroundColor: NSColor.systemGray])
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.firstLineHeadIndent = 0
-                paragraph.headIndent = ceil(markerString.size().width)
+                let paragraph = style {
+                    $0.firstLineHeadIndent = 0
+                    $0.headIndent = ceil(markerString.size().width)
+                    $0.paragraphSpacing = 2
+                }
                 let quote = NSMutableAttributedString(attributedString: markerString)
                 quote.append(renderInline(text, baseFont: baseFont, textColor: textColor.withAlphaComponent(0.75)))
-                quote.append(NSAttributedString(string: "\n"))
+                quote.append(NSAttributedString(string: "\n", attributes: [.font: baseFont]))
                 quote.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: quote.length))
+                openRun = NSRange(location: result.length, length: quote.length)
                 result.append(quote)
                 continue
             }
+            closeRun()
             paragraphBuffer += (paragraphBuffer.isEmpty ? "" : " ") + line
         }
         flushParagraph()
@@ -152,9 +208,15 @@ enum MarkdownRenderer {
         while i < chars.count {
             if chars[i] == "`", let end = findMarker(chars, from: i + 1, marker: Array("`")) {
                 let codeFont = NSFont.monospacedSystemFont(ofSize: baseFont.pointSize - 1, weight: .regular)
-                result.append(NSAttributedString(string: String(chars[(i + 1)..<end]), attributes: [
-                    .font: codeFont, .foregroundColor: textColor, .backgroundColor: DS.Color.scrimSoft
-                ]))
+                // Room for the chip drawn around it: kerning after the character before it and
+                // after its own last character, so the words either side don't touch it.
+                let chipRoom: CGFloat = 3
+                if result.length > 0 { result.addAttribute(.kern, value: chipRoom, range: NSRange(location: result.length - 1, length: 1)) }
+                let code = NSMutableAttributedString(string: String(chars[(i + 1)..<end]), attributes: [
+                    .font: codeFont, .foregroundColor: textColor, inlineCodeKey: true
+                ])
+                if code.length > 0 { code.addAttribute(.kern, value: chipRoom, range: NSRange(location: code.length - 1, length: 1)) }
+                result.append(code)
                 i = end + 1
                 continue
             }
@@ -212,5 +274,48 @@ enum MarkdownRenderer {
             i += 1
         }
         return nil
+    }
+}
+
+/// A text view for `MarkdownRenderer`'s output: draws each code block as one rounded panel the
+/// width of the text, and inline code as a rounded chip, behind the text. A background colour
+/// per character drew a ragged band behind each code line (the owner, 2026-12-02).
+final class MarkdownTextView: NSTextView {
+    /// TextKit 1: the panels are measured from its line fragments.
+    convenience init() {
+        self.init(usingTextLayoutManager: false)
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let layoutManager, let textContainer, let storage = textStorage, storage.length > 0 else { return }
+        let origin = textContainerOrigin
+        let tint = (storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) ?? .labelColor
+        let all = NSRange(location: 0, length: storage.length)
+        storage.enumerateAttribute(MarkdownRenderer.codeBlockKey, in: all) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            var top = CGFloat.greatestFiniteMagnitude, bottom: CGFloat = 0
+            layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in
+                top = min(top, used.minY)
+                bottom = max(bottom, used.maxY)
+            }
+            guard top < bottom else { return }
+            let panel = NSRect(x: origin.x, y: origin.y + top - 6, width: textContainer.size.width, height: bottom - top + 12)
+            guard panel.intersects(rect) else { return }
+            tint.withAlphaComponent(0.07).setFill()
+            NSBezierPath(roundedRect: panel, xRadius: 8, yRadius: 8).fill()
+        }
+        storage.enumerateAttribute(MarkdownRenderer.inlineCodeKey, in: all) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            layoutManager.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainer) { box, _ in
+                // The last character's kerning is room after the chip, not part of it.
+                var chip = box.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -2.5, dy: 0.5)
+                chip.size.width -= 3
+                tint.withAlphaComponent(0.09).setFill()
+                NSBezierPath(roundedRect: chip, xRadius: 4, yRadius: 4).fill()
+            }
+        }
     }
 }

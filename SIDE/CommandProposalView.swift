@@ -37,13 +37,13 @@ final class CommandProposalView: NSView {
     /// An outside agent's command (Claude Code's Bash, Codex's exec): the agent has already
     /// asked, so there's nothing to decide; the card shows what it prints as it reports it.
     convenience init(agentCommand: AgentCommandPresentation) {
-        self.init(header: "Run in terminal", command: agentCommand.command, warning: nil)
+        self.init(header: "Run in terminal", command: agentCommand.command, warning: nil, compact: true)
         applyButton.isHidden = true
         rejectButton.isHidden = true
         update(agentCommand)
     }
 
-    private init(header: String, command: String, warning: String?) {
+    private init(header: String, command: String, warning: String?, compact: Bool = false) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -105,6 +105,10 @@ final class CommandProposalView: NSView {
         tailStack.translatesAutoresizingMaskIntoConstraints = false
 
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
+        if compact {
+            layOutAsOneLine()
+            return
+        }
         addSubview(headerLabel)
         addSubview(commandLabel)
         addSubview(warningLabel)
@@ -202,6 +206,96 @@ final class CommandProposalView: NSView {
 
     // MARK: An outside agent's command
 
+    /// An agent's command is one line: the command (without its `cd` into the worktree), how it
+    /// went, and a chevron. Clicking it opens the whole command and what it printed. A titled
+    /// card with the command wrapped over three lines took the conversation's room even with
+    /// its output folded (the owner, 2026-12-02).
+    private var isOneLine = false
+    private var fullCommand = ""
+
+    private func layOutAsOneLine() {
+        isOneLine = true
+        commandLabel.font = DS.Text.code(12, weight: .regular)
+        commandLabel.textColor = .labelColor
+        commandLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        commandLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        resolutionLabel.font = DS.Text.caption(.medium)
+        resolutionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // The ring (while it runs) and the words: a stack, so a hidden ring takes no room.
+        let status = NSStackView(views: [runningRing, resolutionLabel, outputToggle])
+        status.orientation = .horizontal
+        status.spacing = DS.Spacing.xs
+        status.alignment = .centerY
+        status.setHuggingPriority(.required, for: .horizontal)
+        status.translatesAutoresizingMaskIntoConstraints = false
+        outputToggle.isBordered = false
+        outputToggle.imagePosition = .imageOnly
+        outputToggle.contentTintColor = .tertiaryLabelColor
+        outputToggle.target = self
+        outputToggle.action = #selector(outputToggleTapped)
+        latestLine.font = DS.Text.code(11, weight: .regular)
+        latestLine.textColor = .secondaryLabelColor
+        latestLine.lineBreakMode = .byTruncatingTail
+        latestLine.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        latestLine.isHidden = true
+        tailStack.alignment = .leading
+        for view in [commandLabel, status, tailStack] as [NSView] { addSubview(view) }
+        let firstLine = ceil(DS.Text.code(12).boundingRectForFont.height)
+        tailStack.addArrangedSubview(latestLine)
+        latestLine.widthAnchor.constraint(equalTo: tailStack.widthAnchor).isActive = true
+        tailTop = tailStack.topAnchor.constraint(equalTo: commandLabel.bottomAnchor, constant: 0)
+        NSLayoutConstraint.activate([
+            commandLabel.topAnchor.constraint(equalTo: topAnchor, constant: DS.Spacing.m),
+            commandLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Spacing.xl),
+            status.leadingAnchor.constraint(equalTo: commandLabel.trailingAnchor, constant: DS.Spacing.m),
+            status.centerYAnchor.constraint(equalTo: commandLabel.topAnchor, constant: firstLine / 2),
+            status.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.m),
+            outputToggle.widthAnchor.constraint(equalToConstant: 16),
+            tailTop,
+            tailStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Spacing.xl),
+            tailStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.xl),
+            tailStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -DS.Spacing.m),
+        ])
+        let click = NSClickGestureRecognizer(target: self, action: #selector(rowClicked(_:)))
+        addGestureRecognizer(click)
+        refreshCommandLine()
+    }
+
+    /// The command as the line shows it: folded, one line without a leading `cd` into the
+    /// worktree; open, all of it, wrapped and selectable.
+    private func refreshCommandLine() {
+        guard isOneLine else { return }
+        commandLabel.stringValue = outputShown ? fullCommand : Self.withoutLeadingCD(fullCommand)
+        commandLabel.maximumNumberOfLines = outputShown ? 0 : 1
+        commandLabel.lineBreakMode = outputShown ? .byCharWrapping : .byTruncatingTail
+        commandLabel.isSelectable = outputShown
+        commandLabel.toolTip = outputShown ? nil : fullCommand
+        runningRing.isHidden = !isRunningNow
+        let chevron = outputShown ? "chevron.down" : "chevron.right"
+        outputToggle.image = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        // Nothing to open: the chevron's room stays, so every line's status lines up.
+        let opens = outputLines > 0 || fullCommand != Self.withoutLeadingCD(fullCommand)
+        outputToggle.alphaValue = opens ? 1 : 0
+        outputToggle.isEnabled = opens
+    }
+
+    /// `cd "<somewhere>" && rest` → `rest`: agents prefix the worktree they're in to every command.
+    static func withoutLeadingCD(_ command: String) -> String {
+        let pattern = #"^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*(&&|;)\s*"#
+        guard let range = command.range(of: pattern, options: .regularExpression) else { return command }
+        let rest = command[range.upperBound...]
+        return rest.isEmpty ? command : String(rest)
+    }
+
+    @objc private func rowClicked(_ recognizer: NSClickGestureRecognizer) {
+        guard outputToggle.isEnabled else { return }
+        // A click in the open command's text is selecting it, not folding the card.
+        if outputShown, commandLabel.frame.contains(recognizer.location(in: self)) { return }
+        if outputSurface.map({ !$0.isHidden && $0.frame.contains(convert(recognizer.location(in: self), to: tailStack)) }) == true { return }
+        outputToggleTapped()
+    }
+
     private let runningRing = ProgressRing()
     private var liveText: NSTextView?
     private var liveHeight: NSLayoutConstraint?
@@ -221,6 +315,7 @@ final class CommandProposalView: NSView {
     /// The command as the agent last reported it: its line, what it has printed (all of what the
     /// card keeps, scrollable, following the end unless scrolled up), and how it ended.
     func update(_ presentation: AgentCommandPresentation) {
+        fullCommand = presentation.command
         commandLabel.stringValue = presentation.command
         isRunningNow = presentation.isRunning
         if case .failed = presentation.state, !outputChosen { outputShown = true }
@@ -246,14 +341,16 @@ final class CommandProposalView: NSView {
             resolutionLabel.stringValue = "Stopped"
             resolutionLabel.textColor = .secondaryLabelColor
         }
+        refreshCommandLine()
         setAccessibilityLabel("\(headerLabel.stringValue): \(presentation.command), \(resolutionLabel.stringValue)")
     }
 
+    var commandLineForTesting: String { commandLabel.stringValue }
     var agentStatusForTesting: String { resolutionLabel.stringValue }
     var liveOutputForTesting: String? { liveText?.string }
     var outputShownForTesting: Bool { outputSurface.map { !$0.isHidden } ?? false }
     var latestLineForTesting: String? { latestLine.isHidden ? nil : latestLine.stringValue }
-    var outputToggleForTesting: String { outputToggle.title }
+    var outputToggleForTesting: String { isOneLine ? (outputToggle.accessibilityLabel() ?? "") : outputToggle.title }
     func toggleOutputForTesting() { outputToggleTapped() }
 
     @objc private func outputToggleTapped() {
@@ -265,10 +362,20 @@ final class CommandProposalView: NSView {
     /// Shown or folded, with the toggle's words and the running command's latest line.
     private func refreshOutputFold() {
         outputSurface?.isHidden = !outputShown
-        outputToggle.title = outputShown ? "Hide Output" : (outputLines == 1 ? "Show Output (1 line)" : "Show Output (\(outputLines) lines)")
+        let words = outputShown ? "Hide Output" : (outputLines == 1 ? "Show Output (1 line)" : "Show Output (\(outputLines) lines)")
+        if isOneLine {
+            outputToggle.setAccessibilityLabel(words)
+            outputToggle.toolTip = words
+        } else {
+            outputToggle.title = words
+        }
         let last = liveText?.string.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         latestLine.stringValue = last
         latestLine.isHidden = outputShown || !isRunningNow || last.isEmpty
+        if isOneLine {
+            tailTop.constant = outputShown || !latestLine.isHidden ? DS.Spacing.s : 0
+            refreshCommandLine()
+        }
         if outputShown, let liveText { DispatchQueue.main.async { liveText.scrollToEndOfDocument(nil) } }
     }
 
@@ -362,11 +469,13 @@ final class CommandProposalView: NSView {
         outputToggle.target = self
         outputToggle.action = #selector(outputToggleTapped)
         outputToggle.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let fold = NSStackView(views: [latestLine, NSView(), outputToggle])
-        fold.orientation = .horizontal
-        fold.alignment = .firstBaseline
-        tailStack.addArrangedSubview(fold)
-        fold.widthAnchor.constraint(equalTo: tailStack.widthAnchor).isActive = true
+        if !isOneLine {
+            let fold = NSStackView(views: [latestLine, NSView(), outputToggle])
+            fold.orientation = .horizontal
+            fold.alignment = .firstBaseline
+            tailStack.addArrangedSubview(fold)
+            fold.widthAnchor.constraint(equalTo: tailStack.widthAnchor).isActive = true
+        }
         tailStack.addArrangedSubview(surface)
         surface.widthAnchor.constraint(equalTo: tailStack.widthAnchor).isActive = true
         liveText = textView

@@ -35,7 +35,8 @@ final class SlidingSegmentedControl: NSView {
         if let toolTipProvider { return toolTipProvider(index) ?? titles[index] }
         return nameShowing ? nil : titles[index]
     }
-    private static let collapsedWidth: CGFloat = 40
+    /// A symbol, the working arc beside it, and room around both inside the hover tint.
+    private static let collapsedWidth: CGFloat = 44
     private static let iconGap: CGFloat = 6
     private var expandedWidth: CGFloat = 0
     /// Expanding: each segment's symbol and name, drawn as their own views inside its button so
@@ -329,18 +330,28 @@ final class SlidingSegmentedControl: NSView {
             // as misaligned. Title and dot centre as one group, so the dot never crowds the edge.
             // A segment that's only its symbol keeps the symbol centred and the dot just after it,
             // inside the segment (it was cut off at the segment's edge, 2026-11-04).
+            // Beside a symbol alone, the mark gets the working arc's room whatever it shows, so the
+            // symbol doesn't move as a dot turns into the arc, and the two centre as a group (the
+            // arc was placed as a 6 pt dot: it touched the symbol and the hover tint, 2026-12-02).
             let dot = DS.StatusDot.diameter
             let iconOnly = expandsSelected && index != selectedIndex
-            let shift = badges[index].isHidden || iconOnly ? 0 : (DS.Spacing.s + dot) / 2
+            let slot = iconOnly ? DS.StatusDot.spinnerDiameter : dot
+            let gap = iconOnly ? 3 : DS.Spacing.s
+            let shift = badges[index].isHidden ? 0 : (gap + slot) / 2
             let target = frame.offsetBy(dx: -shift, dy: 0)
-            let gap = iconOnly ? 2 : DS.Spacing.s
             if animated {
                 DS.Motion.animate(DS.Motion.snappy, { button.animator().frame = target })
             } else {
                 button.frame = target
             }
-            badges[index].frame = NSRect(x: (frame.width + titleWidth) / 2 + gap, y: (bounds.height - dot) / 2, width: dot, height: dot)
+            badges[index].frame = NSRect(x: (frame.width + titleWidth) / 2 + gap + (slot - dot) / 2, y: (bounds.height - dot) / 2, width: dot, height: dot)
         }
+    }
+
+    /// An expanding control's segment, its symbol and its status mark, in the control's coordinates.
+    func iconAndMarkForTesting(_ index: Int) -> (segment: NSRect, icon: NSRect, mark: NSRect) {
+        let button = buttons[index]
+        return (segmentFrames()[index], button.convert(icons[index].frame, to: self), button.convert(badges[index].frame, to: self))
     }
 
     /// Where a segment's title starts and its dot ends, in the control's coordinates.

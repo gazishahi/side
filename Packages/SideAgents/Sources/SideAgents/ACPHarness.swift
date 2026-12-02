@@ -61,6 +61,8 @@ public final class ACPHarness: Harness {
     private var connection: ACPConnection?
     private var sessionId: String?
     private var streamingIndex: Int?
+    /// The line saying the agent is retrying its provider, updated in place; one per turn.
+    private var retryIndex: Int?
     private var thinkingIndex: Int?
     private var toolEntryIndex: [String: Int] = [:]
     /// Command cards whose output changed since the last redraw.
@@ -312,6 +314,7 @@ public final class ACPHarness: Harness {
             return
         }
         append(.userText(trimmed))
+        retryIndex = nil
         persistNewEntries()
         streamingIndex = nil
         thinkingIndex = nil
@@ -807,6 +810,18 @@ public final class ACPHarness: Harness {
             if let used = (update["used"] as? NSNumber)?.intValue, let size = (update["size"] as? NSNumber)?.intValue, size > 0 {
                 usage = (used, size)
                 notify(.phaseChanged) // the pill's context %
+            }
+        case "session_info_update":
+            // OpenCode retries a failing provider itself (a spent balance, a rate limit) and says
+            // so only here: the turn looked dead for a minute and a half (the owner, 2026-12-02).
+            guard let retry = (update["_meta"] as? [String: Any])?["opencode/retry"] as? [String: Any] else { return }
+            let attempt = (retry["attempt"] as? NSNumber)?.intValue
+            let message = (retry["error"] as? [String: Any])?["message"] as? String
+            let text = "\(agent.displayName) is retrying" + (attempt.map { " (attempt \($0))" } ?? "") + (message.map { ": \($0)" } ?? "")
+            if let index = retryIndex, entries.indices.contains(index), case .meta = entries[index].kind {
+                replace(index, .meta(text))
+            } else {
+                retryIndex = append(.meta(text))
             }
         default:
             break // command lists, mode changes: not shown yet

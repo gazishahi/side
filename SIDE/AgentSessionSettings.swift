@@ -43,6 +43,55 @@ enum AgentAvailability {
     }
 }
 
+/// Each npm-installed agent's version, and the latest on npm: looked up once a launch, when
+/// Settings › Agents opens. An old adapter hides new models (AdapterVersion).
+enum AdapterUpdates {
+    struct Status: Equatable {
+        let package: String
+        let installed: String
+        let latest: String?
+        var isOutdated: Bool { latest.map { AdapterVersion.isOlder(installed, than: $0) } ?? false }
+    }
+
+    @MainActor static var statuses: [String: Status] = [:]
+    @MainActor static var checked = false
+
+    /// The registry's latest version of a package; tests set their own.
+    nonisolated(unsafe) static var latestVersion: @Sendable (String) -> String? = { package in
+        guard let url = AdapterVersion.registryURL(package: package) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        nonisolated(unsafe) var found: String?
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            found = data.flatMap(AdapterVersion.latest(fromRegistry:))
+            done.signal()
+        }.resume()
+        done.wait()
+        return found
+    }
+
+    @MainActor static func refresh(then completion: @escaping @MainActor () -> Void) {
+        guard !checked else { return }
+        checked = true
+        let agents = ACPAgent.builtIn.compactMap { agent in AdapterVersion.package(forAgent: agent.id).map { (agent, $0) } }
+        DispatchQueue.global(qos: .utility).async {
+            var found: [String: Status] = [:]
+            for (agent, package) in agents {
+                guard let executable = AgentAvailability.executable(for: agent),
+                      let installed = AdapterVersion.installed(package: package, executable: executable) else { continue }
+                found[agent.id] = Status(package: package, installed: installed, latest: latestVersion(package))
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    statuses = found
+                    completion()
+                }
+            }
+        }
+    }
+}
+
 /// The agent new tracks run on (SIDE_RFC_HERON_RETIREMENT.md, step 1): the one chosen in
 /// Settings › Agents, else the first installed of Claude Code, Codex, … in that order. Until one
 /// is installed, Heron, while it's still here. Tests never detect one: a test gets an agent

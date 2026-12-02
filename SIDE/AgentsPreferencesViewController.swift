@@ -17,6 +17,7 @@ final class AgentsPreferencesViewController: NSViewController {
         super.viewDidLoad()
         rebuild()
         AgentAvailability.refresh { [weak self] in self?.rebuild() }
+        AdapterUpdates.refresh { [weak self] in self?.rebuild() }
     }
 
     private func rebuild() {
@@ -215,6 +216,10 @@ final class AgentsPreferencesViewController: NSViewController {
             rows.append(SettingsForm.content(install))
         }
 
+        if let status = AdapterUpdates.statuses[agent.id] {
+            rows.append(versionRow(agent, status))
+        }
+
         let popup = NSPopUpButton()
         popup.addItem(withTitle: agent.subscriptionName)
         popup.lastItem?.representedObject = ACPAgent.SignIn.subscription.rawValue
@@ -259,6 +264,33 @@ final class AgentsPreferencesViewController: NSViewController {
             rows.append(SettingsForm.row("Sign in with", detail: note, popup))
         }
         return SettingsForm.section(rows)
+    }
+
+    /// The installed version; when it's behind, what's out and the command that updates it.
+    private func versionRow(_ agent: ACPAgent, _ status: AdapterUpdates.Status) -> NSView {
+        guard status.isOutdated, let latest = status.latest else {
+            return SettingsForm.row("Version", detail: status.latest == nil ? status.installed : "\(status.installed), the latest")
+        }
+        let command = AdapterVersion.updateCommand(package: status.package)
+        let copy = SettingsForm.button("Copy", self, #selector(copyInstall(_:)))
+        copy.identifier = NSUserInterfaceItemIdentifier(command)
+        let line = NSTextField(labelWithString: command)
+        line.font = DS.Text.code(11.5)
+        line.textColor = .secondaryLabelColor
+        line.isSelectable = true
+        line.lineBreakMode = .byTruncatingMiddle
+        line.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let commandLine = NSStackView(views: [line, NSView(), copy])
+        commandLine.orientation = .horizontal
+        commandLine.alignment = .centerY
+        commandLine.spacing = DS.Spacing.m
+        let note = Self.wrapping("\(status.installed) is installed and \(latest) is out. \(agent.displayName) only offers the models its version knows: update it in a terminal for the newest, then start a new conversation.", width: 420)
+        let stack = NSStackView(views: [Self.label("Update available"), note, commandLine])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        commandLine.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        return SettingsForm.content(stack)
     }
 
     private static func label(_ text: String) -> NSTextField {

@@ -170,7 +170,7 @@ final class InstructPopoverController: NSViewController, NSTextFieldDelegate {
 
     func showAnswer(_ text: String) {
         reset()
-        let body = NSTextView()
+        let body = MarkdownTextView()
         body.isEditable = false
         body.drawsBackground = false
         body.textStorage?.setAttributedString(MarkdownRenderer.render(text, baseFont: DS.Text.body(), textColor: .labelColor))

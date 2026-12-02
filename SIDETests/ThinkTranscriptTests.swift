@@ -74,6 +74,29 @@ for line in sys.stdin:
     /// SIDE_RFC_HERON_RETIREMENT.md, step 3: a track on Heron with nothing of Heron's to read
     /// moves to the default agent when Agent opens it; one with a Heron conversation keeps it, to
     /// read, with "Continue on <agent>" where Send was, and carrying on moves it.
+    func testAnAgentsCommandIsOneLineUntilOpened() {
+        // A card per command, with a title, the whole command wrapped over three lines and a
+        // status line, took the conversation's room even folded (the owner, 2026-12-02): it is
+        // one line, the command without its `cd` into the worktree, and opens to all of it.
+        let long = "cd \"/Users/me/Library/Application Support/Side/Worktrees/acorn-18428e86/tags-api\" && git log --stat --format='--- %h %an' -n 5 && echo ==== && git ls-files && cat package.json && ls docs adr 2>/dev/null; ls"
+        let output = (1...65).map(String.init).joined(separator: "\n")
+        let card = CommandProposalView(agentCommand: AgentCommandPresentation(command: long, output: output, state: .finished(exitCode: 0)))
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 700, height: 600))
+        host.addSubview(card)
+        NSLayoutConstraint.activate([card.leadingAnchor.constraint(equalTo: host.leadingAnchor), card.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                                     card.topAnchor.constraint(equalTo: host.topAnchor)])
+        host.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(card.frame.height, 36, "one line")
+        XCTAssertTrue(card.commandLineForTesting.hasPrefix("git log --stat"), card.commandLineForTesting)
+        XCTAssertEqual(card.agentStatusForTesting, "Ran")
+        XCTAssertEqual(card.outputToggleForTesting, "Show Output (65 lines)")
+        card.toggleOutputForTesting()
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(card.commandLineForTesting, long, "open, the whole command")
+        XCTAssertGreaterThan(card.frame.height, 150)
+        XCTAssertEqual(card.outputToggleForTesting, "Hide Output")
+    }
+
     func testHeronIsRetiredReadOnlyAndCarriedOnByTheDefaultAgent() throws {
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }
@@ -461,5 +484,129 @@ private extension NSView {
     func spokenPlaceholders() -> String {
         let own = subviews.isEmpty && isAccessibilityElement() ? [accessibilityLabel() ?? ""] : []
         return (own + subviews.map { $0.spokenPlaceholders() }).joined(separator: "\n")
+    }
+}
+
+/// OpenCode retries a failing provider by itself (a spent balance, a rate limit) and says so
+/// only in `session_info_update`'s `_meta`: the turn looked dead for a minute and a half, then
+/// failed (the owner, 2026-12-02). Side shows the retry, as one line that updates.
+@MainActor
+final class AgentRetryTests: XCTestCase {
+    private var root: URL!
+    private var context: ProjectContext!
+    private var agent: ACPAgent!
+    private var gate: URL!
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("retry-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        context = ProjectContextRegistry.shared.acquire(projectRoot: root)
+        gate = root.appendingPathComponent(".gate")
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("retry-\(UUID().uuidString).py")
+        try (#"""
+import json, os, sys, time
+GATE = sys.argv[1]
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+def info(retry): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "c", "update": {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": retry}}}})
+for line in sys.stdin:
+    m = json.loads(line); meth = m.get("method")
+    if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}})
+    elif meth == "session/new": send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "c"}})
+    elif meth == "session/prompt":
+        for attempt in (2, 3):
+            info({"attempt": attempt, "nextRetryAt": "2026-12-02T19:16:46.901Z", "error": {"type": "provider.rate-limit", "message": "Insufficient balance or no resource package. Please recharge.", "status": 429}})
+            info(None)
+        while not os.path.exists(GATE): time.sleep(0.02)
+        send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32603, "message": "Internal error: Insufficient balance or no resource package. Please recharge."}})
+"""#).write(to: script, atomically: true, encoding: .utf8)
+        agent = ACPAgent.addCustom(name: "Retrier", command: "retrier", arguments: [script.path, gate.path], apiKeyVariable: nil)
+        ACPAgent.defaults.set("/usr/bin/python3", forKey: "SideACPAgentPath.\(agent.id)")
+    }
+
+    override func tearDown() async throws {
+        context?.runnerManager.discardRunner(forTrackKey: "")
+        ProjectContextRegistry.shared.release(projectRoot: root)
+        if let agent { ACPAgent.removeCustom(id: agent.id); ACPAgent.defaults.removeObject(forKey: "SideACPAgentPath.\(agent.id)") }
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline { autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) } }
+    }
+
+    private func metas(_ runner: any Harness) -> [String] {
+        runner.entries.compactMap { if case .meta(let text) = $0.kind { return text } else { return nil } }
+    }
+
+    func testAnAgentsRetriesShowAsOneLineThatUpdates() {
+        context.trackStore.setHarness(agent.id, forTrackKey: "")
+        let harness = context.runnerManager.runner(forTrackKey: "")
+        harness.send("hi")
+        waitUntil(30) { self.metas(harness).contains { $0.contains("attempt 3") } }
+        let retries = metas(harness).filter { $0.contains("retrying") }
+        XCTAssertEqual(retries, ["Retrier is retrying (attempt 3): Insufficient balance or no resource package. Please recharge."])
+        try? "go".write(to: gate, atomically: true, encoding: .utf8)
+        waitUntil(30) { !harness.phase.isBusy }
+        XCTAssertTrue(harness.entries.contains { if case .failure(let text) = $0.kind { return text.contains("Insufficient balance") } else { return false } })
+    }
+}
+
+/// Settings › Agents says when an agent's adapter is behind, with the command that updates it:
+/// an old one offers only the models it knew (the owner, 2026-12-02).
+@MainActor
+final class AdapterUpdateSettingsTests: XCTestCase {
+    func testAnOutdatedAdapterShowsWhatsOutAndTheUpdateCommand() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("adapter-\(UUID().uuidString)").resolvingSymlinksInPath()
+        let package = root.appendingPathComponent("lib/node_modules/@agentclientprotocol/claude-agent-acp")
+        try FileManager.default.createDirectory(at: package.appendingPathComponent("dist"), withIntermediateDirectories: true)
+        try #"{"name": "@agentclientprotocol/claude-agent-acp", "version": "0.81.1"}"#.write(to: package.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        let executable = package.appendingPathComponent("dist/index.js")
+        try "".write(to: executable, atomically: true, encoding: .utf8)
+        let saved = AdapterUpdates.latestVersion
+        ACPAgent.defaults.set(executable.path, forKey: "SideACPAgentPath.claude-code")
+        AdapterUpdates.latestVersion = { _ in "0.114.0" }
+        AdapterUpdates.checked = false
+        defer {
+            AdapterUpdates.latestVersion = saved
+            AdapterUpdates.statuses = [:]
+            ACPAgent.defaults.removeObject(forKey: "SideACPAgentPath.claude-code")
+            try? FileManager.default.removeItem(at: root)
+        }
+        let settings = AgentsPreferencesViewController()
+        _ = settings.view
+        let deadline = Date().addingTimeInterval(10)
+        while AdapterUpdates.statuses["claude-code"] == nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(AdapterUpdates.statuses["claude-code"]?.isOutdated, true)
+        let words = settings.view.allDescendants(of: NSTextField.self).map(\.stringValue)
+        XCTAssertTrue(words.contains { $0.hasPrefix("0.81.1 is installed and 0.114.0 is out.") }, "\(words)")
+        XCTAssertTrue(words.contains("npm install -g @agentclientprotocol/claude-agent-acp@latest"))
+    }
+}
+
+/// Agent's replies read as designed text (the owner, 2026-12-02: "it just looks ugly"): a code
+/// block is one panel, not a band behind each line; inline code is a chip; a list keeps its
+/// distance from what follows; paragraphs are spaced, not split by a blank line.
+@MainActor
+final class ReplyTypographyTests: XCTestCase {
+    func testACodeBlockIsOnePanelAndSpacingIsParagraphSpacing() {
+        let text = "Here's what I found, and `refresh()` walks it.\n\n```swift\nfunc refresh() {\n    load()\n}\n```\n\n- First\n- Then\nAfter the list."
+        let out = MarkdownRenderer.render(text, baseFont: DS.Text.body(), textColor: .labelColor)
+        let all = NSRange(location: 0, length: out.length)
+        var backgrounds = 0
+        out.enumerateAttribute(.backgroundColor, in: all) { value, _, _ in if value != nil { backgrounds += 1 } }
+        XCTAssertEqual(backgrounds, 0, "no per-line bands")
+        var blocks: [NSRange] = []
+        out.enumerateAttribute(MarkdownRenderer.codeBlockKey, in: all) { value, range, _ in if value != nil { blocks.append(range) } }
+        XCTAssertEqual(blocks.count, 1)
+        XCTAssertEqual((out.string as NSString).substring(with: blocks[0]).trimmingCharacters(in: .newlines), "func refresh() {\n    load()\n}")
+        var chips: [String] = []
+        out.enumerateAttribute(MarkdownRenderer.inlineCodeKey, in: all) { value, range, _ in if value != nil { chips.append((out.string as NSString).substring(with: range)) } }
+        XCTAssertEqual(chips, ["refresh()"])
+        XCTAssertFalse(out.string.contains("\n\n"), "no blank lines between blocks: \(out.string.debugDescription)")
+        let lastItem = (out.string as NSString).range(of: "Then")
+        let style = out.attribute(.paragraphStyle, at: lastItem.location, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertGreaterThanOrEqual(style?.paragraphSpacing ?? 0, 6, "a list keeps its distance from what follows")
     }
 }

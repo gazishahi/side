@@ -2237,7 +2237,7 @@ final class TextBlockView: NSView, NSTextViewDelegate {
     /// layout manager and draws only the glyph ranges actually visible. It also gives mentions
     /// real `.link` handling — click, pointing-hand cursor, and AX — replacing a hand-rolled
     /// hitTest/cursor-rect/glyph-measurement stack that was itself a source of per-frame work.
-    private let bodyText = NSTextView()
+    private let bodyText = MarkdownTextView()
     /// Called with a project-relative path when a mention in this bubble is clicked. Set by the
     /// row builder; nil for bubbles where mentions aren't meaningful.
     var onMentionClicked: ((String) -> Void)?
