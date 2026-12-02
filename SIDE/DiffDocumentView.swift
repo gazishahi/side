@@ -514,7 +514,11 @@ final class DiffDocumentView: NSView {
     private var headerWidth: CGFloat {
         guard let scroll = columns.last?.editor.scrollView, scroll.hasVerticalScroller,
               let bar = scroll.verticalScroller, !bar.isHidden, bar.frame.width > 0 else { return bounds.width }
-        return min(bounds.width, convert(bar.frame, from: scroll).minX)
+        // The scroll view's right edge less the bar's width: the bar's own origin can be stale
+        // before the scroll view tiles it, and headers measured from it came out a few points
+        // wide (no file names, Approve at the far left).
+        let right = convert(scroll.bounds, from: scroll).maxX
+        return max(0, min(bounds.width, right - bar.frame.width))
     }
 
     /// Headers for the files whose header rows are in view, placed over them; the rest go.

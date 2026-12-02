@@ -155,4 +155,112 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertEqual(ReviewGit.draftMessage(for: group), "Fix the flaky login test")
         XCTAssertEqual(ReviewGit.draftMessage(for: ReviewQueue.Group(author: .you, hunks: [])), "", "your own edits: yours to describe")
     }
+
+    // MARK: A folder without git (SIDE_RFC_AGENTS_ANYWHERE.md, phase 4)
+
+    private func plainFolder(_ files: [String: String]) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("history-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        for (path, text) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        return root
+    }
+
+    /// Side keeps a plain folder's history outside it: what's there at the start is the
+    /// baseline, what changes after shows as a diff, dependencies and huge files are left out,
+    /// and Mark Reviewed (a commit in that history) moves the baseline on. Nothing goes into the
+    /// folder, and attribution finds its record there.
+    func testAPlainFolderIsReviewedAgainstSidesOwnHistory() throws {
+        ShadowHistory.resetForTesting()
+        let savedLarge = ShadowHistory.largeFile
+        ShadowHistory.largeFile = 1000
+        let root = try plainFolder(["notes.md": "one\ntwo\n", "node_modules/pkg/index.js": "x\n", "big.bin": String(repeating: "a", count: 2000)])
+        defer {
+            ShadowHistory.largeFile = savedLarge
+            try? FileManager.default.removeItem(at: ShadowHistory.gitDirectory(for: root).deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: root)
+            ShadowHistory.resetForTesting()
+        }
+        XCTAssertNoThrow(try ShadowHistory.ensure(root).get())
+        XCTAssertTrue(ShadowHistory.isKept(root))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path), "nothing written into the folder")
+        XCTAssertFalse(ShadowHistory.gitDirectory(for: root).path.hasPrefix(root.path))
+        XCTAssertEqual(ReviewWorkspaceViewController.uncommittedDiff(cwd: root.path), "", "the baseline: nothing changed yet")
+
+        try "one\nTWO\n".write(to: root.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
+        try "new\n".write(to: root.appendingPathComponent("added.txt"), atomically: true, encoding: .utf8)
+        try "y\n".write(to: root.appendingPathComponent("node_modules/pkg/index.js"), atomically: true, encoding: .utf8)
+        try String(repeating: "b", count: 2000).write(to: root.appendingPathComponent("big.bin"), atomically: true, encoding: .utf8)
+        let diff = try XCTUnwrap(ReviewWorkspaceViewController.uncommittedDiff(cwd: root.path))
+        let queue = ReviewQueue.build(diff: diff) { _ in [] }
+        XCTAssertEqual(Set(queue.groups.flatMap(\.paths)), ["notes.md", "added.txt"], "dependencies and huge files are left out")
+
+        let notes = queue.groups.flatMap(\.hunks).filter { $0.path == "notes.md" }
+        XCTAssertNoThrow(try ReviewGit.commit(notes, message: "Reviewed: notes", cwd: root.path).get())
+        let after = try XCTUnwrap(ReviewWorkspaceViewController.uncommittedDiff(cwd: root.path))
+        XCTAssertFalse(after.contains("notes.md"), "reviewed: no longer shown")
+        XCTAssertTrue(after.contains("added.txt"))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("notes.md"), encoding: .utf8), "one\nTWO\n", "the folder is as it was")
+
+        let checkout = try XCTUnwrap(Attribution.checkout(of: root.appendingPathComponent("notes.md")))
+        XCTAssertEqual(checkout.gitDirectory.standardizedFileURL.path, ShadowHistory.gitDirectory(for: root).standardizedFileURL.path, "who changed what is kept there too")
+    }
+
+    /// A folder past the limit gets no history (and says so), rather than a slow copy of everything.
+    func testAFolderTooBigGetsNoHistory() throws {
+        ShadowHistory.resetForTesting()
+        let savedLimit = ShadowHistory.fileLimit
+        ShadowHistory.fileLimit = 2
+        let root = try plainFolder(["a": "1", "b": "2", "c": "3"])
+        defer { ShadowHistory.fileLimit = savedLimit; try? FileManager.default.removeItem(at: root); ShadowHistory.resetForTesting() }
+        guard case .failure(.tooBig(2)) = ShadowHistory.ensure(root) else { return XCTFail("refused as too big") }
+        XCTAssertFalse(ShadowHistory.isKept(root))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ShadowHistory.gitDirectory(for: root).path))
+    }
+
+    /// A turn in a kept folder is a pair of snapshots (its start and end) beside the review: listed
+    /// when it changed anything, undone exactly (later work stays), and refused, with nothing
+    /// touched, when later work changed the same lines. The review's baseline isn't moved.
+    func testATurnIsSnapshottedAndCanBeUndone() throws {
+        ShadowHistory.resetForTesting()
+        let root = try plainFolder(["a.txt": "one\ntwo\nthree\n", "c.txt": "keep\n"])
+        defer {
+            try? FileManager.default.removeItem(at: ShadowHistory.gitDirectory(for: root).deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: root)
+            ShadowHistory.resetForTesting()
+        }
+        XCTAssertNoThrow(try ShadowHistory.ensure(root).get())
+        func write(_ path: String, _ text: String) throws { try text.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8) }
+        func read(_ path: String) -> String? { try? String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+
+        ShadowHistory.turnStarted(root, session: "s0")
+        ShadowHistory.turnEnded(root, session: "s0", agent: "claude", request: "Look around")
+        XCTAssertTrue(ShadowHistory.turns(root).isEmpty, "a turn that changed nothing isn't listed")
+
+        ShadowHistory.turnStarted(root, session: "s1")
+        try write("a.txt", "one\nTWO\nthree\n")
+        try write("b.txt", "new\n")
+        ShadowHistory.turnEnded(root, session: "s1", agent: "claude", request: "Fix the second line")
+        let turn = try XCTUnwrap(ShadowHistory.turns(root).first)
+        XCTAssertEqual(turn.request, "Fix the second line")
+        XCTAssertEqual(Set(turn.files), ["a.txt", "b.txt"])
+
+        try write("c.txt", "keep\nmine\n")
+        XCTAssertNoThrow(try ShadowHistory.undo(turn, in: root).get())
+        XCTAssertEqual(read("a.txt"), "one\ntwo\nthree\n", "its change came out")
+        XCTAssertNil(read("b.txt"), "its new file went")
+        XCTAssertEqual(read("c.txt"), "keep\nmine\n", "later work stayed")
+        XCTAssertTrue(ReviewWorkspaceViewController.uncommittedDiff(cwd: root.path)?.contains("c.txt") == true, "the review still compares with its baseline")
+
+        ShadowHistory.turnStarted(root, session: "s2")
+        try write("a.txt", "one\nTWO\nthree\n")
+        ShadowHistory.turnEnded(root, session: "s2", agent: "claude", request: "Again")
+        let again = try XCTUnwrap(ShadowHistory.turns(root).first)
+        try write("a.txt", "one\nTwo, edited by hand\nthree\n")
+        guard case .failure(.changedSince) = ShadowHistory.undo(again, in: root) else { return XCTFail("refused: the same lines changed since") }
+        XCTAssertEqual(read("a.txt"), "one\nTwo, edited by hand\nthree\n", "nothing touched")
+    }
 }
+

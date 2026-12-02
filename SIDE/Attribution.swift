@@ -123,7 +123,8 @@ final class Attribution: @unchecked Sendable {
             }
             folder = folder.deletingLastPathComponent()
         }
-        return nil
+        // A folder that isn't a repository, whose history Side keeps (ShadowHistory).
+        return ShadowHistory.checkout(containing: file)
     }
 
     static func relativePath(_ file: URL, in checkout: Checkout) -> String? {

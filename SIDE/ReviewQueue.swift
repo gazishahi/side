@@ -194,6 +194,13 @@ enum ReviewGit {
         }
     }
 
+    /// Git pointed at the folder's history when Side keeps it (`ShadowHistory`): a folder that
+    /// isn't a repository is reviewed against Side's own history of it.
+    static func place(_ cwd: String) -> [String] {
+        let root = URL(fileURLWithPath: cwd, isDirectory: true)
+        return ShadowHistory.isKept(root) ? ShadowHistory.arguments(for: root) : []
+    }
+
     /// The hunks as a patch git can apply: each file's header once, then its hunks.
     static func patch(_ hunks: [ReviewQueue.Hunk]) -> String {
         ReviewQueue.Group(author: .unknown, hunks: hunks).diffText + "\n"
@@ -203,7 +210,7 @@ enum ReviewGit {
     /// signing apply, as with any commit). Refused when anything else is staged; what it staged
     /// is taken back out if the commit fails.
     static func commit(_ hunks: [ReviewQueue.Hunk], message: String, cwd: String) -> Result<String, Failure> {
-        let staged = GitPaths.runGit(["diff", "--cached", "--name-only"], cwd: cwd)
+        let staged = GitPaths.runGit(Self.place(cwd) + ["diff", "--cached", "--name-only"], cwd: cwd)
         guard staged.success else { return .failure(.git(staged.output)) }
         let already = staged.output.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
         guard already.isEmpty else { return .failure(.otherChangesStaged(already)) }
@@ -212,12 +219,12 @@ enum ReviewGit {
         case .failure(let failure): return .failure(failure)
         case .success: break
         }
-        let committed = GitPaths.runGit(["commit", "-q", "-m", message], cwd: cwd)
+        let committed = GitPaths.runGit(Self.place(cwd) + ["commit", "-q", "-m", message], cwd: cwd)
         guard committed.success else {
-            _ = GitPaths.runGit(["reset", "-q", "--"] + paths, cwd: cwd)
+            _ = GitPaths.runGit(Self.place(cwd) + ["reset", "-q", "--"] + paths, cwd: cwd)
             return .failure(.git(committed.output))
         }
-        return .success(GitPaths.runGit(["rev-parse", "--short", "HEAD"], cwd: cwd).output)
+        return .success(GitPaths.runGit(Self.place(cwd) + ["rev-parse", "--short", "HEAD"], cwd: cwd).output)
     }
 
     /// Takes `hunks` out of the working tree, as if never written. `owners` says who wrote each
@@ -239,7 +246,7 @@ enum ReviewGit {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("side-review-\(UUID().uuidString).patch")
         defer { try? FileManager.default.removeItem(at: file) }
         do { try patch(hunks).write(to: file, atomically: true, encoding: .utf8) } catch { return .failure(.git(error.localizedDescription)) }
-        let applied = GitPaths.runGit(["apply", "--whitespace=nowarn"] + options + [file.path], cwd: cwd)
+        let applied = GitPaths.runGit(Self.place(cwd) + ["apply", "--whitespace=nowarn"] + options + [file.path], cwd: cwd)
         return applied.success ? .success(()) : .failure(.git(applied.output))
     }
 

@@ -332,6 +332,8 @@ final class HookInbox {
                 let pid = Self.agentPID(fromHookParent: event.parentPID)
                 sessions.apply(event, agentPID: HookSessions.isAlive(pid) ? pid : 0)
                 attribute(event)
+                // A turn starting or ending in a folder whose history Side keeps: its snapshots.
+                ShadowHistory.note(event, request: sessions.sessions[event.sessionID]?.request ?? "")
             }
             try? manager.removeItem(at: url)
         }

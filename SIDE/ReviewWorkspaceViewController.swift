@@ -29,6 +29,9 @@ final class ReviewWorkspaceViewController: NSViewController {
     // The top row: the track's intent, `branch → base · N ahead`, then Publish and Promote.
     private let titleLabel = NSTextField(labelWithString: "")
     private let headerRow = NSStackView()
+    /// In a folder Side keeps the history of: the agent turns that changed it, to undo one.
+    private let turnsButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    private var turns: [ShadowHistory.Turn] = []
     private let headerDetail = NSTextField(labelWithString: "")
     // Real label set per-track in refresh() — "to main" isn't right for a stacked track, whose
     // actual base is its parent's branch.
@@ -236,7 +239,13 @@ final class ReviewWorkspaceViewController: NSViewController {
         headerRow.alignment = .centerY
         headerRow.spacing = DS.Spacing.l
         headerRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        for view in [titleLabel, headerDetail, spacer, publishHost, promoteHost] as [NSView] { headerRow.addArrangedSubview(view) }
+        turnsButton.isBordered = true
+        turnsButton.controlSize = .small
+        turnsButton.font = DS.Text.caption(.medium)
+        turnsButton.isHidden = true
+        turnsButton.setAccessibilityLabel("Agent turns")
+        turnsButton.setAccessibilityIdentifier("review.turns")
+        for view in [titleLabel, headerDetail, spacer, turnsButton, publishHost, promoteHost] as [NSView] { headerRow.addArrangedSubview(view) }
         headerRow.setCustomSpacing(DS.Spacing.m, after: publishHost)
     }
 
@@ -462,6 +471,9 @@ final class ReviewWorkspaceViewController: NSViewController {
         releaseWork?.cancel()
         releaseWork = nil
         if releasedAtFile != nil, currentTrack != nil { loadDiff() }
+        // What changed while another stage showed (an edit in another editor, a script) has sent
+        // no notification: read the queue again whenever Changes comes on screen.
+        if isViewLoaded, trackStore != nil { refreshQueue() }
     }
 
     // MARK: - The review queue (SIDE_RFC_SESSIONS.md, phase 4)
@@ -512,17 +524,19 @@ final class ReviewWorkspaceViewController: NSViewController {
     /// What isn't committed in `cwd`, untracked files included, as one `git diff`; nil when git
     /// couldn't say (the index locked mid-commit), which isn't "nothing".
     nonisolated static func uncommittedDiff(cwd: String) -> String? {
+        // A folder whose history Side keeps: what changed since it was last reviewed.
+        let git = ReviewGit.place(cwd)
         // No HEAD: a repository with no commits has nothing to compare with; one whose HEAD
         // couldn't be read just now (mid-commit) isn't that.
-        guard GitPaths.runGit(["rev-parse", "--verify", "--quiet", "HEAD"], cwd: cwd).success else {
-            return GitPaths.runGit(["rev-list", "-n", "1", "--all"], cwd: cwd).output.isEmpty ? "" : nil
+        guard GitPaths.runGit(git + ["rev-parse", "--verify", "--quiet", "HEAD"], cwd: cwd).success else {
+            return GitPaths.runGit(git + ["rev-list", "-n", "1", "--all"], cwd: cwd).output.isEmpty ? "" : nil
         }
-        let tracked = GitPaths.runGitRaw(["diff", "--no-color", "--no-ext-diff", "HEAD"], cwd: cwd)
+        let tracked = GitPaths.runGitRaw(git + ["diff", "--no-color", "--no-ext-diff", "HEAD"], cwd: cwd)
         guard tracked.success else { return nil }
         var diff = tracked.output
-        let untracked = GitPaths.runGitRaw(["ls-files", "--others", "--exclude-standard"], cwd: cwd).output.split(separator: "\n").prefix(50)
+        let untracked = GitPaths.runGitRaw(git + ["ls-files", "--others", "--exclude-standard"], cwd: cwd).output.split(separator: "\n").prefix(50)
         for file in untracked {
-            diff += GitPaths.runGitRaw(["diff", "--no-color", "--no-index", "--", "/dev/null", String(file)], cwd: cwd).output
+            diff += GitPaths.runGitRaw(git + ["diff", "--no-color", "--no-index", "--", "/dev/null", String(file)], cwd: cwd).output
         }
         while diff.hasSuffix("\n") { diff.removeLast() }
         return diff
@@ -549,12 +563,139 @@ final class ReviewWorkspaceViewController: NSViewController {
         queueRail.selected = queueActive ? queueSelection : nil
         view.needsLayout = true
         if queueActive {
+            if historyMode { showHistory(nothingChanged: false) }
             showQueueGroup()
+        } else if historyMode {
+            showHistory(nothingChanged: true)
         } else if wasActive {
             // Nothing left to review: the branch as before.
             refreshBranch()
         }
     }
+
+    // MARK: A folder without git (SIDE_RFC_AGENTS_ANYWHERE.md, phase 4)
+
+    /// Reviewing against Side's own history of the folder (`ShadowHistory`).
+    private var historyMode: Bool { trackStore?.repoState == .notAGitRepo && queueRoot.map(ShadowHistory.isKept) == true }
+
+    /// A folder that isn't a repository: its history started if it has none (the first time
+    /// reads the folder, off the main thread), then its changes since the last review.
+    private func refreshHistory() {
+        guard let root = queueRoot else { return }
+        if ShadowHistory.isKept(root) {
+            if !queueActive { showHistory(nothingChanged: !queueLoading && queue.groups.isEmpty) }
+            return
+        }
+        showEmptyState(true, message: "Starting this folder\u{2019}s history\u{2026}")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = ShadowHistory.ensure(root)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success: self.refresh()
+                case .failure(let refusal): self.showEmptyState(true, message: refusal.message, action: ("Initialize Git\u{2026}", .initializeGit))
+                }
+            }
+        }
+    }
+
+    /// The header for a folder Side keeps the history of; or, with nothing changed, the empty
+    /// state that says so.
+    private func showHistory(nothingChanged: Bool) {
+        guard let root = queueRoot else { return }
+        if nothingChanged {
+            showEmptyState(true, message: "Nothing has changed here since you last reviewed.")
+            // Turns can still be undone after everything was reviewed: the header stays, with
+            // its menu, above the empty state.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let turns = ShadowHistory.turns(root)
+                DispatchQueue.main.async {
+                    guard let self, !turns.isEmpty, self.historyMode, self.queue.groups.isEmpty else { return }
+                    self.headerRow.isHidden = false
+                    self.promoteHost.isHidden = true
+                    self.publishHost.isHidden = true
+                    self.titleLabel.stringValue = root.lastPathComponent
+                    self.headerDetail.stringValue = "Nothing changed since you last reviewed"
+                    self.showTurns(turns)
+                }
+            }
+            return
+        }
+        showEmptyState(false)
+        promoteHost.isHidden = true
+        publishHost.isHidden = true
+        refreshTurns()
+        titleLabel.stringValue = root.lastPathComponent
+        headerDetail.stringValue = "Changes since you last reviewed"
+        for row in [accountRow, accountText, verificationLine, overlapLine, summaryHairline, timelineRow, rangeRow, noCheckpoints] as [NSView] { row.isHidden = true }
+        setStatus("This folder isn\u{2019}t a git repository, so Side keeps its own history of it, outside the folder. Mark Reviewed moves what this compares with; Discard takes changes out of the files.")
+    }
+
+    var historyModeForTesting: Bool { historyMode }
+
+    /// The turns menu, read off the main thread (git, once per turn listed).
+    private func refreshTurns() {
+        guard historyMode, let root = queueRoot else { turnsButton.isHidden = true; return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let turns = ShadowHistory.turns(root)
+            DispatchQueue.main.async { self?.showTurns(turns) }
+        }
+    }
+
+    private func showTurns(_ turns: [ShadowHistory.Turn]) {
+        self.turns = turns
+        turnsButton.isHidden = !historyMode || turns.isEmpty
+        guard !turns.isEmpty else { return }
+        turnsButton.removeAllItems()
+        turnsButton.addItem(withTitle: "Undo a Turn")
+        let time = DateFormatter()
+        time.doesRelativeDateFormatting = true
+        time.dateStyle = .short
+        time.timeStyle = .short
+        for (index, turn) in turns.enumerated() {
+            let agent = ProgramMarks.displayName(turn.agent)
+            let what = turn.request.isEmpty ? agent : "\(agent) \u{00B7} \(turn.request)"
+            let files = turn.files.count == 1 ? "1 file" : "\(turn.files.count) files"
+            let item = NSMenuItem(title: "\(what) \u{00B7} \(time.string(from: turn.at)) \u{00B7} \(files)", action: #selector(undoTurnPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.toolTip = turn.files.joined(separator: "\n")
+            turnsButton.menu?.addItem(item)
+        }
+    }
+
+    /// Undo one turn: what it changed comes back out, once you say so.
+    @objc private func undoTurnPicked(_ sender: NSMenuItem) {
+        guard turns.indices.contains(sender.tag), let root = queueRoot, let window = view.window else { return }
+        let turn = turns[sender.tag]
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Undo this turn?"
+        alert.informativeText = "What \(ProgramMarks.displayName(turn.agent)) changed in it comes out of \(Self.fileList(turn.files)). Later changes stay, unless they touched the same lines; then nothing is changed."
+        alert.addButton(withTitle: "Undo Turn")
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            self?.undo(turn, in: root)
+        }
+    }
+
+    private func undo(_ turn: ShadowHistory.Turn, in root: URL) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = ShadowHistory.undo(turn, in: root)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success: self.setStatus("Undone. What that turn changed is out of the files.")
+                case .failure(let refusal): self.setStatus(refusal.message, DS.Color.statusFailed)
+                }
+                self.refreshQueue()
+            }
+        }
+    }
+
+    var turnsForTesting: [String] { turnsButton.isHidden ? [] : turnsButton.itemArray.dropFirst().map(\.title) }
 
     private func queueIcon(_ author: Author) -> NSImage? {
         switch author.kind {
@@ -642,7 +783,9 @@ final class ReviewWorkspaceViewController: NSViewController {
         approveAllButton.isHidden = false
         // Commit what's approved; Discard what isn't wanted (what isn't approved, or all of it).
         commitButton.isHidden = approved == 0
-        commitButton.title = approved == hunks.count ? "Commit\u{2026}" : "Commit \(approved) Approved\u{2026}"
+        commitButton.title = historyMode
+            ? (approved == hunks.count ? "Mark Reviewed\u{2026}" : "Mark \(approved) Reviewed\u{2026}")
+            : (approved == hunks.count ? "Commit\u{2026}" : "Commit \(approved) Approved\u{2026}")
         discardButton.isHidden = false
     }
 
@@ -655,6 +798,7 @@ final class ReviewWorkspaceViewController: NSViewController {
         guard let group = chosenGroup, let root = queueRoot, let window = view.window else { return }
         let hunks = group.hunks.filter { approvedKeys.contains($0.key) }
         guard !hunks.isEmpty else { return }
+        if historyMode { return markReviewed(hunks, group: group, root: root, window: window) }
         let alert = NSAlert()
         alert.messageText = hunks.count == group.hunks.count ? "Commit these changes?" : "Commit the \(hunks.count) approved changes?"
         alert.informativeText = "To \(baseBranchShown ?? currentTrack?.branchName ?? "this branch"). Only what you approved is committed; the rest stays as it is."
@@ -669,6 +813,21 @@ final class ReviewWorkspaceViewController: NSViewController {
             guard response == .alertFirstButtonReturn else { return }
             let message = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !message.isEmpty else { self?.reportQueueFailure("A commit needs a message."); return }
+            self?.runQueueAction { ReviewGit.commit(hunks, message: message, cwd: root.path).map { _ in () } }
+        }
+    }
+
+    /// In a folder without git: the approved changes become the baseline Side compares with, in
+    /// its own history. Nothing in the folder changes.
+    private func markReviewed(_ hunks: [ReviewQueue.Hunk], group: ReviewQueue.Group, root: URL, window: NSWindow) {
+        let alert = NSAlert()
+        alert.messageText = hunks.count == group.hunks.count ? "Mark these changes reviewed?" : "Mark the \(hunks.count) approved changes reviewed?"
+        alert.informativeText = "They stop showing here until they change again. Nothing in the folder changes."
+        alert.addButton(withTitle: "Mark Reviewed")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            let message = "Reviewed: " + group.title
             self?.runQueueAction { ReviewGit.commit(hunks, message: message, cwd: root.path).map { _ in () } }
         }
     }
@@ -1044,7 +1203,7 @@ final class ReviewWorkspaceViewController: NSViewController {
             if !DeveloperTools.gitInstalled {
                 showEmptyState(true, message: "Changes works from commits. \(DeveloperTools.missingMessage)", action: ("Install Git…", .initializeGit))
             } else {
-                showEmptyState(true, message: "Changes works from commits, and this project isn't a git repository yet.", action: ("Initialize Git…", .initializeGit))
+                refreshHistory()
             }
             return
         }
