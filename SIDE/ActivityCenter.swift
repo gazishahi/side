@@ -94,6 +94,7 @@ final class ActivityCenter {
         guard timer == nil else { return }
         RunningServers.shared.start()
         let names: [Notification.Name] = [TerminalSessionManager.didChangeNotification, UpdateDriver.didChangeNotification, ReviewRequests.didChangeNotification,
+                                          RunningServers.didChangeNotification,
                                           NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification]
         for name in names {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -178,6 +179,19 @@ final class ActivityCenter {
                     item.session = tabTitle
                     next.append(item)
                 }
+            }
+            // Servers that stopped out of sight (SIDE_RFC_AGENTS_ANYWHERE.md, phase 3): what
+            // stopped, where it was, and the last line it printed.
+            let projectPath = project.standardizedFileURL.path
+            for gone in RunningServers.shared.stopped where gone.project == projectPath {
+                guard let tab = zip(sessions, tabTitles).first(where: { $0.0.id == gone.session }) else { continue }
+                var item = Item(id: "stopped-\(gone.session)-\(Int(gone.at.timeIntervalSince1970))", state: .failed, title: gone.program,
+                                place: "\(projectName) \u{00B7} \(tab.1)", program: gone.program, target: .terminal(project: project, session: gone.session))
+                item.word = "Stopped"
+                item.project = projectName
+                item.session = "\(gone.program) in \(tab.1)"
+                item.reason = [gone.address, gone.lastLine].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+                next.append(item)
             }
             // The project's own conversation (the base, "") and each track's.
             let conversations = [(key: "", intent: "Agent")] + context.trackStore.tracks.map { (key: $0.branchName, intent: $0.intent) }

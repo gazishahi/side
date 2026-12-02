@@ -1524,6 +1524,7 @@ final class ShellViewController: NSViewController {
     }
 
     var sessionSwitcherForTesting: SessionSwitcherOverlay? { sessionSwitcher }
+    var serverLinkForTesting: String? { runVC.serverLinkForTesting }
 
     func toggleProjectSwitcher() {
         if projectSwitcher != nil { closeProjectSwitcher(); return }

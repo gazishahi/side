@@ -73,6 +73,11 @@ final class RunWorkspaceViewController: NSViewController {
     private let taskRow = NSStackView()
     /// `cwd · last exit N · duration · running <task> in tab N` (§4.3), trailing the task row.
     private let statusLine = NSTextField(labelWithString: "")
+    /// The tab's server, where to reach it (SIDE_RFC_AGENTS_ANYWHERE.md, phase 3): opens it.
+    private let serverLink = NSButton(title: "", target: nil, action: nil)
+    private var serverLinkCollapsed: NSLayoutConstraint?
+    private var serverURL: URL?
+    private var serversObserver: NSObjectProtocol?
     private static let taskRowHeight: CGFloat = 26
     /// Smaller than the tabs' track, so it sits as far from the window's top edge as from its
     /// right one (the owner, 2026-11-20: the + was 4pt from the top and 12pt from the right).
@@ -329,6 +334,21 @@ final class RunWorkspaceViewController: NSViewController {
         statusLine.translatesAutoresizingMaskIntoConstraints = false
         statusLine.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.addSubview(statusLine)
+        serverLink.isBordered = false
+        serverLink.font = DS.Text.code(11, weight: .medium)
+        serverLink.contentTintColor = .linkColor
+        serverLink.target = self
+        serverLink.action = #selector(openServer)
+        serverLink.isHidden = true
+        serverLink.translatesAutoresizingMaskIntoConstraints = false
+        serverLink.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        serverLink.setAccessibilityIdentifier("run.serverLink")
+        view.addSubview(serverLink)
+        serverLinkCollapsed = serverLink.widthAnchor.constraint(equalToConstant: 0)
+        serverLinkCollapsed?.isActive = true
+        serversObserver = NotificationCenter.default.addObserver(forName: RunningServers.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateStatusLine() }
+        }
 
         view.wantsLayer = true
         view.bindLayerBackground(DS.Translucency.under(DS.Color.raised))
@@ -345,7 +365,9 @@ final class RunWorkspaceViewController: NSViewController {
             taskRow.heightAnchor.constraint(equalToConstant: Self.taskRowHeight),
             statusLine.centerYAnchor.constraint(equalTo: taskRow.centerYAnchor),
             statusLine.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            statusLine.leadingAnchor.constraint(greaterThanOrEqualTo: taskRow.trailingAnchor, constant: DS.Spacing.xl),
+            serverLink.centerYAnchor.constraint(equalTo: taskRow.centerYAnchor),
+            serverLink.trailingAnchor.constraint(equalTo: statusLine.leadingAnchor, constant: -DS.Spacing.s),
+            serverLink.leadingAnchor.constraint(greaterThanOrEqualTo: taskRow.trailingAnchor, constant: DS.Spacing.xl),
         ])
     }
 
@@ -719,7 +741,8 @@ final class RunWorkspaceViewController: NSViewController {
     private func updateStatusLine() {
         guard isViewLoaded else { return }
         for entry in mounted.values { entry.top.constant = terminalTopConstant }
-        guard statusRowShows, let session = displayedSession, let terminals else { statusLine.stringValue = ""; return }
+        guard statusRowShows, let session = displayedSession, let terminals else { statusLine.stringValue = ""; showServer(nil); return }
+        showServer(RunningServers.shared.server(inSession: session.id))
         let vc = session.viewController
         let worktree = terminals.workingDirectory(forTrackKey: trackKey).path
         let cwd = vc.currentDirectory ?? vc.workingDirectory ?? worktree
@@ -746,6 +769,25 @@ final class RunWorkspaceViewController: NSViewController {
         statusLine.attributedStringValue = text
         statusLine.toolTip = outside ? "Outside this track's worktree \u{2014} agent commands in this terminal always ask first." : cwd
     }
+
+    /// The tab's server on its status row, or nothing.
+    private func showServer(_ server: RunningServers.Server?) {
+        serverURL = server.flatMap { URL(string: $0.url ?? "http://localhost:\($0.ports[0])") }
+        let shown = server != nil && serverURL != nil
+        serverLink.isHidden = !shown
+        serverLinkCollapsed?.isActive = !shown
+        guard let server, shown else { serverLink.title = ""; return }
+        let address = server.address.replacingOccurrences(of: "http://", with: "").replacingOccurrences(of: "https://", with: "")
+        serverLink.title = address.hasSuffix("/") ? String(address.dropLast()) + " \u{2197}" : address + " \u{2197}"
+        serverLink.toolTip = "\(server.program) is serving here. Click to open \(serverURL?.absoluteString ?? "")"
+        serverLink.setAccessibilityLabel("Open \(server.program) at \(server.address)")
+    }
+
+    @objc private func openServer() {
+        if let serverURL { NSWorkspace.shared.open(serverURL) }
+    }
+
+    var serverLinkForTesting: String? { serverLink.isHidden ? nil : serverLink.title }
 
     /// The status row's folder: nothing at the project's root, the rest of the path inside it,
     /// and the whole path (with ~) outside it.

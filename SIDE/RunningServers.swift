@@ -80,6 +80,20 @@ final class RunningServers {
     }
 
     private(set) var servers: [Server] = []
+
+    /// A server that stopped while its tab stayed open and out of sight: the activity list says
+    /// so, with the last line it printed, until dismissed or it serves again.
+    struct Stopped: Equatable {
+        let session: UUID
+        let project: String
+        let program: String
+        let address: String
+        let lastLine: String
+        let at: Date
+    }
+    private(set) var stopped: [Stopped] = []
+    /// Whether the person is looking at a tab: stopping one they're watching (^C) says nothing.
+    var isInSight: (UUID) -> Bool = { id in NSApp.isActive && ShellViewController.frontmost?.isShowingTerminalSession(id) == true }
     private var observer: NSObjectProtocol?
     private var scheduled = false
     private var followUps: [DispatchWorkItem] = []
@@ -144,6 +158,7 @@ final class RunningServers {
                         let ports = main.map { [$0] + entry.ports.filter { $0 != main } } ?? entry.ports
                         return Server(session: entry.session, project: entry.project, pid: entry.pid, program: entry.program, ports: ports, url: url)
                     }
+                    self.noteStopped(previous: self.servers, next: next)
                     if next != self.servers {
                         self.servers = next
                         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
@@ -153,6 +168,37 @@ final class RunningServers {
             }
         }
     }
+
+    /// Servers gone since the last look, whose tabs are still there and out of sight, become
+    /// `stopped`; one serving again, or whose tab closed, leaves it.
+    func noteStopped(previous: [Server], next: [Server]) {
+        let open = Set(ProjectContextRegistry.openContexts().flatMap { $0.terminals.everySession().map(\.id) })
+        var stopped = self.stopped.filter { gone in open.contains(gone.session) && !next.contains { $0.session == gone.session && $0.program == gone.program } }
+        for server in previous where !next.contains(where: { $0.session == server.session && $0.pid == server.pid }) {
+            guard open.contains(server.session), !isInSight(server.session) else { continue }
+            let vc = ProjectContextRegistry.openContexts().lazy.compactMap { $0.terminals.everySession().first { $0.id == server.session } }.first?.viewController
+            // Back at its prompt, the shell's prompt is the last line: the server's is the one before.
+            var line = Self.lastLine(of: vc?.screenText() ?? "", skippingPrompt: vc?.runningProgramName == nil)
+            if let code = vc?.commandStatus.lastExitCode, code != 0 { line = line.isEmpty ? "exit \(code)" : "exit \(code) \u{00B7} \(line)" }
+            stopped.removeAll { $0.session == server.session && $0.program == server.program }
+            stopped.append(Stopped(session: server.session, project: server.project, program: server.program, address: server.address,
+                                   lastLine: line, at: Date()))
+        }
+        if stopped != self.stopped {
+            self.stopped = Array(stopped.suffix(10))
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// The last line with something on it, prompt lines included: what the person would see.
+    static func lastLine(of screen: String, skippingPrompt: Bool = false) -> String {
+        var lines = screen.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if skippingPrompt, lines.count > 1 { lines.removeLast() }
+        return lines.last ?? ""
+    }
+
+    /// The server a tab runs, for its status row.
+    func server(inSession id: UUID) -> Server? { servers.first { $0.session == id } }
 
     /// The last local address on the screen naming one of `ports` ("Local: http://localhost:5173/"),
     /// with 0.0.0.0 and [::] read as localhost.

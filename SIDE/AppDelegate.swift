@@ -441,6 +441,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         FileHandle.standardError.write(Data("[attribution] \(line): \(authors.isEmpty ? "-" : authors)\n".utf8))
                     }
                     if command == "session-switcher-hooks-on" { shell.sessionSwitcherForTesting?.turnOnHooksForTesting() }
+                    // What's running (phase 3): the servers found, and the shown tab's link.
+                    if command == "servers-dump" {
+                        RunningServers.shared.scan {
+                            let lines = RunningServers.shared.servers.map { "\($0.program) \($0.ports) \($0.url ?? "-") session=\($0.session)" }
+                            FileHandle.standardError.write(Data("[servers]\n\(lines.joined(separator: "\n"))\nlink=\(shell.serverLinkForTesting ?? "-")\n[servers-end]\n".utf8))
+                        }
+                    }
                     if command == "sessions-dump" {
                         SessionRegistry.shared.refresh()
                         FileHandle.standardError.write(Data("[sessions]\n\(SessionRegistry.shared.stateForTesting)\n[sessions-end]\n".utf8))

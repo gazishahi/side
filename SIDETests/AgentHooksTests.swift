@@ -556,5 +556,44 @@ final class AgentHooksTests: XCTestCase {
         XCTAssertFalse(server.ports.isEmpty)
         XCTAssertGreaterThan(server.pid, 0)
     }
+
+    /// A server that stops while its tab stays open and out of sight is noted, with the line it
+    /// left (not the shell's prompt after it), and the activity list says "Stopped"; one stopped
+    /// in plain sight (^C, watching) says nothing.
+    func testAServerThatStopsOutOfSightIsNoted() throws {
+        XCTAssertEqual(RunningServers.lastLine(of: "Serving on 8000\nKeyboardInterrupt\n~/app \u{276F}\n\n", skippingPrompt: true), "KeyboardInterrupt")
+        XCTAssertEqual(RunningServers.lastLine(of: "one\ntwo\n"), "two")
+
+        let root = try gitProject("stopped")
+        let context = ProjectContextRegistry.shared.acquire(projectRoot: root)
+        let servers = RunningServers.shared
+        let savedSight = servers.isInSight
+        defer {
+            servers.isInSight = savedSight
+            for session in context.terminals.everySession() { context.terminals.removeSession(session) }
+            servers.noteStopped(previous: [], next: [])
+            ProjectContextRegistry.shared.release(projectRoot: root)
+        }
+        let session = context.terminals.startAgentSession(directory: root.path, command: "echo ready", label: "web")
+        let server = RunningServers.Server(session: session.id, project: root.standardizedFileURL.path, pid: 4242, program: "vite", ports: [5173], url: "http://localhost:5173/")
+
+        servers.isInSight = { _ in true }
+        servers.noteStopped(previous: [server], next: [])
+        XCTAssertTrue(servers.stopped.isEmpty, "stopped while watched: nothing to say")
+
+        servers.isInSight = { _ in false }
+        servers.noteStopped(previous: [server], next: [])
+        let gone = try XCTUnwrap(servers.stopped.first)
+        XCTAssertEqual(gone.program, "vite")
+        XCTAssertEqual(gone.address, "http://localhost:5173/")
+        ActivityCenter.shared.refresh()
+        let item = try XCTUnwrap(ActivityCenter.shared.items.first { $0.id.hasPrefix("stopped-\(session.id)") })
+        XCTAssertEqual(item.stateWord, "Stopped")
+        XCTAssertTrue(item.reason.hasPrefix("http://localhost:5173/"))
+        XCTAssertTrue(ActivityCenter.shared.canDismiss(item))
+
+        servers.noteStopped(previous: [], next: [server])
+        XCTAssertTrue(servers.stopped.isEmpty, "serving again: no longer stopped")
+    }
 }
 
