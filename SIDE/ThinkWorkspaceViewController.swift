@@ -333,8 +333,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         view.addSubview(queuedChip)
         editingChip.glassBackdrop = editingChipGlass
         editingChip.onPress = { [weak self] in
-            self?.composer.clear()
-            self?.endEditingMessage()
+            guard let self else { return }
+            if self.editingTurnId == nil { return self.cancelReply() }
+            self.composer.clear()
+            self.endEditingMessage()
         }
         editingChip.isHidden = true
         editingChipGlass.isHidden = true
@@ -765,7 +767,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             if pending.isEmpty {
                 runner.stop()
             } else {
-                enqueue(pending, attachments: composer.attachmentPayloads())
+                enqueue(takingReplyQuote(pending), attachments: composer.attachmentPayloads())
                 composer.clear()
             }
             return
@@ -786,7 +788,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 runner.editAndResend(turnId: turnId, text: text, attachments: attachments)
                 return
             }
-            runner.send(text, attachments: attachments)
+            runner.send(self.takingReplyQuote(text), attachments: attachments)
         }
         if let tab = liveTerminalTab() { return confirmBothLive(tab: tab, sending: true, then: proceed) }
         proceed()
@@ -928,6 +930,83 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         return lines.joined(separator: "\n")
     }
 
+    // MARK: - Replying to a message
+
+    /// The quote the next message opens with, as a Markdown blockquote; nil when not replying.
+    private var replyQuote: String?
+
+    /// Swiping a message, or its Reply button: the next message quotes it. Replaces an edit in
+    /// progress, as a second edit replaces the first.
+    private func beginReply(quoting text: String) {
+        if editingTurnId != nil {
+            composer.clear()
+            endEditingMessage()
+        }
+        replyQuote = Self.replyQuote(text)
+        refreshEditingBanner()
+        composer.focus()
+    }
+
+    private func cancelReply() {
+        replyQuote = nil
+        refreshEditingBanner()
+    }
+
+    /// The text as sent: the quote, a blank line, then what was typed. Sending uses the quote up.
+    private func takingReplyQuote(_ text: String) -> String {
+        guard let quote = replyQuote else { return text }
+        replyQuote = nil
+        refreshEditingBanner()
+        return quote + "\n\n" + text
+    }
+
+    /// One line of the message, enough to say which one: the agent has the whole of it already,
+    /// and a quote of a long reply would bury the question under it. Code fences go, so a cut
+    /// can't leave one open.
+    static func replyQuote(_ text: String, limit: Int = 200) -> String {
+        let lines = text.split(whereSeparator: \.isNewline).filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
+        var flat = lines.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if flat.count > limit {
+            let cut = flat.prefix(limit)
+            flat = String(cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut) + "\u{2026}"
+        }
+        return "> " + flat
+    }
+
+    /// The reply chip shares the editing chip's place: the composer is either replacing a
+    /// message or quoting one, never both.
+    private func refreshReplyChip() {
+        guard let quote = replyQuote else {
+            editingChip.isHidden = true
+            editingChipGlass.isHidden = true
+            return
+        }
+        let quoted = String(quote.dropFirst(2))
+        let preview = quoted.count > 48 ? String(quoted.prefix(48)) + "\u{2026}" : quoted
+        editingChip.setSymbol("arrowshape.turn.up.left")
+        editingChip.setAccessibilityLabel("Replying to a message. Click to cancel")
+        editingChip.setLabel("Replying to \u{201C}\(preview)\u{201D}", tint: .secondaryLabelColor)
+        editingChip.toolTip = "Your next message quotes it. Escape to cancel."
+        editingChip.isHidden = false
+        editingChipGlass.isHidden = false
+        DS.Motion.appear(editingChip)
+    }
+
+    /// The chip's words while it's saying "replying"; nil otherwise.
+    var replyChipForTesting: String? {
+        replyQuote == nil || editingChip.isHidden ? nil : editingChip.title.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Delivers scroll events to the newest reply's bubble, as a trackpad would.
+    func swipeLatestReplyForTesting(_ events: [NSEvent]) {
+        guard let index = runner?.entries.lastIndex(where: { if case .assistantText = $0.kind { return true } else { return false } }),
+              entryViews.indices.contains(index), let view = entryViews[index] else { return }
+        guard let row = (view as? BubbleRowView) ?? view.firstDescendant(BubbleRowView.self) else { return }
+        events.forEach { row.scrollWheel(with: $0) }
+    }
+
+    func escapeForTesting() { _ = escapePressed() }
+
     // MARK: - Editing a sent message
 
     /// The turn whose text is currently loaded in the composer, if any.
@@ -947,6 +1026,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         // A second edit replaces the first rather than stacking — same reasoning as the one-slot
         // message queue: "I've changed my mind about which one" is what a second click means.
         endEditingMessage()
+        replyQuote = nil
         editingTurnId = turnId
         editingRow = row
         row.setEditing(true)
@@ -970,8 +1050,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private func refreshEditingBanner() {
         guard editingTurnId != nil else {
             refreshQueuedMessageChip()
+            refreshReplyChip()
             return
         }
+        editingChip.setSymbol("pencil")
+        editingChip.setAccessibilityLabel("Editing a sent message. Click to cancel")
         editingChip.setLabel("Editing. Sending moves the rest to a branch", tint: .secondaryLabelColor)
         editingChip.toolTip = "Escape to cancel. The replaced turns are kept as a separate conversation."
         editingChip.isHidden = false
@@ -989,6 +1072,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         if editingTurnId != nil {
             composer.clear()
             endEditingMessage()
+            return true
+        }
+        if replyQuote != nil {
+            cancelReply()
             return true
         }
         if queuedMessage != nil {
@@ -1045,8 +1132,6 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// honest way to offer editing, since the queue holds one message and editing it is
     /// indistinguishable from re-queuing it.
     private func refreshQueuedMessageChip() {
-        editingChip.isHidden = true
-        editingChipGlass.isHidden = true
         guard let queued = queuedMessage else {
             queuedChip.isHidden = true
             queuedChipGlass.isHidden = true
@@ -1886,7 +1971,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         // The agent quotes paths back constantly; making those live too means "@" and a
         // plain mention behave the same wherever they appear.
         bubble.onMentionClicked = { [weak self] path in self?.openMentionedFile(path) }
-        return BubbleRowView(bubble: bubble, alignRight: false)
+        let row = BubbleRowView(bubble: bubble, alignRight: false)
+        // The bubble's text when the reply starts: a streaming reply's view is filled in place.
+        row.onReply = { [weak self, weak row] in if let row { self?.beginReply(quoting: row.bubble.plainText) } }
+        return row
     }
 
     /// The message still arriving: the turn's latest entry while the agent works, or one the
@@ -1939,6 +2027,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             let bubble = TextBlockView(style: .sent, body: text, maxBubbleWidth: 460, pathResolver: { [weak self] path in self?.mentionedFileExists(path) ?? false })
             bubble.onMentionClicked = { [weak self] path in self?.openMentionedFile(path) }
             let row = BubbleRowView(bubble: bubble, alignRight: true)
+            row.onReply = { [weak self, weak row] in if let row { self?.beginReply(quoting: row.bubble.plainText) } }
             // Only a message that came from a persisted turn can be edited — a locally-rendered
             // notice has nothing in the session to fork at.
             if let turnId = entry.sourceTurnId {
@@ -3012,7 +3101,11 @@ private final class BubbleRowView: NSView {
     let bubble: TextBlockView
     private let copyButton = NSButton(title: "", target: nil, action: nil)
     private let editButton = NSButton(title: "", target: nil, action: nil)
+    private let replyButton = NSButton(title: "", target: nil, action: nil)
     private let actions = NSStackView()
+    /// Revealed in the room the bubble leaves as it's swiped toward the middle.
+    private let replyArrow = NSImageView()
+    private let alignRight: Bool
     private var trackingArea: NSTrackingArea?
     /// Set only for a message the user can rewrite — their own. Showing it on an assistant bubble
     /// would offer to edit what the agent said, which "no accidental surveillance" and
@@ -3020,9 +3113,15 @@ private final class BubbleRowView: NSView {
     var onEdit: (() -> Void)? {
         didSet { editButton.isHidden = onEdit == nil }
     }
+    /// Quotes this message in the composer: a two-finger swipe toward the middle (iMessage's
+    /// gesture), or the hover Reply button for a mouse and VoiceOver.
+    var onReply: (() -> Void)? {
+        didSet { replyButton.isHidden = onReply == nil }
+    }
 
     init(bubble: TextBlockView, alignRight: Bool) {
         self.bubble = bubble
+        self.alignRight = alignRight
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         addSubview(bubble)
@@ -3045,6 +3144,24 @@ private final class BubbleRowView: NSView {
         editButton.isHidden = true
         editButton.translatesAutoresizingMaskIntoConstraints = false
 
+        replyButton.image = NSImage(systemSymbolName: "arrowshape.turn.up.left", accessibilityDescription: "Reply")?.withSymbolConfiguration(config)
+        replyButton.isBordered = false
+        replyButton.contentTintColor = .tertiaryLabelColor
+        replyButton.target = self
+        replyButton.action = #selector(replyTapped)
+        replyButton.toolTip = "Reply. Quotes this message (or swipe it with two fingers)"
+        replyButton.isHidden = true
+        replyButton.translatesAutoresizingMaskIntoConstraints = false
+
+        replyArrow.image = NSImage(systemSymbolName: "arrowshape.turn.up.left.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        replyArrow.contentTintColor = .secondaryLabelColor
+        replyArrow.alphaValue = 0
+        replyArrow.wantsLayer = true
+        replyArrow.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(replyArrow)
+        bubble.wantsLayer = true
+
         // One fading group, so hover reveals the row rather than each glyph separately.
         actions.orientation = .horizontal
         actions.spacing = 0
@@ -3052,7 +3169,7 @@ private final class BubbleRowView: NSView {
         actions.translatesAutoresizingMaskIntoConstraints = false
         // Edit sits nearer the bubble on both sides: it's the consequential one, and the
         // consequential control belongs closest to the thing it acts on.
-        for button in alignRight ? [copyButton, editButton] : [editButton, copyButton] {
+        for button in alignRight ? [copyButton, replyButton, editButton] : [editButton, replyButton, copyButton] {
             actions.addArrangedSubview(button)
             NSLayoutConstraint.activate([
                 button.widthAnchor.constraint(equalToConstant: 22),
@@ -3065,6 +3182,10 @@ private final class BubbleRowView: NSView {
             bubble.topAnchor.constraint(equalTo: topAnchor),
             bubble.bottomAnchor.constraint(equalTo: bottomAnchor),
             actions.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -6),
+            replyArrow.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
+            alignRight
+                ? replyArrow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
+                : replyArrow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
         ]
         if alignRight {
             constraints += [
@@ -3133,6 +3254,80 @@ private final class BubbleRowView: NSView {
     }
 
     @objc private func editTapped() { onEdit?() }
+    @objc private func replyTapped() { onReply?() }
+
+    // MARK: Swipe to reply
+
+    /// How far the bubble goes before letting go replies, and how far it can be pulled at all.
+    static let replyThreshold: CGFloat = 56
+    private static let maxPull: CGFloat = 80
+    /// nil until a gesture shows which way it's going; vertical ones are the transcript's scroll.
+    private var swipeIsHorizontal: Bool?
+    private var swipeTravel = CGSize.zero
+    private var pull: CGFloat = 0
+    /// Momentum after a claimed swipe is the swipe's too, not a scroll.
+    private var swallowingMomentum = false
+
+    override func scrollWheel(with event: NSEvent) {
+        guard onReply != nil, event.hasPreciseScrollingDeltas else { return super.scrollWheel(with: event) }
+        if !event.momentumPhase.isEmpty {
+            if swallowingMomentum { if event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) { swallowingMomentum = false }; return }
+            return super.scrollWheel(with: event)
+        }
+        if event.phase.contains(.began) {
+            swipeIsHorizontal = nil
+            swipeTravel = .zero
+            swallowingMomentum = false
+        }
+        // The fingers' movement, whichever way scrolling is set to go.
+        let fingers = event.isDirectionInvertedFromDevice ? event.scrollingDeltaX : -event.scrollingDeltaX
+        if swipeIsHorizontal == nil, event.phase.contains(.changed) {
+            swipeTravel.width += abs(event.scrollingDeltaX)
+            swipeTravel.height += abs(event.scrollingDeltaY)
+            if swipeTravel.width + swipeTravel.height > 6 {
+                swipeIsHorizontal = swipeTravel.width > swipeTravel.height * 1.5
+            }
+        }
+        guard swipeIsHorizontal == true else { return super.scrollWheel(with: event) }
+        if event.phase.contains(.changed) {
+            // Toward the middle only: a received bubble goes right, a sent one left. Past the
+            // threshold it resists, as a rubber band does.
+            let raw = pull + (alignRight ? -fingers : fingers)
+            let crossed = (pull >= Self.replyThreshold) != (raw >= Self.replyThreshold)
+            pull = min(max(raw, 0), Self.maxPull)
+            if crossed { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+            showPull(animated: false)
+        }
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            let replies = event.phase.contains(.ended) && pull >= Self.replyThreshold
+            pull = 0
+            swipeIsHorizontal = nil
+            swallowingMomentum = true
+            showPull(animated: true)
+            if replies { onReply?() }
+        }
+    }
+
+    private func showPull(animated: Bool) {
+        let offset = alignRight ? -pull : pull
+        let progress = min(pull / Self.replyThreshold, 1)
+        let move = CATransform3DMakeTranslation(offset, 0, 0)
+        for layer in [bubble.layer, actions.layer].compactMap({ $0 }) {
+            if animated, !DS.Motion.reduceMotion {
+                let spring = DS.Motion.spring(keyPath: "transform")
+                spring.fromValue = layer.presentation()?.transform ?? layer.transform
+                spring.toValue = move
+                layer.add(spring, forKey: "swipe")
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = move
+            CATransaction.commit()
+        }
+        if animated { DS.Motion.fade { replyArrow.animator().alphaValue = 0 } } else { replyArrow.alphaValue = progress }
+        replyArrow.contentTintColor = progress >= 1 ? .controlAccentColor : .secondaryLabelColor
+    }
+
 
     @objc private func copyTapped() {
         let pasteboard = NSPasteboard.general

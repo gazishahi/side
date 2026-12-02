@@ -270,6 +270,63 @@ for line in sys.stdin:
         XCTAssertTrue(Spoken.lastAnnouncement?.hasPrefix("Reply finished: Here's what I found.") == true, Spoken.lastAnnouncement ?? "nothing said")
     }
 
+    /// The owner, 2026-12-02: swipe a message to reply, as in iMessage. A two-finger swipe on a
+    /// reply toward the middle quotes it in the next message; a short or vertical one doesn't.
+    func testSwipingAReplyQuotesItInTheNextMessage() throws {
+        let track = try makeTrack()
+        context.trackStore.setHarness(agent.id, forTrackKey: track.branchName)
+        let think = ThinkWorkspaceViewController()
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = think
+        window.orderFront(nil)
+        defer { window.close() }
+        let harness = context.runnerManager.runner(forTrackKey: track.branchName)
+        harness.send("Where is the cache?")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        waitUntil(0.3) { false }
+
+        think.swipeLatestReplyForTesting(Self.swipe(fingersRight: 24, down: 0))
+        XCTAssertNil(think.replyChipForTesting, "a short swipe springs back")
+        think.swipeLatestReplyForTesting(Self.swipe(fingersRight: 12, down: 160))
+        XCTAssertNil(think.replyChipForTesting, "a scroll is a scroll")
+        think.swipeLatestReplyForTesting(Self.swipe(fingersRight: -120, down: 0))
+        XCTAssertNil(think.replyChipForTesting, "a received message only goes toward the middle")
+        think.swipeLatestReplyForTesting(Self.swipe(fingersRight: 120, down: 0))
+        XCTAssertEqual(think.replyChipForTesting?.hasPrefix("Replying to \u{201C}Here's what I found."), true, think.replyChipForTesting ?? "no chip")
+        think.escapeForTesting()
+        XCTAssertNil(think.replyChipForTesting, "Escape cancels")
+
+        think.swipeLatestReplyForTesting(Self.swipe(fingersRight: 120, down: 0))
+        think.sendAsTyped("Why a cache?")
+        waitUntil(30) { harness.phase == .finishedTurn && harness.entries.filter { if case .userText = $0.kind { return true } else { return false } }.count == 2 }
+        XCTAssertNil(think.replyChipForTesting, "sending uses the quote up")
+        let sent = harness.entries.compactMap { entry -> String? in if case .userText(let t) = entry.kind { return t }; return nil }.last ?? ""
+        XCTAssertTrue(sent.hasPrefix("> Here's what I found. The **store**"), sent)
+        XCTAssertTrue(sent.hasSuffix("\u{2026}\n\nWhy a cache?"), sent)
+        XCTAssertFalse(sent.contains("```"), "no fence left open by the cut")
+        XCTAssertLessThan(sent.count, 240)
+    }
+
+    /// A trackpad swipe: began, a run of changes, ended. `fingersRight` is where the fingers go,
+    /// whichever way this Mac's scrolling is set.
+    private static func swipe(fingersRight: CGFloat, down: CGFloat) -> [NSEvent] {
+        func event(_ phase: Int64, dx: CGFloat, dy: CGFloat) -> NSEvent {
+            let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0)!
+            cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            cg.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: Double(dy))
+            cg.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: Double(dx))
+            return NSEvent(cgEvent: cg)!
+        }
+        let steps = 8
+        let sign: CGFloat = event(2, dx: 0, dy: 0).isDirectionInvertedFromDevice ? 1 : -1
+        return [event(1, dx: 0, dy: 0)]
+            + (0..<steps).map { _ in event(2, dx: sign * fingersRight / CGFloat(steps), dy: down / CGFloat(steps)) }
+            + [event(4, dx: 0, dy: 0)]
+    }
+
     /// A long conversation keeps views only near the viewport; scrolling back builds them again
     /// as they were (an expanded group stays expanded); a released block still reads to VoiceOver.
     func testOnlyBlocksNearTheViewportHoldViews() throws {
