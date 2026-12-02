@@ -205,6 +205,16 @@ final class CommandProposalView: NSView {
     private let runningRing = ProgressRing()
     private var liveText: NSTextView?
     private var liveHeight: NSLayoutConstraint?
+    /// The output is folded away by default: the command, how it went, and (while it runs) its
+    /// latest line, with Show Output for the rest. Fourteen lines of every command took the
+    /// conversation's room (the owner, 2026-12-01). A failure opens it, unless the person chose.
+    private var outputShown = false
+    private var outputChosen = false
+    private var outputSurface: NSView?
+    private let outputToggle = NSButton(title: "", target: nil, action: nil)
+    private let latestLine = NSTextField(labelWithString: "")
+    private var outputLines = 0
+    private var isRunningNow = false
     private var runningSince: Date?
     private var elapsedTimer: Timer?
 
@@ -212,6 +222,8 @@ final class CommandProposalView: NSView {
     /// card keeps, scrollable, following the end unless scrolled up), and how it ended.
     func update(_ presentation: AgentCommandPresentation) {
         commandLabel.stringValue = presentation.command
+        isRunningNow = presentation.isRunning
+        if case .failed = presentation.state, !outputChosen { outputShown = true }
         showLiveOutput(presentation.output, truncated: presentation.isTruncated)
         runningRing.isHidden = !presentation.isRunning
         resolutionLabel.isHidden = false
@@ -239,6 +251,26 @@ final class CommandProposalView: NSView {
 
     var agentStatusForTesting: String { resolutionLabel.stringValue }
     var liveOutputForTesting: String? { liveText?.string }
+    var outputShownForTesting: Bool { outputSurface.map { !$0.isHidden } ?? false }
+    var latestLineForTesting: String? { latestLine.isHidden ? nil : latestLine.stringValue }
+    var outputToggleForTesting: String { outputToggle.title }
+    func toggleOutputForTesting() { outputToggleTapped() }
+
+    @objc private func outputToggleTapped() {
+        outputChosen = true
+        outputShown.toggle()
+        refreshOutputFold()
+    }
+
+    /// Shown or folded, with the toggle's words and the running command's latest line.
+    private func refreshOutputFold() {
+        outputSurface?.isHidden = !outputShown
+        outputToggle.title = outputShown ? "Hide Output" : (outputLines == 1 ? "Show Output (1 line)" : "Show Output (\(outputLines) lines)")
+        let last = liveText?.string.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        latestLine.stringValue = last
+        latestLine.isHidden = outputShown || !isRunningNow || last.isEmpty
+        if outputShown, let liveText { DispatchQueue.main.async { liveText.scrollToEndOfDocument(nil) } }
+    }
 
     private func refreshElapsed() {
         let seconds = Int(Date().timeIntervalSince(runningSince ?? Date()))
@@ -284,6 +316,8 @@ final class CommandProposalView: NSView {
             }
             liveHeight?.constant = height
             if atEnd { liveText.scrollToEndOfDocument(nil) }
+            outputLines = lines
+            refreshOutputFold()
             return
         }
         tailTop.constant = 8
@@ -317,10 +351,29 @@ final class CommandProposalView: NSView {
             scroll.leadingAnchor.constraint(equalTo: surface.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
             heightConstraint,
         ])
+        // The fold: the latest line (while it runs) and Show Output, above the output itself.
+        latestLine.font = DS.Text.code(11, weight: .regular)
+        latestLine.textColor = .secondaryLabelColor
+        latestLine.lineBreakMode = .byTruncatingTail
+        latestLine.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        outputToggle.isBordered = false
+        outputToggle.font = DS.Text.caption(.medium)
+        outputToggle.contentTintColor = .secondaryLabelColor
+        outputToggle.target = self
+        outputToggle.action = #selector(outputToggleTapped)
+        outputToggle.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let fold = NSStackView(views: [latestLine, NSView(), outputToggle])
+        fold.orientation = .horizontal
+        fold.alignment = .firstBaseline
+        tailStack.addArrangedSubview(fold)
+        fold.widthAnchor.constraint(equalTo: tailStack.widthAnchor).isActive = true
         tailStack.addArrangedSubview(surface)
         surface.widthAnchor.constraint(equalTo: tailStack.widthAnchor).isActive = true
         liveText = textView
         liveHeight = heightConstraint
+        outputSurface = surface
+        outputLines = lines
+        refreshOutputFold()
         DispatchQueue.main.async { textView.scrollToEndOfDocument(nil) }
     }
 

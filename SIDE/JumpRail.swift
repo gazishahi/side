@@ -1,7 +1,7 @@
 import AppKit
 
 /// The jump bar (SIDE_DESIGN_SESSIONS_2026-11-06.md, session 2): a thin rail beside Agent's
-/// column with one tick per message you sent, placed where it falls in the conversation. Hover
+/// column with one tick per message you sent, in order, close together. Hover
 /// shows the message's first line; a click goes to it. A turn that failed, or waits on you,
 /// takes that status's color, so the rail also shows where things went wrong.
 final class JumpRail: NSView {
@@ -56,9 +56,21 @@ final class JumpRail: NSView {
     /// Ticks sit inside a small inset so the first and last aren't cut by the ends.
     private var inset: CGFloat { 4 }
 
+    /// Between neighbouring ticks: a column of them, close together and centred, as ChatGPT
+    /// draws its rail. Placed where each message falls, a long conversation spread them the
+    /// rail's whole height apart (the owner, 2026-12-01). Closer when there are too many to fit.
+    static let tickSpacing: CGFloat = 8
+
     private func y(of mark: Mark) -> CGFloat {
-        inset + (bounds.height - inset * 2) * min(max(mark.fraction, 0), 1)
+        guard let index = marks.firstIndex(where: { $0.id == mark.id }) else { return inset }
+        let count = CGFloat(marks.count)
+        let room = bounds.height - inset * 2
+        let step = count > 1 ? min(Self.tickSpacing, room / (count - 1)) : 0
+        let top = bounds.midY - step * (count - 1) / 2
+        return top + step * CGFloat(index)
     }
+
+    func yForTesting(_ id: Int) -> CGFloat? { marks.first { $0.id == id }.map(y(of:)) }
 
     override func draw(_ dirtyRect: NSRect) {
         for mark in marks {

@@ -271,6 +271,25 @@ final class MarkdownPreviewTests: XCTestCase {
         view.moveRightAndModifySelection(nil)
         XCTAssertEqual(view.selectedRange().length, 5, "⇧→ extends it")
     }
+
+    /// 2026-12-01, the owner: `<img src="/blog/images/side.png">` in a SvelteKit post showed
+    /// nothing. A path from the site's root is the site's (`static/` in SvelteKit and Hugo,
+    /// `public/` in Next, Astro and Vite), not the disk's: found under the folders around the file.
+    func testASiteRootPathFindsTheSitesFolder() throws {
+        let site = FileManager.default.temporaryDirectory.appendingPathComponent("site-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: site) }
+        let picture = site.appendingPathComponent("static/blog/images/side.png")
+        let posts = site.appendingPathComponent("src/routes/blog/side", isDirectory: true)
+        for folder in [picture.deletingLastPathComponent(), posts] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data([0x89]).write(to: picture)
+        let found = MarkdownPreview.resolve(URL(string: "/blog/images/side.png")!, folder: posts)
+        XCTAssertEqual(found?.path, picture.path)
+        let publicSite = site.appendingPathComponent("public/logo.svg")
+        try FileManager.default.createDirectory(at: publicSite.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([0x3c]).write(to: publicSite)
+        XCTAssertEqual(MarkdownPreview.resolve(URL(string: "/logo.svg")!, folder: posts)?.path, publicSite.path)
+        XCTAssertEqual(MarkdownPreview.resolve(URL(string: "/usr/bin/true")!, folder: posts)?.path, "/usr/bin/true", "a real file on disk stays itself")
+    }
 }
 
 /// As Make's: a document narrower than the scroll view sits in its middle.

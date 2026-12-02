@@ -1522,6 +1522,10 @@ public final class ACPHarness: Harness {
         // hop, never touched there.
         nonisolated(unsafe) let ledger = sessionStore
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            // A checkpoint is a commit: a folder that isn't a git repository (Agent works in any
+            // folder, SIDE_RFC_AGENTS_ANYWHERE.md) has none, and nothing to report about it. Its
+            // turns are Side's own history's (ShadowHistory) instead.
+            guard GitPaths.runGit(["rev-parse", "--is-inside-work-tree"], cwd: root).output == "true" else { return }
             // Only touched paths that actually differ now: a path the agent changed and changed
             // back has nothing to commit, and `git add` of a vanished untracked path would fail.
             // A failed status here fails the commit's own status too, which is reported.

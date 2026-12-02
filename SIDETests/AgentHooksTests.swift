@@ -645,5 +645,15 @@ final class AgentHooksTests: XCTestCase {
         XCTAssertEqual(plain.buttonsForTesting, ["Ask", "Change"])
         XCTAssertEqual(plain.defaultButtonForTesting, "Change")
     }
+
+    /// An agent's own ports (Claude Code's, its MCP servers') aren't the project's servers; a dev
+    /// server it started is (the owner, 2026-12-01: Claude sessions showed links to nothing).
+    func testAnAgentsOwnPortsArentListedAsServers() {
+        XCTAssertTrue(RunningServers.isAgentsOwn(program: "claude", arguments: ["claude", "--resume"]))
+        XCTAssertTrue(RunningServers.isAgentsOwn(program: "node", arguments: ["node", "/x/node_modules/@playwright/mcp/cli.js"]))
+        XCTAssertTrue(RunningServers.isAgentsOwn(program: "agy", arguments: ["agy"]))
+        XCTAssertFalse(RunningServers.isAgentsOwn(program: "vite", arguments: ["node", "/x/node_modules/.bin/vite"]))
+        XCTAssertFalse(RunningServers.isAgentsOwn(program: "http.server", arguments: ["python3", "-m", "http.server"]))
+    }
 }
 

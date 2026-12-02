@@ -130,6 +130,11 @@ for line in sys.stdin:
         waitUntil(30) { harness.phase == .finishedTurn }
         XCTAssertEqual(harness.phase, .finishedTurn)
         XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".git").path), "nothing written into the folder")
+        // A checkpoint is a git commit: a folder without git gets none, and no error about it
+        // (the owner, 2026-12-01: "Couldn't create a checkpoint: git status failed").
+        waitUntil(1.5) { false }
+        let failures = harness.entries.compactMap { entry -> String? in if case .failure(let text) = entry.kind { return text }; return nil }
+        XCTAssertFalse(failures.contains { $0.contains("checkpoint") }, failures.joined(separator: " | "))
     }
 
     /// Records an older Side left in a plain folder (`.git/side`, the only thing in that `.git`)
@@ -391,6 +396,10 @@ for line in sys.stdin:
         let card = try XCTUnwrap(think.view.firstDescendant(of: CommandProposalView.self))
         XCTAssertEqual(card.liveOutputForTesting, "1")
         XCTAssertTrue(card.agentStatusForTesting.hasPrefix("Running"), card.agentStatusForTesting)
+        // Folded by default (the owner, 2026-12-01): the latest line while it runs, the rest a click away.
+        XCTAssertFalse(card.outputShownForTesting)
+        XCTAssertEqual(card.latestLineForTesting, "1")
+        XCTAssertEqual(card.outputToggleForTesting, "Show Output (1 line)")
 
         try "go".write(to: gate, atomically: true, encoding: .utf8)
         waitUntil(30) { harness.phase == .finishedTurn }
@@ -406,6 +415,12 @@ for line in sys.stdin:
         XCTAssertEqual(card.agentStatusForTesting, "Ran")
         let cards = think.view.allDescendants(of: CommandProposalView.self)
         XCTAssertEqual(cards.last?.agentStatusForTesting, "Failed · exit 1")
+        XCTAssertEqual(cards.last?.outputShownForTesting, true, "a failure opens its output")
+        XCTAssertFalse(card.outputShownForTesting, "one that ran stays folded")
+        XCTAssertNil(card.latestLineForTesting, "done: no latest line")
+        card.toggleOutputForTesting()
+        XCTAssertTrue(card.outputShownForTesting)
+        XCTAssertEqual(card.outputToggleForTesting, "Hide Output")
         if let directory = ProcessInfo.processInfo.environment["SIDE_PREVIEW_SNAPSHOT"] {
             window.setContentSize(NSSize(width: 760, height: 560))
             let content = try XCTUnwrap(window.contentView)

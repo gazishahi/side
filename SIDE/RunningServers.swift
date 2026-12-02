@@ -124,6 +124,15 @@ final class RunningServers {
         }
     }
 
+    /// A port an agent opens for itself, not a server of the project's: the agent's own process
+    /// (Claude Code listens for its IDE link and others), and the MCP servers it starts. Opened,
+    /// they showed nothing (the owner, 2026-12-01). What an agent runs for the project, a dev
+    /// server, is still listed.
+    nonisolated static func isAgentsOwn(program: String, arguments: [String]) -> Bool {
+        if SessionRegistry.agentPrograms.contains(program.lowercased()) { return true }
+        return ([program] + arguments).contains { $0.lowercased().contains("mcp") }
+    }
+
     /// Ports that are never what the person means by "running": Node's inspector.
     static let ignoredPorts: Set<Int> = [9229, 9230]
 
@@ -143,7 +152,9 @@ final class RunningServers {
                 for pid in ListeningPorts.descendants(of: shell.shell, parents: parents) {
                     let ports = ListeningPorts.tcp(of: pid).filter { !Self.ignoredPorts.contains($0) }
                     guard !ports.isEmpty else { continue }
-                    let program = ForegroundProgram.name(arguments: ForegroundProgram.arguments(of: pid)) ?? "process \(pid)"
+                    let arguments = ForegroundProgram.arguments(of: pid)
+                    let program = ForegroundProgram.name(arguments: arguments) ?? "process \(pid)"
+                    guard !Self.isAgentsOwn(program: program, arguments: arguments) else { continue }
                     found.append((shell.session, shell.project, pid, program, ports))
                 }
             }

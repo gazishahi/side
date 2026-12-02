@@ -123,9 +123,30 @@ enum MarkdownPreview {
     static func resolve(_ image: URL, folder: URL?) -> URL? {
         if let scheme = image.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) { return image }
         let path = image.relativeString.removingPercentEncoding ?? image.relativeString
-        if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+        if path.hasPrefix("/") { return sitePath(path, folder: folder) ?? URL(fileURLWithPath: path) }
         // Appended, not `relativeTo:`: a folder URL without a trailing slash resolves against its parent.
         return folder.map { $0.appendingPathComponent(path).standardizedFileURL }
+    }
+
+    /// A path from a website's root (`/blog/images/side.png`) when no such file is on disk: the
+    /// site's, under `static/` (SvelteKit, Hugo), `public/` (Next, Astro, Vite) or the folder
+    /// itself, looked for in the Markdown file's folder and those above it (the owner,
+    /// 2026-12-01: a blog post's picture showed nothing).
+    static func sitePath(_ path: String, folder: URL?) -> URL? {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: path) { return URL(fileURLWithPath: path) }
+        guard var dir = folder?.standardizedFileURL else { return nil }
+        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
+        for _ in 0..<10 {
+            for root in ["static", "public", ""] {
+                let candidate = (root.isEmpty ? dir : dir.appendingPathComponent(root)).appendingPathComponent(String(path.dropFirst()))
+                if manager.fileExists(atPath: candidate.path) { return candidate }
+            }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path || dir.path == home { break }
+            dir = parent
+        }
+        return nil
     }
 
     @MainActor static func render(_ markdown: String, style: Style, folder: URL? = nil) -> NSAttributedString {

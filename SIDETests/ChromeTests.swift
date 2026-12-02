@@ -219,6 +219,20 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(list.rows.first?.dotPhaseForTesting, "dot", "only once")
     }
 
+    /// 2026-12-01, the owner: the jump rail's ticks were spread down its whole height, each where
+    /// its message falls. As ChatGPT's: a close column, in order, centred; squeezed when many.
+    func testTheJumpRailsTicksSitCloseTogether() {
+        let rail = JumpRail(frame: NSRect(x: 0, y: 0, width: JumpRail.width, height: 400))
+        rail.marks = [0, 0.5, 1].enumerated().map { JumpRail.Mark(id: $0.offset, fraction: $0.element, text: "m\($0.offset)", state: nil) }
+        let ys = (0..<3).compactMap(rail.yForTesting)
+        XCTAssertEqual(ys[1] - ys[0], JumpRail.tickSpacing, accuracy: 0.01)
+        XCTAssertEqual(ys[2] - ys[1], JumpRail.tickSpacing, accuracy: 0.01)
+        XCTAssertEqual(ys[1], 200, accuracy: 0.01, "centred")
+        rail.marks = (0..<200).map { JumpRail.Mark(id: $0, fraction: CGFloat($0) / 199, text: "", state: nil) }
+        XCTAssertGreaterThanOrEqual(rail.yForTesting(0) ?? -1, 0)
+        XCTAssertLessThanOrEqual(rail.yForTesting(199) ?? 999, 400, "many: squeezed to fit")
+    }
+
     /// 2026-11-23, the owner: a logo with a see-through background ran into the others in the
     /// pill's deck. Such a logo goes on a tile; one that fills its square is its own.
     func testASeeThroughLogoGoesOnATile() {
