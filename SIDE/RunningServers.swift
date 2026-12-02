@@ -1,0 +1,199 @@
+import AppKit
+import Darwin
+import SideAgents
+import SideSessionsKit
+
+/// The listening TCP ports of processes, from the kernel (libproc): no `lsof`, nothing spawned.
+enum ListeningPorts {
+    /// Every process's parent, in one `sysctl`.
+    static func parents() -> [pid_t: pid_t] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+        var size = 0
+        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return [:] }
+        // Room for processes started between the two calls.
+        size += size / 8
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / stride)
+        guard sysctl(&mib, 4, &procs, &size, nil, 0) == 0 else { return [:] }
+        var result: [pid_t: pid_t] = [:]
+        for proc in procs.prefix(size / stride) { result[proc.kp_proc.p_pid] = proc.kp_eproc.e_ppid }
+        return result
+    }
+
+    /// The processes under `root` (not `root` itself), nearest first.
+    static func descendants(of root: pid_t, parents: [pid_t: pid_t]) -> [pid_t] {
+        var children: [pid_t: [pid_t]] = [:]
+        for (pid, parent) in parents { children[parent, default: []].append(pid) }
+        var result: [pid_t] = []
+        var queue = (children[root] ?? []).sorted()
+        while !queue.isEmpty {
+            let pid = queue.removeFirst()
+            result.append(pid)
+            queue += (children[pid] ?? []).sorted()
+        }
+        return result
+    }
+
+    /// The TCP ports `pid` listens on, ascending.
+    static func tcp(of pid: pid_t) -> [Int] {
+        let bufferSize = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bufferSize > 0 else { return [] }
+        let fdStride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bufferSize) / fdStride)
+        let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, bufferSize)
+        guard filled > 0 else { return [] }
+        var ports: Set<Int> = []
+        for fd in fds.prefix(Int(filled) / fdStride) where fd.proc_fdtype == PROX_FDTYPE_SOCKET {
+            var info = socket_fdinfo()
+            let infoSize = Int32(MemoryLayout<socket_fdinfo>.stride)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, infoSize) == infoSize,
+                  info.psi.soi_kind == SOCKINFO_TCP else { continue }
+            let tcp = info.psi.soi_proto.pri_tcp
+            guard tcp.tcpsi_state == TSI_S_LISTEN else { continue }
+            let port = Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport)))
+            if port > 0 { ports.insert(port) }
+        }
+        return ports.sorted()
+    }
+}
+
+/// What a project has running, and where (SIDE_RFC_AGENTS_ANYWHERE.md, phase 3, part F): the
+/// processes under Side's terminals that listen on a port, with the address the server printed.
+/// Checked when a terminal's processes change, and a few seconds after (a server binds late),
+/// never on a timer.
+@MainActor
+final class RunningServers {
+    static let shared = RunningServers()
+    static let didChangeNotification = Notification.Name("SideRunningServersDidChange")
+
+    struct Server: Equatable {
+        let session: UUID
+        let project: String
+        let pid: pid_t
+        let program: String
+        /// Ascending; the main one first when the printed address names it.
+        let ports: [Int]
+        /// The address the server printed ("http://localhost:5173/"), when it did.
+        let url: String?
+        /// Where to reach it: what it printed, else `localhost:<port>`.
+        var address: String { url ?? "localhost:\(ports[0])" }
+    }
+
+    private(set) var servers: [Server] = []
+    private var observer: NSObjectProtocol?
+    private var scheduled = false
+    private var followUps: [DispatchWorkItem] = []
+
+    func start() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(forName: TerminalSessionManager.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.terminalsChanged() }
+        }
+        scan()
+    }
+
+    /// A terminal changed: look once the burst settles, and again a few seconds on.
+    private func terminalsChanged() {
+        if !scheduled {
+            scheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self else { return }
+                self.scheduled = false
+                self.scan()
+            }
+        }
+        followUps.forEach { $0.cancel() }
+        followUps = [3.0, 10.0].map { delay in
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.scan() } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return work
+        }
+    }
+
+    /// Ports that are never what the person means by "running": Node's inspector.
+    static let ignoredPorts: Set<Int> = [9229, 9230]
+
+    /// Looks now: the kernel off the main thread, the screens on it.
+    func scan(completion: (@MainActor @Sendable () -> Void)? = nil) {
+        var shells: [(session: UUID, project: String, shell: pid_t)] = []
+        for context in ProjectContextRegistry.openContexts() {
+            for session in context.terminals.everySession() {
+                guard let shell = session.viewController.shellProcessID else { continue }
+                shells.append((session.id, context.projectRoot.standardizedFileURL.path, shell))
+            }
+        }
+        DispatchQueue.global(qos: .utility).async {
+            let parents = ListeningPorts.parents()
+            var found: [(session: UUID, project: String, pid: pid_t, program: String, ports: [Int])] = []
+            for shell in shells {
+                for pid in ListeningPorts.descendants(of: shell.shell, parents: parents) {
+                    let ports = ListeningPorts.tcp(of: pid).filter { !Self.ignoredPorts.contains($0) }
+                    guard !ports.isEmpty else { continue }
+                    let program = ForegroundProgram.name(arguments: ForegroundProgram.arguments(of: pid)) ?? "process \(pid)"
+                    found.append((shell.session, shell.project, pid, program, ports))
+                }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let screens = Dictionary(uniqueKeysWithValues: Set(found.map(\.session)).map { id in
+                        (id, ProjectContextRegistry.openContexts().lazy.compactMap { $0.terminals.everySession().first { $0.id == id } }.first?.viewController.screenText() ?? "")
+                    })
+                    let next = found.map { entry -> Server in
+                        let url = Self.url(in: screens[entry.session] ?? "", ports: entry.ports)
+                        let main = url.flatMap(Self.port(of:))
+                        let ports = main.map { [$0] + entry.ports.filter { $0 != main } } ?? entry.ports
+                        return Server(session: entry.session, project: entry.project, pid: entry.pid, program: entry.program, ports: ports, url: url)
+                    }
+                    if next != self.servers {
+                        self.servers = next
+                        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+                    }
+                    completion?()
+                }
+            }
+        }
+    }
+
+    /// The last local address on the screen naming one of `ports` ("Local: http://localhost:5173/"),
+    /// with 0.0.0.0 and [::] read as localhost.
+    static func url(in text: String, ports: [Int]) -> String? {
+        let pattern = #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\[::\]):(\d{2,5})(?:/[^\s\x1b"'<>]*)?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        let matches = regex.matches(in: text, range: range).filter { match in
+            guard let portRange = Range(match.range(at: 1), in: text), let port = Int(text[portRange]) else { return false }
+            return ports.contains(port)
+        }
+        guard let last = matches.last, let whole = Range(last.range, in: text) else { return nil }
+        // Punctuation around it in a sentence ("(http://0.0.0.0:8000/) ...") isn't the address.
+        var found = String(text[whole])
+        while let end = found.last, ")]},.;:".contains(end) { found.removeLast() }
+        return found
+            .replacingOccurrences(of: "0.0.0.0", with: "localhost")
+            .replacingOccurrences(of: "[::1]", with: "localhost")
+            .replacingOccurrences(of: "[::]", with: "localhost")
+    }
+
+    static func port(of url: String) -> Int? {
+        URLComponents(string: url)?.port
+    }
+
+    /// The servers of one project, for `list_running`.
+    func servers(inProject project: URL) -> [Server] {
+        let path = project.standardizedFileURL.path
+        return servers.filter { $0.project == path }
+    }
+
+    /// `list_running`'s answer: one line per server, its tab and who started it.
+    static func text(_ servers: [Server], tabTitle: (UUID) -> String?, startedBy: (UUID) -> String?) -> String {
+        guard !servers.isEmpty else { return "Nothing in this project is listening on a port." }
+        return servers.map { server in
+            var parts = [server.program, server.address]
+            if server.ports.count > 1 { parts.append("also " + server.ports.dropFirst().map(String.init).joined(separator: ", ")) }
+            if let tab = tabTitle(server.session) { parts.append("in the Terminal tab \u{201C}\(tab)\u{201D}") }
+            parts.append("pid \(server.pid)")
+            if let by = startedBy(server.session) { parts.append("started by \(by)") }
+            return "- " + parts.joined(separator: " \u{00B7} ")
+        }.joined(separator: "\n")
+    }
+}

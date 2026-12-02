@@ -500,5 +500,61 @@ final class AgentHooksTests: XCTestCase {
         let other = ActivityCenter.Item(id: "x", state: .working, title: "Claude Code", place: "stop · tab", program: "claude", target: .terminal(project: root, session: UUID()))
         XCTAssertFalse(ActivityCenter.shared.canStop(other), "a session the person started isn't stopped from here")
     }
+
+    // MARK: What's running (phase 3)
+
+    /// The kernel's word on a process's listening ports: a socket this test opens is there.
+    func testListeningPortsComeFromTheKernel() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThan(fd, 0)
+        defer { close(fd) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        XCTAssertEqual(bound, 0)
+        XCTAssertEqual(Darwin.listen(fd, 1), 0)
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
+        let port = Int(UInt16(bigEndian: address.sin_port))
+        XCTAssertTrue(ListeningPorts.tcp(of: getpid()).contains(port), "port \(port)")
+        XCTAssertEqual(ListeningPorts.descendants(of: 1, parents: [2: 1, 3: 2, 4: 1, 5: 9]), [2, 4, 3])
+    }
+
+    /// The address a server printed, for one of its ports; 0.0.0.0 reads as localhost.
+    func testTheAddressIsWhatTheServerPrinted() {
+        typealias R = RunningServers
+        XCTAssertEqual(R.url(in: "  VITE v6.0.0  ready\n  \u{279C}  Local:   http://localhost:5173/\n", ports: [5173, 24678]), "http://localhost:5173/")
+        XCTAssertEqual(R.url(in: "Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ...", ports: [8000]), "http://localhost:8000/")
+        XCTAssertNil(R.url(in: "Local: http://localhost:3000", ports: [4000]), "not its port")
+        let server = R.Server(session: UUID(), project: "/p", pid: 42, program: "vite", ports: [5173, 24678], url: "http://localhost:5173/")
+        let text = R.text([server], tabTitle: { _ in "dev" }, startedBy: { _ in "Claude Code" })
+        XCTAssertEqual(text, "- vite \u{00B7} http://localhost:5173/ \u{00B7} also 24678 \u{00B7} in the Terminal tab \u{201C}dev\u{201D} \u{00B7} pid 42 \u{00B7} started by Claude Code")
+        XCTAssertEqual(R.text([], tabTitle: { _ in nil }, startedBy: { _ in nil }), "Nothing in this project is listening on a port.")
+    }
+
+    /// End to end: a server started in a Side terminal is found, under its project, with its port.
+    func testAServerInASideTerminalIsFound() throws {
+        let root = try gitProject("serve")
+        let context = ProjectContextRegistry.shared.acquire(projectRoot: root)
+        defer {
+            for session in context.terminals.everySession() { context.terminals.removeSession(session) }
+            ProjectContextRegistry.shared.release(projectRoot: root)
+        }
+        let session = context.terminals.startAgentSession(directory: root.path, command: "/usr/bin/python3 -m http.server 0 --bind 127.0.0.1", label: "web")
+        var found: [RunningServers.Server] = []
+        let deadline = Date().addingTimeInterval(30)
+        while found.isEmpty, Date() < deadline {
+            var done = false
+            RunningServers.shared.scan { done = true }
+            waitUntil(5) { done }
+            found = RunningServers.shared.servers(inProject: root).filter { $0.session == session.id }
+            if found.isEmpty { waitUntil(0.5) { false } }
+        }
+        let server = try XCTUnwrap(found.first, "the server in the tab")
+        XCTAssertFalse(server.ports.isEmpty)
+        XCTAssertGreaterThan(server.pid, 0)
+    }
 }
 

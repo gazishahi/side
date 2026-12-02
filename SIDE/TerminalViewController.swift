@@ -983,6 +983,11 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
     }
     private var keeperShellPID: pid_t?
 
+    /// For what's running (`RunningServers`): the shell's process, whose children it looks
+    /// through, and the screen's text, where a server prints its address.
+    var shellProcessID: pid_t? { didStart && isAlive ? shellPID : nil }
+    func screenText() -> String { isViewLoaded ? terminalView.visibleText() : "" }
+
     /// Run Again: types the offered command into the shell.
     /// Types `command` into the shell once it's ready: Agent's Continue in Terminal.
     func runWhenReady(_ command: String) {

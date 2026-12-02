@@ -328,6 +328,8 @@ extension ProjectContextRegistry {
                     "path": .object(["type": .string("string"), "description": .string("The file: relative to the folder you work in, or absolute inside the project.")]),
                     "line": .object(["type": .string("integer"), "description": .string("The line to show, counting from 1. Optional.")]),
                   ], required: ["path"]),
+            .init(name: "list_running",
+                  description: "What this project has running that listens on a port: dev servers, databases, anything started from Side's terminals, with where to reach it (the address it printed, else localhost and its port), its Terminal tab, its process, and who started it. Read-only. Check it before starting a server, so you don't start a second one or pick a port that's taken, and to find the one the person means before stopping anything."),
         ] + AgentStarts.tools) { name, input, registration, reply in
             if AgentStarts.tools.contains(where: { $0.name == name }) {
                 AgentStarts.shared.run(name, input: input, registration: registration, reply: reply)
@@ -346,6 +348,11 @@ extension ProjectContextRegistry {
             guard let context else { return ("Side has no project open for this folder, so it knows of no sessions here.", false) }
             SessionRegistry.shared.refresh()
             return (sessionsText(SessionRegistry.shared.sessions, project: context.projectRoot), false)
+        case "list_running":
+            guard let context else { return ("Side has no project open for this folder, so it knows of nothing running here.", false) }
+            let titles = Dictionary(uniqueKeysWithValues: context.terminals.everySession().map { ($0.id, $0.title) })
+            return (RunningServers.text(RunningServers.shared.servers(inProject: context.projectRoot), tabTitle: { titles[$0] },
+                                        startedBy: { AgentStarts.shared.startedBy(session: $0) }), false)
         case "open_file":
             guard let context else { return ("Side has no project open for this folder. Ask the person to open it in Side first.", true) }
             guard case .object(let object) = input, case .string(let path)? = object["path"] else { return ("open_file needs a path.", true) }

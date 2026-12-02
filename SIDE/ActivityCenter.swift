@@ -92,6 +92,7 @@ final class ActivityCenter {
     /// notification of its own (a title spinner turning, a download's progress).
     func start() {
         guard timer == nil else { return }
+        RunningServers.shared.start()
         let names: [Notification.Name] = [TerminalSessionManager.didChangeNotification, UpdateDriver.didChangeNotification, ReviewRequests.didChangeNotification,
                                           NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification]
         for name in names {
