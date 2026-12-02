@@ -96,6 +96,7 @@
 		A0000000000000000000AC04 /* AgentStarts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC03 /* AgentStarts.swift */; };
 		A0000000000000000000AC06 /* RunningServers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC05 /* RunningServers.swift */; };
 		A0000000000000000000AC08 /* ShadowHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC07 /* ShadowHistory.swift */; };
+		A0000000000000000000AC0A /* RemoteHosts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC09 /* RemoteHosts.swift */; };
 		A00000000000000000000B01 /* AgentHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B00 /* AgentHooks.swift */; };
 		A00000000000000000000B11 /* BackgroundSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B10 /* BackgroundSessions.swift */; };
 		A00000000000000000000B07 /* Attribution.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B06 /* Attribution.swift */; };
@@ -258,6 +259,7 @@
 		A0000000000000000000AC03 /* AgentStarts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStarts.swift; sourceTree = "<group>"; };
 		A0000000000000000000AC05 /* RunningServers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningServers.swift; sourceTree = "<group>"; };
 		A0000000000000000000AC07 /* ShadowHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShadowHistory.swift; sourceTree = "<group>"; };
+		A0000000000000000000AC09 /* RemoteHosts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteHosts.swift; sourceTree = "<group>"; };
 		A00000000000000000000B00 /* AgentHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHooks.swift; sourceTree = "<group>"; };
 		A00000000000000000000B10 /* BackgroundSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundSessions.swift; sourceTree = "<group>"; };
 		A00000000000000000000B06 /* Attribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attribution.swift; sourceTree = "<group>"; };
@@ -487,6 +489,7 @@
 				A0000000000000000000AC03 /* AgentStarts.swift */,
 				A0000000000000000000AC05 /* RunningServers.swift */,
 				A0000000000000000000AC07 /* ShadowHistory.swift */,
+				A0000000000000000000AC09 /* RemoteHosts.swift */,
 				A00000000000000000000B00 /* AgentHooks.swift */,
 				A00000000000000000000B10 /* BackgroundSessions.swift */,
 				A00000000000000000000B06 /* Attribution.swift */,
@@ -845,6 +848,7 @@
 				A0000000000000000000AC04 /* AgentStarts.swift in Sources */,
 				A0000000000000000000AC06 /* RunningServers.swift in Sources */,
 				A0000000000000000000AC08 /* ShadowHistory.swift in Sources */,
+				A0000000000000000000AC0A /* RemoteHosts.swift in Sources */,
 				A00000000000000000000B01 /* AgentHooks.swift in Sources */,
 				A00000000000000000000B11 /* BackgroundSessions.swift in Sources */,
 				A00000000000000000000B07 /* Attribution.swift in Sources */,

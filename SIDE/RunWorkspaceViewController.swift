@@ -92,6 +92,68 @@ final class RunWorkspaceViewController: NSViewController {
     /// (SIDE_RFC_SHARED_CLAUDE_SESSIONS.md).
     var onOpenInAgentRequested: ((String) -> Void)?
 
+    // MARK: Remote terminals (SIDE_RFC_AGENTS_ANYWHERE.md, E1)
+
+    /// The hosts to open a remote tab on, as a menu at the pointer (or the + button): ssh
+    /// config's and the tailnet's, read off the main thread, then Other Host… for any other.
+    @objc func newRemoteSession(_ sender: Any?) {
+        guard hasProject else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let hosts = RemoteHosts.available()
+            DispatchQueue.main.async { self?.showRemoteHosts(hosts) }
+        }
+    }
+
+    private func showRemoteHosts(_ hosts: [RemoteHosts.Host]) {
+        let menu = NSMenu(title: "Open a Terminal On")
+        menu.autoenablesItems = false
+        let heading = menu.addItem(withTitle: hosts.isEmpty ? "No hosts in ~/.ssh/config or on a tailnet" : "Open a Terminal On", action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        for host in hosts {
+            var title = host.name
+            if host.source == .tailscale { title += host.os.map { " \u{00B7} \($0)" } ?? "" }
+            if !host.online { title += " \u{00B7} offline" }
+            let item = menu.addItem(withTitle: title, action: #selector(remoteHostPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = host.destination
+            item.toolTip = host.destination
+            item.image = NSImage(systemSymbolName: host.source == .tailscale ? "point.3.connected.trianglepath.dotted" : "network", accessibilityDescription: nil)
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Other Host\u{2026}", action: #selector(otherRemoteHost), keyEquivalent: "").target = self
+        let anchor = view.window?.mouseLocationOutsideOfEventStream ?? .zero
+        menu.popUp(positioning: nil, at: view.convert(anchor, from: nil), in: view)
+    }
+
+    @objc private func remoteHostPicked(_ sender: NSMenuItem) {
+        guard let destination = sender.representedObject as? String else { return }
+        openRemoteSession(destination, name: sender.title.components(separatedBy: " \u{00B7} ").first ?? destination)
+    }
+
+    @objc private func otherRemoteHost() {
+        guard let window = view.window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Open a terminal on another machine"
+        alert.informativeText = "As you\u{2019}d give it to ssh: a name from ~/.ssh/config, user@address, or a tailnet name. Sign-in is ssh\u{2019}s own: your keys, or a password in the terminal."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.placeholderString = "user@host"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Connect")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let destination = field.stringValue.trimmingCharacters(in: .whitespaces)
+            guard response == .alertFirstButtonReturn, !destination.isEmpty, !destination.hasPrefix("-") else { return }
+            self?.openRemoteSession(destination, name: destination)
+        }
+    }
+
+    /// A tab on `destination`: ssh into tmux there, named for the machine.
+    func openRemoteSession(_ destination: String, name: String) {
+        openSession(command: RemoteHosts.command(for: destination, session: RemoteHosts.newSessionName()))
+        if let index = activeSessionIndex, sessions.indices.contains(index) { terminals?.rename(sessions[index], to: name) }
+    }
+
     /// A new tab on this track that runs `command` once its shell is ready, shown.
     func openSession(command: String) {
         guard hasProject else { return }
@@ -909,6 +971,7 @@ final class RunWorkspaceViewController: NSViewController {
         }
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle: "New Terminal", action: #selector(newSession), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "New Remote Terminal\u{2026}", action: #selector(newRemoteSession(_:)), keyEquivalent: "").target = self
         for item in sessionMenu(for: id).items { menu.addItem(item.copy() as! NSMenuItem) }
         return menu
     }

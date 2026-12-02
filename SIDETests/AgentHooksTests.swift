@@ -655,5 +655,52 @@ final class AgentHooksTests: XCTestCase {
         XCTAssertFalse(RunningServers.isAgentsOwn(program: "vite", arguments: ["node", "/x/node_modules/.bin/vite"]))
         XCTAssertFalse(RunningServers.isAgentsOwn(program: "http.server", arguments: ["python3", "-m", "http.server"]))
     }
+
+    // MARK: Remote terminals (SIDE_RFC_AGENTS_ANYWHERE.md, E1)
+
+    /// Hosts from ssh config: each named host once, patterns left out.
+    func testRemoteHostsFromSSHConfig() {
+        let config = """
+        # mine
+        Host pc pc-wsl
+          HostName 100.64.0.2
+        Host *.internal
+        Host=server
+        Host !bad
+        Host pc
+        """
+        XCTAssertEqual(RemoteHosts.hosts(inSSHConfig: config).map(\.destination), ["pc", "pc-wsl", "server"])
+    }
+
+    /// The tailnet's machines: by MagicDNS name, online first, with their OS.
+    func testRemoteHostsFromTailscale() throws {
+        let status = #"{"Peer": {"a": {"DNSName": "gaming-pc.tail1234.ts.net.", "HostName": "gaming-pc", "OS": "windows", "Online": true, "TailscaleIPs": ["100.64.0.2"]},"b": {"DNSName": "", "HostName": "old-laptop", "OS": "linux", "Online": false, "TailscaleIPs": ["100.64.0.9"]}}}"#
+        let hosts = RemoteHosts.hosts(inTailscaleStatus: Data(status.utf8))
+        XCTAssertEqual(hosts.map(\.destination), ["gaming-pc.tail1234.ts.net", "100.64.0.9"])
+        XCTAssertEqual(hosts.first?.name, "gaming-pc")
+        XCTAssertEqual(hosts.first?.os, "windows")
+        XCTAssertEqual(hosts.last?.online, false)
+    }
+
+    /// The tab runs ssh into a tmux session there (made or rejoined), with passthrough on; and
+    /// says how to get tmux when it's missing. Quoted so a local shell passes it whole.
+    func testARemoteTabRunsTmuxOnTheHost() throws {
+        let command = RemoteHosts.command(for: "me@pc", session: "side-1a2b")
+        XCTAssertTrue(command.hasPrefix("ssh -t me@pc '"), command)
+        XCTAssertTrue(command.contains("tmux new-session -A -s side-1a2b"))
+        XCTAssertTrue(command.contains("allow-passthrough on"))
+        XCTAssertTrue(command.contains("sudo apt install tmux"))
+        // The local shell hands ssh exactly one remote command: check with sh itself.
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "printf '%s\\n' " + command.dropFirst("ssh -t ".count)]
+        let out = Pipe()
+        process.standardOutput = out
+        try process.run()
+        process.waitUntilExit()
+        let words = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.isEmpty }
+        XCTAssertEqual(words.count, 2, "the host, then the remote command, whole: \(words)")
+        XCTAssertTrue(words.last?.hasPrefix("if command -v tmux") == true)
+    }
 }
 

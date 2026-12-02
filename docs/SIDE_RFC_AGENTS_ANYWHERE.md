@@ -198,6 +198,14 @@ database, a watcher), where to reach it, and when it stops.
    review), and Undo a Turn; snapshots stop past about 1 GB. Not yet: moving the history into a
    repository made later with Initialize Git.
 5. **E1, remote terminals**, Linux keeper first. Usable with the Windows PC through WSL2.
+   *Changed 2026-12-01 (the owner's choice): tmux on the host instead of a Linux keeper,* which
+   needed libghostty-vt and the keeper cross-compiled for Linux. *Built the same day:*
+   `RemoteHosts` (hosts from `~/.ssh/config` and `tailscale status --json`); New Remote Terminal…
+   (Terminal menu, the tab's menu) opens a local tab running `ssh -t <host>` into a tmux session
+   of its own there (`new-session -A`, passthrough and titles on, so agents' signals reach Side);
+   without tmux, a login shell and a line saying how to install it. Side's local keeper keeps the
+   ssh across Side restarts; tmux keeps the session across disconnects. Not yet: reconnecting a
+   dropped tab by itself, port forwarding, and a Linux keeper if tmux falls short.
 6. **E2, remote projects.** Its own RFC first, for the file-system layer.
 7. **E3** and Agent's GUI for more agents, as needed.
 

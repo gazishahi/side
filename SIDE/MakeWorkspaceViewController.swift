@@ -5336,6 +5336,7 @@ final class MakeWorkspaceViewController: NSViewController, NSSearchFieldDelegate
         let runItem = NSMenuItem(title: "Terminal", action: nil, keyEquivalent: "")
         let runMenu = NSMenu(title: "Terminal")
         Shortcuts.bind(runMenu.addItem(withTitle: "New Terminal Tab", action: #selector(RunWorkspaceViewController.newSession), keyEquivalent: ""), "run.newTerminal")
+        runMenu.addItem(withTitle: "New Remote Terminal\u{2026}", action: #selector(RunWorkspaceViewController.newRemoteSession(_:)), keyEquivalent: "")
         Shortcuts.bind(runMenu.addItem(withTitle: "Stop", action: #selector(RunWorkspaceViewController.stopActiveSession), keyEquivalent: ""), "run.stop")
         let restart = runMenu.addItem(withTitle: "Restart Terminal", action: #selector(RunWorkspaceViewController.restartActiveSession), keyEquivalent: "")
         Shortcuts.bind(restart, "run.restart")
