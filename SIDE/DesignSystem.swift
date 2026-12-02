@@ -2194,6 +2194,14 @@ extension DS {
             label.stringValue = text ?? state.name
             setAccessibilityLabel(text ?? state.name)
         }
+
+        /// A list rebuilt its row for something that just finished: the new dot plays the working
+        /// arc out (Resolve) as the old one would have, rather than appearing already finished.
+        func resolveFromWorking() {
+            guard dot.state == .verified else { return }
+            dot.state = .working
+            dot.state = .verified
+        }
     }
 }
 

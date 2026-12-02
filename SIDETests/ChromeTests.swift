@@ -200,6 +200,25 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(ActivityRow(item: update, stateWidth: 80).linesForTesting, ["Side 0.9.0", "Downloading"], "no project: as before")
     }
 
+    /// The activity list rebuilds its rows on every change: an item that was working and has
+    /// finished plays its finish (Resolve) on the new row rather than appearing done.
+    func testAFinishedItemResolvesInTheActivityList() {
+        let saved = DS.StatusDot.reducesMotion
+        defer { DS.StatusDot.reducesMotion = saved }
+        DS.StatusDot.reducesMotion = { false }
+        typealias Item = ActivityCenter.Item
+        let list = ActivityListViewController()
+        list.loadViewIfNeeded()
+        let working = Item(id: "a", state: .working, title: "Claude Code", place: "app · tab", program: "claude", target: .update)
+        list.reload(items: [working])
+        XCTAssertEqual(list.rows.first?.dotPhaseForTesting, "spinning")
+        let finished = Item(id: "a", state: .finished, title: "Claude Code", place: "app · tab", program: "claude", target: .update)
+        list.reload(items: [finished])
+        XCTAssertEqual(list.rows.first?.dotPhaseForTesting, "resolving")
+        list.reload(items: [finished])
+        XCTAssertEqual(list.rows.first?.dotPhaseForTesting, "dot", "only once")
+    }
+
     /// 2026-11-23, the owner: a logo with a see-through background ran into the others in the
     /// pill's deck. Such a logo goes on a tile; one that fills its square is its own.
     func testASeeThroughLogoGoesOnATile() {

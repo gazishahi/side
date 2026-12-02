@@ -152,6 +152,10 @@ final class SessionSwitcherOverlay: NSView, NSTextFieldDelegate {
         return matching.sorted { (Group.of($0.state).rawValue, $0.state.rank, $0.title) < (Group.of($1.state).rawValue, $1.state.rank, $1.title) }
     }
 
+    /// Each session's state at the last reload: one that went from working to done plays its
+    /// finish on the rebuilt row.
+    private var lastStates: [String: SessionRegistry.State] = [:]
+
     private func reload() {
         let selectedID = shown.indices.contains(selectedIndex) ? shown[selectedIndex].id : nil
         shown = Self.listed(SessionRegistry.shared.sessions, query: field.stringValue)
@@ -173,7 +177,9 @@ final class SessionSwitcherOverlay: NSView, NSTextFieldDelegate {
             content.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
             rows.append(row)
+            if case .working = lastStates[session.id], session.state == .done { row.resolveFromWorking() }
         }
+        lastStates = Dictionary(shown.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         if shown.isEmpty {
             let query = field.stringValue
             let none = NSTextField(labelWithString: query.isEmpty ? "Nothing running. Agents and programs in your terminals show here." : "No session matches \u{201C}\(query)\u{201D}.")
@@ -339,6 +345,9 @@ final class SessionSwitcherRow: NSView {
     var onPick: (() -> Void)?
     var onHover: (() -> Void)?
     private let session: SessionRegistry.Session
+    private var stateLabel: DS.StatusLabel?
+
+    func resolveFromWorking() { stateLabel?.resolveFromWorking() }
 
     init(session: SessionRegistry.Session) {
         self.session = session
@@ -371,6 +380,7 @@ final class SessionSwitcherRow: NSView {
         words.spacing = 1
         for view in [title, where_, said, words] { view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
         let state = DS.StatusLabel(state: session.state.status, text: session.state.word)
+        stateLabel = state
         state.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = NSStackView(views: [icon, words, NSView(), state])
         row.orientation = .horizontal

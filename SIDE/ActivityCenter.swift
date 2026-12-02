@@ -597,11 +597,16 @@ final class ActivityListViewController: NSViewController {
         reload()
     }
 
-    func reload() {
+    /// Each item's state at the last reload: one that went from working to finished plays
+    /// its finish on the rebuilt row.
+    private var lastStates: [String: ActivityCenter.Item.State] = [:]
+
+    func reload() { reload(items: ActivityCenter.shared.items) }
+
+    func reload(items: [ActivityCenter.Item]) {
         guard isViewLoaded else { return }
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let center = ActivityCenter.shared
-        let items = center.items
         let actions = items.map { (review: center.reviewSession(of: $0) != nil, dismiss: center.canDismiss($0), stop: center.canStop($0)) }
         // One column for the states, as wide as the widest (or the actions shown in its place on
         // hover), so every dot lines up.
@@ -617,7 +622,9 @@ final class ActivityListViewController: NSViewController {
             rows.append(row)
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -DS.Spacing.s * 2).isActive = true
+            if lastStates[item.id] == .working, item.state == .finished { row.resolveFromWorking() }
         }
+        lastStates = Dictionary(items.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
     }
 }
 
@@ -779,6 +786,9 @@ final class ActivityRow: NSView {
         if canDismiss { custom.append(NSAccessibilityCustomAction(name: "Dismiss") { [weak self] in self?.onDismiss?(); return true }) }
         setAccessibilityCustomActions(custom)
     }
+
+    func resolveFromWorking() { state.resolveFromWorking() }
+    var dotPhaseForTesting: String { state.dot.phaseForTesting }
 
     @objc private func reviewTapped() { onReview?() }
     @objc private func stopTapped() { onStop?() }
