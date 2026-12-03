@@ -790,12 +790,23 @@ func primaryCopy() -> GhosttyTerminal? {
 
 // MARK: - Messages from the client
 
+/// Why a client is hung up on after its welcome, or nil: it speaks another version of the
+/// protocol. A client always says hello before attaching, but doesn't wait for the welcome, so
+/// the keeper decides, before the attach that would take the session over. A client that can
+/// also speak this keeper's version learns it from the welcome and says hello again with it.
+func refusal(of hello: Hello?) -> String? {
+    guard let hello else { return "its hello didn't parse" }
+    return hello.protocolVersion == SessionProtocol.version ? nil
+        : "it speaks protocol \(hello.protocolVersion), this keeper \(SessionProtocol.version)"
+}
+
 func handle(_ frame: Frame) {
     switch frame.kind {
     case .hello:
-        clientWantsEvents = frame.decode(Hello.self)?.events == true
-        // Too new a client is still answered; it decides whether it can talk to this keeper.
+        let hello = frame.decode(Hello.self)
+        clientWantsEvents = hello?.events == true
         sendToClient(Frame(.welcome, json: Welcome(protocolVersion: SessionProtocol.version, build: build, record: record)))
+        if let refusal = refusal(of: hello) { flushClient(); dropClient(why: refusal) }
     case .attach:
         let request = frame.decode(Attach.self)
         if let request { resize(Size(cols: request.cols, rows: request.rows)) }

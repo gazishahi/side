@@ -97,6 +97,8 @@
 		A0000000000000000000AC06 /* RunningServers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC05 /* RunningServers.swift */; };
 		A0000000000000000000AC08 /* ShadowHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC07 /* ShadowHistory.swift */; };
 		A0000000000000000000AC0A /* RemoteHosts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC09 /* RemoteHosts.swift */; };
+		A0000000000000000000AC0C /* RemoteKeeper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC0B /* RemoteKeeper.swift */; };
+		A0000000000000000000AC0E /* RemoteKeeperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC0D /* RemoteKeeperTests.swift */; };
 		A00000000000000000000B01 /* AgentHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B00 /* AgentHooks.swift */; };
 		A00000000000000000000B11 /* BackgroundSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B10 /* BackgroundSessions.swift */; };
 		A00000000000000000000B07 /* Attribution.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B06 /* Attribution.swift */; };
@@ -260,6 +262,8 @@
 		A0000000000000000000AC05 /* RunningServers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningServers.swift; sourceTree = "<group>"; };
 		A0000000000000000000AC07 /* ShadowHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShadowHistory.swift; sourceTree = "<group>"; };
 		A0000000000000000000AC09 /* RemoteHosts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteHosts.swift; sourceTree = "<group>"; };
+		A0000000000000000000AC0B /* RemoteKeeper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteKeeper.swift; sourceTree = "<group>"; };
+		A0000000000000000000AC0D /* RemoteKeeperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteKeeperTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000B00 /* AgentHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHooks.swift; sourceTree = "<group>"; };
 		A00000000000000000000B10 /* BackgroundSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundSessions.swift; sourceTree = "<group>"; };
 		A00000000000000000000B06 /* Attribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attribution.swift; sourceTree = "<group>"; };
@@ -490,6 +494,7 @@
 				A0000000000000000000AC05 /* RunningServers.swift */,
 				A0000000000000000000AC07 /* ShadowHistory.swift */,
 				A0000000000000000000AC09 /* RemoteHosts.swift */,
+				A0000000000000000000AC0B /* RemoteKeeper.swift */,
 				A00000000000000000000B00 /* AgentHooks.swift */,
 				A00000000000000000000B10 /* BackgroundSessions.swift */,
 				A00000000000000000000B06 /* Attribution.swift */,
@@ -578,6 +583,7 @@
 				A00000000000000000000299 /* TerminalSessionManagerTests.swift */,
 				A00000000000000000000606 /* SessionKeeperTests.swift */,
 				A00000000000000000000404 /* ChromeTests.swift */,
+				A0000000000000000000AC0D /* RemoteKeeperTests.swift */,
 				A00000000000000000000410 /* FileExplorerTests.swift */,
 				A00000000000000000000412 /* StageCompositionTests.swift */,
 				A00000000000000000000425 /* ACPFileTerminalTests.swift */,
@@ -849,6 +855,7 @@
 				A0000000000000000000AC06 /* RunningServers.swift in Sources */,
 				A0000000000000000000AC08 /* ShadowHistory.swift in Sources */,
 				A0000000000000000000AC0A /* RemoteHosts.swift in Sources */,
+				A0000000000000000000AC0C /* RemoteKeeper.swift in Sources */,
 				A00000000000000000000B01 /* AgentHooks.swift in Sources */,
 				A00000000000000000000B11 /* BackgroundSessions.swift in Sources */,
 				A00000000000000000000B07 /* Attribution.swift in Sources */,
@@ -913,6 +920,7 @@
 				A00000000000000000000400 /* TerminalSessionManagerTests.swift in Sources */,
 				A00000000000000000000607 /* SessionKeeperTests.swift in Sources */,
 				A00000000000000000000405 /* ChromeTests.swift in Sources */,
+				A0000000000000000000AC0E /* RemoteKeeperTests.swift in Sources */,
 				A00000000000000000000411 /* FileExplorerTests.swift in Sources */,
 				A00000000000000000000413 /* StageCompositionTests.swift in Sources */,
 				A00000000000000000000426 /* ACPFileTerminalTests.swift in Sources */,

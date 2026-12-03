@@ -175,9 +175,11 @@ while true {
             while candidate >= 0, let frame = candidateDecoder.next() {
                 switch frame.kind {
                 case .hello:
-                    candidateWantsEvents = frame.decode(Hello.self)?.events == true
+                    let hello = frame.decode(Hello.self)
+                    candidateWantsEvents = hello?.events == true
                     let welcome = Frame(.welcome, json: Welcome(protocolVersion: SessionProtocol.version, build: build, record: record)).encoded
                     _ = welcome.withUnsafeBytes { write(candidate, $0.baseAddress!, $0.count) }
+                    if let refusal = refusal(of: hello) { log("client let go: \(refusal)"); close(candidate); candidate = -1 }
                 case .attach:
                     // The takeover: the attached client is told, then the candidate becomes it.
                     sendToClient(Frame(.replaced)); flushClient(); dropClient(why: "another client attached")

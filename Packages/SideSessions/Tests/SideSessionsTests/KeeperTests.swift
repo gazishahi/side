@@ -344,6 +344,27 @@ final class KeeperTests: XCTestCase {
         XCTAssertFalse(first.state.replaced)
     }
 
+    func testAClientOfAnotherProtocolVersionIsToldTheKeepersAndLetGo() throws {
+        let id = try launch("echo hi; sleep 30")
+        let first = try TestClient(id)
+        try first.attach()
+        // A Side that speaks another version (a host's keeper left from an older Side): it learns
+        // the keeper's version and is hung up on, and its attach takes nothing over.
+        let other = try TestClient(id, protocolVersion: SessionProtocol.version + 1)
+        other.send(Frame(.attach, json: Size(cols: 80, rows: 24)))
+        XCTAssertTrue(other.wait { $0.closed })
+        XCTAssertEqual(other.welcome?.protocolVersion, SessionProtocol.version)
+        XCTAssertNil(other.snapshot)
+        XCTAssertFalse(first.state.replaced)
+        // And with nobody attached: the same, and the session is still there for a client that fits.
+        first.close()
+        let alone = try TestClient(id, protocolVersion: SessionProtocol.version + 1)
+        alone.send(Frame(.attach, json: Size(cols: 80, rows: 24)))
+        XCTAssertTrue(alone.wait { $0.closed })
+        XCTAssertNil(alone.snapshot)
+        try TestClient(id).attach()
+    }
+
     func testASecondClientTakesOver() throws {
         let id = try launch("echo hi; sleep 30")
         let first = try TestClient(id)
@@ -505,10 +526,13 @@ final class KeeperTests: XCTestCase {
         private var _pwd: String?
         private var _unexpected: [FrameKind] = []
 
-        init(_ id: String, events: Bool? = nil) throws {
+        private var _closed = false
+
+        init(_ id: String, events: Bool? = nil, protocolVersion: Int = SessionProtocol.version) throws {
             connection = try SessionConnection.connect(to: SessionPaths.socket(id))
-            connection.start(queue: DispatchQueue(label: "test.client"), onFrame: { [weak self] frame in self?.received(frame) }, onClose: {})
-            connection.send(Frame(.hello, json: Hello(build: "test", events: events)))
+            connection.start(queue: DispatchQueue(label: "test.client"), onFrame: { [weak self] frame in self?.received(frame) },
+                             onClose: { [weak self] in self?.lock.lock(); self?._closed = true; self?.lock.unlock() })
+            connection.send(Frame(.hello, json: Hello(protocolVersion: protocolVersion, build: "test", events: events)))
         }
 
         private func received(_ frame: Frame) {
@@ -536,10 +560,10 @@ final class KeeperTests: XCTestCase {
         var status: [ProgramStatusRecord]? { lock.lock(); defer { lock.unlock() }; return _status }
         var pwd: String? { lock.lock(); defer { lock.unlock() }; return _pwd }
 
-        struct State { let text: String; let snapshot: [UInt8]?; let welcome: Welcome?; let exit: Exit?; let title: String?; let replaced: Bool }
+        struct State { let text: String; let snapshot: [UInt8]?; let welcome: Welcome?; let exit: Exit?; let title: String?; let replaced: Bool; let closed: Bool }
         var state: State {
             lock.lock(); defer { lock.unlock() }
-            return State(text: String(decoding: (_snapshot ?? []) + _output, as: UTF8.self), snapshot: _snapshot, welcome: _welcome, exit: _exit, title: _title, replaced: _replaced)
+            return State(text: String(decoding: (_snapshot ?? []) + _output, as: UTF8.self), snapshot: _snapshot, welcome: _welcome, exit: _exit, title: _title, replaced: _replaced, closed: _closed)
         }
         var text: String { state.text }
         var snapshot: [UInt8]? { state.snapshot }

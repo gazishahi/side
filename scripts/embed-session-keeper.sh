@@ -45,6 +45,17 @@ mv "$staging" "$keeper"
 # The bare keeper of earlier builds.
 rm -f "$dest/SideSessionKeeper"
 
+# The Linux keepers a remote tab installs on its host (docs/adr/0001-remote-terminals-run-sides-keeper.md),
+# when scripts/build-keeper-linux.sh has built them (release.sh does; it needs Docker). Without
+# them, remote tabs use tmux.
+for arch in aarch64 x86_64; do
+  built=build/keeper-linux/$arch
+  bundled="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/LinuxKeeper/$arch"
+  if [[ -f $built/SideSessionKeeper.xz && -f $built/version ]]; then
+    mkdir -p "$bundled" && cp -f $built/SideSessionKeeper.xz $built/version "$bundled/"
+  fi
+done
+
 # The notifier: a tiny background app keepers run to post notifications under Side's name, and
 # the menu bar's list of sessions while Side is closed (--menu).
 notifier="$dest/Side Notifier.app"

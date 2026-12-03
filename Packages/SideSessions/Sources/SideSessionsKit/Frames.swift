@@ -236,6 +236,8 @@ public struct Exit: Codable, Sendable, Equatable {
 }
 
 public enum SessionProtocol {
-    /// Bumped only for an incompatible change; new messages are added, never changed.
+    /// Bumped only for an incompatible change; new messages are added, never changed. A keeper
+    /// hangs up on a client of another version after its welcome (`refusal(of:)`). Keepers from
+    /// before 2026-12-02 don't, so the Side that bumps this must also check the welcome's version.
     public static let version = 1
 }

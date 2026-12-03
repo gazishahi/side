@@ -1,8 +1,10 @@
 #!/bin/zsh
 # Builds the session keeper for Linux hosts (docs/adr/0001-remote-terminals-run-sides-keeper.md):
 # one fully static binary per architecture, against musl with Swift's Static Linux SDK, so it runs on
-# any distribution without anything installed. Into build/keeper-linux/<arch>/SideSessionKeeper.
-# Needs Docker; the SDK and the build cache live in Docker volumes.
+# any distribution without anything installed. Into build/keeper-linux/<arch>/: SideSessionKeeper,
+# SideSessionKeeper.xz (what Side.app carries and copies to a host: a quarter the size) and
+# version, the binary's own hash, which names its folder on a host (SIDE/RemoteKeeper.swift).
+# Needs Docker; the SDK and the build cache live in Docker volumes. scripts/release.sh runs it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=swift:6.1.3-noble
@@ -20,5 +22,7 @@ for arch in $archs; do
         --scratch-path /build/$arch -Xlinker -L/src/GhosttyVtLinux/lib/$arch -Xlinker --strip-all
     docker run --rm -v side-keeper-build:/build -v "$PWD/$out:/out" $image \
         cp /build/$arch/$arch-swift-linux-musl/release/SideSessionKeeper /out/
-    echo "$arch: $out/SideSessionKeeper ($(du -h $out/SideSessionKeeper | cut -f1))"
+    xz -9 -c $out/SideSessionKeeper > $out/SideSessionKeeper.xz
+    shasum -a 256 $out/SideSessionKeeper | cut -c1-16 > $out/version
+    echo "$arch: $out/SideSessionKeeper.xz ($(du -h $out/SideSessionKeeper.xz | cut -f1)), version $(cat $out/version)"
 done

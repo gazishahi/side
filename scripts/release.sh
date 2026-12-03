@@ -40,6 +40,11 @@ fi
 rm -rf "$OUT"; mkdir -p "$OUT"
 echo "Side $VERSION ($BUILD), team $TEAM"
 
+echo "==> Linux keepers"
+# Remote tabs install these on their hosts (docs/adr/0001-remote-terminals-run-sides-keeper.md);
+# the archive's build phase (embed-session-keeper.sh) bundles them. Needs Docker.
+scripts/build-keeper-linux.sh
+
 echo "==> Archive"
 # The hardened runtime is on here, not in the project: signed ad hoc (a local Release run from
 # Xcode), library validation refuses Sparkle, which has no team either, and Side ends at launch.

@@ -235,7 +235,7 @@ public typealias SpawnFileActions = posix_spawn_file_actions_t
 public typealias SpawnAttributes = posix_spawnattr_t
 public func newSpawnFileActions() -> SpawnFileActions { posix_spawn_file_actions_t() }
 public func newSpawnAttributes() -> SpawnAttributes { posix_spawnattr_t() }
-/// glibc's `POSIX_SPAWN_SETSID` (spawn.h), which Swift's Glibc module leaves out (it's behind
+/// `POSIX_SPAWN_SETSID` (spawn.h; 0x80 in glibc and musl), which Swift's Glibc module leaves out (it's behind
 /// `_GNU_SOURCE`).
 public let spawnSetsid: Int16 = 0x80
 #if canImport(Musl)
