@@ -216,11 +216,16 @@ enum SessionKeepers {
         case run(String)
         /// Shown with a Run Again button.
         case offer(String)
+        /// What the program said would resume it (OSC 7577), run by the keeper (`resumeLine`).
+        case resume(ProgramResumeRecord)
     }
 
     /// `foreground`: the program that was running (the record's), `agentSession`: its agent's own
-    /// session id, when the `claude` wrapper reported one.
-    static func recovery(foreground: [String], agentSession: String?, hasTranscript: (String) -> Bool = claudeTranscriptExists) -> Recovery {
+    /// session id, when the `claude` wrapper reported one, `resume`: what the programs said would
+    /// resume them (OSC 7577), which comes before any guess from the foreground.
+    static func recovery(foreground: [String], agentSession: String?, resume: [ProgramResumeRecord] = [],
+                         hasTranscript: (String) -> Bool = claudeTranscriptExists) -> Recovery {
+        if let reported = ProgramResumeRecord.chosen(resume) { return .resume(reported) }
         guard let program = ForegroundProgram.name(arguments: foreground) else { return .nothing }
         if ["zsh", "-zsh", "bash", "-bash", "sh", "fish", "login"].contains(program) { return .nothing }
         if program == "claude" {
@@ -232,6 +237,13 @@ enum SessionKeepers {
         if let resume = resumeLatest[program] { return .run(resume) }
         let line = foreground.map(shellQuoted).joined(separator: " ")
         return rerunnable.contains(program) ? .run(line) : .offer(line)
+    }
+
+    /// The line typed into a recovered shell to resume a reported program: the keeper runs the
+    /// command from `file` (`ProgramResumeLaunch`), so none of its arguments passes through the
+    /// shell. A leading space keeps it out of a history that ignores such lines.
+    static func resumeLine(keeper: String, file: String) -> String {
+        " \(shellQuoted(keeper)) --resume \(shellQuoted(file))"
     }
 
     /// Conversations handed to a recovered tab this launch, so two tabs don't take the same one.

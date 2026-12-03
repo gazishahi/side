@@ -979,9 +979,23 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
             session = SessionKeepers.unclaimedClaudeSession(in: currentDirectory ?? record.directory, claimed: claimed)
         }
         if let session { SessionKeepers.claimedClaudeSessions.insert(session) }
-        switch SessionKeepers.recovery(foreground: record.foreground, agentSession: session) {
+        switch SessionKeepers.recovery(foreground: record.foreground, agentSession: session, resume: record.resume) {
         case .nothing:
             break
+        case .resume(let reported):
+            // Written for the keeper to read once (0600, in the private run directory), then the
+            // line that has it run the program. Offered under UI testing, as below.
+            let file = SessionPaths.resume(keeperID ?? record.id)
+            guard let keeper = SessionKeepers.keeperURL,
+                  (try? JSONEncoder().encode(ProgramResumeLaunch(reported)).write(to: file, options: .atomic)) != nil else { return }
+            chmod(file.path, 0o600)
+            let line = SessionKeepers.resumeLine(keeper: keeper.path, file: file.path)
+            guard !AppDelegate.isUITesting else {
+                rerunOffer = line
+                onRerunOfferChanged?()
+                return
+            }
+            whenShellIsReady { [weak self] in self?.terminalView.send(text: line + "\r") }
         case .offer(let command):
             rerunOffer = command
             onRerunOfferChanged?()

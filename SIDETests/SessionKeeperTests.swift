@@ -194,6 +194,12 @@ class SessionKeeperTests: XCTestCase {
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["codex", "--model", "o4"], agentSession: nil), .run("codex resume --last"))
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["gemini"], agentSession: nil), .offer("gemini"))
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["rm", "-rf", "it's"], agentSession: nil), .offer("rm -rf 'it'\\''s'"))
+
+        // What a program said would resume it (OSC 7577) comes before any guess, run as reported.
+        let reported = ProgramResumeRecord(owner: 9, ownerStart: 1, depth: 1, time: 1, argv: ["npm", "run", "dev"], directory: "/p", directoryReported: true)
+        XCTAssertEqual(SessionKeepers.recovery(foreground: ["npm", "run", "dev"], agentSession: nil, resume: [reported]), .resume(reported))
+        XCTAssertEqual(SessionKeepers.resumeLine(keeper: "/Users/me/Library/Application Support/Side/run/bin/1-2/SideSessionKeeper", file: "/r/x.resume"),
+                       " '/Users/me/Library/Application Support/Side/run/bin/1-2/SideSessionKeeper' --resume /r/x.resume")
     }
 
     func testARestartBringsTheTabBackBelowItsOldScreen() throws {
@@ -231,6 +237,55 @@ class SessionKeeperTests: XCTestCase {
         XCTAssertTrue(waitUntil { self.screen(again).contains("after-25") }, screen(again))
         XCTAssertNotEqual(SessionKeepers.liveRecord(id)?.childPID, old.childPID, "a new shell")
         second.removeSession(again)
+    }
+
+    func testARestartResumesWhatAProgramSaidWouldResumeIt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keepers-resume-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // A program that says how to resume it (OSC 7577), as the spec's wrapper does: itself,
+        // with an argument a shell would split.
+        let program = root.appendingPathComponent("program.sh")
+        try """
+        #!/bin/sh
+        echo "running:$1:$$"
+        if [ -n "$OSC7577_TOKEN" ]; then
+          a="$(printf %s "$0" | base64),$(printf %s 'a b' | base64)"
+          b="pid=$$:time=$(date +%s):argv=$a"
+          m=$(printf '%s:%s' "$b" "$OSC7577_TOKEN" | shasum -a 256 | cut -c1-64)
+          printf '\\033]7577;%s:mac=%s\\007' "$b" "$m"
+        fi
+        sleep 60
+        """.write(to: program, atomically: true, encoding: .utf8)
+        chmod(program.path, 0o755)
+        defer { _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/pkill"), arguments: ["-f", program.path]) }
+
+        let first = TerminalSessionManager(projectRoot: root) { _ in root }
+        let session = first.makeSession(forTrackKey: "t")
+        first.setSessions([session], forTrackKey: "t")
+        let id = try XCTUnwrap(session.viewController.keeperID)
+        session.viewController.loadViewIfNeeded()
+        session.viewController.start()
+        XCTAssertTrue(waitUntil { session.viewController.startupSettled })
+        session.viewController.terminalView.send(text: "\(program.path) first\r")
+        XCTAssertTrue(waitUntil(20) { SessionKeepers.liveRecord(id)?.resume.isEmpty == false }, screen(session))
+        first.teardownAll()
+
+        let old = try XCTUnwrap(SessionKeepers.liveRecord(id))
+        kill(old.keeperPID, SIGTERM)
+        XCTAssertTrue(waitUntil { kill(old.keeperPID, 0) != 0 })
+        kill(old.childPID, SIGKILL)
+        let ended = try XCTUnwrap(SessionKeepers.endedRecord(id))
+        XCTAssertEqual(ended.resume.first?.argv, [program.path, "a b"])
+
+        let second = TerminalSessionManager(projectRoot: root) { _ in root }
+        let again = second.makeSession(forTrackKey: "t", keeperID: id)
+        second.setSessions([again], forTrackKey: "t")
+        defer { second.removeSession(again) }
+        again.viewController.recovering = ended
+        again.viewController.loadViewIfNeeded()
+        again.viewController.start()
+        XCTAssertTrue(waitUntil(30) { self.screen(again).contains("running:a b:") }, screen(again))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SessionPaths.resume(id).path), "read once")
     }
 
     func testTheClaudeWrapperReportsItsSessionWithTheNonceOnly() throws {

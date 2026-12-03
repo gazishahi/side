@@ -20,11 +20,16 @@ import SideSessionsKit
 // Usage: SideSessionKeeper --launch <path to LaunchSpec JSON>   (the file is read and deleted)
 //        SideSessionKeeper --start          (a spec on the input; remote tabs, Remote.swift)
 //        SideSessionKeeper --connect <id>   (the session over the input and output; the same)
+//        SideSessionKeeper --resume <path>  (a program to resume, typed into a recovered shell; Resume.swift)
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
 if arguments.dropFirst().first == "--start" { startFromInput() }
+if arguments.dropFirst().first == "--resume" {
+    guard arguments.count > 2 else { fail("usage: SideSessionKeeper --resume <path>") }
+    resumeProgram(from: arguments[2])
+}
 if arguments.dropFirst().first == "--connect" {
     guard arguments.count > 2 else { fail("usage: SideSessionKeeper --connect <id>") }
     relay(to: arguments[2])
@@ -72,7 +77,7 @@ _ = fcntl(listener, F_SETFD, FD_CLOEXEC)
 childPID = {
     let argv = [spec.executable] + spec.arguments
     var cArgs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
-    var cEnv: [UnsafeMutablePointer<CChar>?] = spec.environment.map { strdup($0) } + [nil]
+    var cEnv: [UnsafeMutablePointer<CChar>?] = environmentWithResumeToken(spec.environment).map { strdup($0) } + [nil]
     defer { (cArgs + cEnv).forEach { free($0) } }
     return keeper_spawn(spec.executable, &cArgs, &cEnv, spec.directory, UInt16(spec.cols), UInt16(spec.rows), &master)
 }()
@@ -239,6 +244,7 @@ while true {
             saveSnapshot(wait: false)
         case .timer:
             recordTimerArmed = false
+            pruneResumeRecords()
             if recordDirty { writeRecord() }
         default:
             break

@@ -68,6 +68,8 @@ public struct SessionRecord: Codable, Sendable, Equatable {
     public var pwd: String = ""
     /// What the program says it's doing (OSC 7501), for a client that wasn't attached.
     public var programStatus: [ProgramStatusRecord] = []
+    /// How the programs here said to resume them (OSC 7577), at most one an owner.
+    public var resume: [ProgramResumeRecord] = []
 
     public init(id: String, keeperPID: Int32, childPID: Int32, tty: String = "", executable: String, arguments: [String], directory: String,
                 client: [String: String], title: String = "", createdAt: Date, lastOutputAt: Date, exit: Exit? = nil,
@@ -88,7 +90,7 @@ public struct SessionRecord: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, keeperPID, childPID, tty, executable, arguments, directory, client, title, createdAt, lastOutputAt, exit, protocolVersion, foreground, pwd, programStatus
+        case id, keeperPID, childPID, tty, executable, arguments, directory, client, title, createdAt, lastOutputAt, exit, protocolVersion, foreground, pwd, programStatus, resume
     }
 
     /// Fields added after phase 1 are optional on disk, so an older keeper's record still reads.
@@ -110,6 +112,7 @@ public struct SessionRecord: Codable, Sendable, Equatable {
         foreground = try c.decodeIfPresent([String].self, forKey: .foreground) ?? []
         pwd = try c.decodeIfPresent(String.self, forKey: .pwd) ?? ""
         programStatus = try c.decodeIfPresent([ProgramStatusRecord].self, forKey: .programStatus) ?? []
+        resume = try c.decodeIfPresent([ProgramResumeRecord].self, forKey: .resume) ?? []
     }
 
     /// Written to a temporary file and renamed into place, so a reader never sees half a record.
@@ -172,6 +175,8 @@ public enum SessionPaths {
     /// The session's screen and scrollback, saved for a restart (on by default; see the RFC's
     /// "Snapshots on disk" for the protections).
     public static func snapshot(_ id: String) -> URL { runDirectory.appendingPathComponent("\(id).snap") }
+    /// A program to resume in session `id`'s shell (`ProgramResumeLaunch`), for `--resume`.
+    public static func resume(_ id: String) -> URL { runDirectory.appendingPathComponent("\(id).resume") }
 
     /// Every session's record in the run directory, live or not.
     public static func records() -> [SessionRecord] {
@@ -183,7 +188,7 @@ public enum SessionPaths {
 
     /// Removes what a session left behind.
     public static func remove(_ id: String) {
-        for url in [socket(id), record(id), launch(id), snapshot(id), runDirectory.appendingPathComponent("\(id).log")] {
+        for url in [socket(id), record(id), launch(id), snapshot(id), resume(id), runDirectory.appendingPathComponent("\(id).log")] {
             try? FileManager.default.removeItem(at: url)
         }
     }

@@ -29,8 +29,8 @@ final class KeeperTests: XCTestCase {
     @discardableResult
     private func launch(_ script: String, cols: Int = 80, rows: Int = 24, client: [String: String] = [:], id: String = SessionPaths.newID(),
                         restoreFrom: String? = nil, banner: String? = nil, executable: String = "/bin/sh", arguments: [String]? = nil,
-                        notifier: String? = nil) throws -> String {
-        let spec = LaunchSpec(id: id, executable: executable, arguments: arguments ?? ["-c", script], environment: ["TERM=xterm-256color", "PATH=/usr/bin:/bin"],
+                        notifier: String? = nil, environment: [String] = []) throws -> String {
+        let spec = LaunchSpec(id: id, executable: executable, arguments: arguments ?? ["-c", script], environment: ["TERM=xterm-256color", "PATH=/usr/bin:/bin"] + environment,
                               directory: NSTemporaryDirectory(), cols: cols, rows: rows, client: client, restoreFrom: restoreFrom, banner: banner,
                               notifier: notifier, place: "proj")
         try KeeperLauncher.launch(spec, keeper: keeperURL)
@@ -516,6 +516,108 @@ final class KeeperTests: XCTestCase {
         let client = try TestClient(id)
         try client.attach()
         XCTAssertTrue(client.waitForText("033   ["), client.text)
+    }
+
+    // MARK: Program resume (OSC 7577)
+
+    /// Shell that sends a program-resume report for the shell running it (`$$`), as the spec's
+    /// wrapper does: the body signed with the session's token, by `shasum`.
+    private func resumeReport(_ keys: String, token: String = "$OSC7577_TOKEN", pid: String = "$$") -> String {
+        "b=\"pid=\(pid):time=$(date +%s):\(keys)\"; m=$(printf '%s:%s' \"$b\" \"\(token)\" | shasum -a 256 | cut -c1-64); printf '\\033]7577;%s:mac=%s\\007' \"$b\" \"$m\""
+    }
+
+    private func resumeRecords(_ id: String) -> [ProgramResumeRecord] { SessionPaths.records().first { $0.id == id }?.resume ?? [] }
+
+    func testAReportSignedWithTheSessionsTokenIsKeptUntilCleared() throws {
+        // argv: vim, "a b" (base64 dmlt, YSBi); cwd /tmp (L3RtcA).
+        let id = try launch("echo token=${#OSC7577_TOKEN}; [ \"$OSC7577_TOKEN\" = inherited-from-side ] && echo inherited; read go; "
+                            + resumeReport("argv=dmlt,YSBi:cwd=L3RtcA") + "; read again; "
+                            + resumeReport("clear=1", token: "a-token-guessed-wrongly-1234") + "; echo forged; read last; "
+                            + resumeReport("clear=1") + "; sleep 30",
+                            environment: ["OSC7577_TOKEN=inherited-from-side"])
+        let client = try TestClient(id)
+        try client.attach()
+        XCTAssertTrue(client.waitForText("token=32"), "each session has a token of its own: \(client.text)")
+        XCTAssertFalse(client.text.contains("inherited"), "never one from the keeper's own environment")
+        XCTAssertTrue(resumeRecords(id).isEmpty)
+        client.send(Frame(.input, Array("\r".utf8)))
+        XCTAssertTrue(waitUntil { !self.resumeRecords(id).isEmpty })
+        let record = try XCTUnwrap(resumeRecords(id).first)
+        let shell = try XCTUnwrap(SessionPaths.records().first { $0.id == id }?.childPID)
+        XCTAssertEqual(record.argv, ["vim", "a b"])
+        XCTAssertEqual(record.directory, "/tmp")
+        XCTAssertTrue(record.directoryReported)
+        XCTAssertEqual(record.owner, shell)
+        XCTAssertEqual(record.depth, 0)
+        client.send(Frame(.input, Array("\r".utf8)))
+        XCTAssertTrue(client.waitForText("forged"))
+        usleep(300_000)
+        XCTAssertEqual(resumeRecords(id).count, 1, "a report without the token changes nothing")
+        client.send(Frame(.input, Array("\r".utf8)))
+        XCTAssertTrue(waitUntil { self.resumeRecords(id).isEmpty }, "cleared")
+    }
+
+    func testAResumeRecordGoesWhenItsProgramEnds() throws {
+        // A program below the shell reports with no cwd, then ends; the shell keeps writing.
+        let report = resumeReport("argv=dG9w").replacingOccurrences(of: "'", with: "'\\''")
+        let id = try launch("cd /private/tmp; read go; sh -c '\(report); echo reported; sleep 1'; while :; do sleep 0.5; printf .; done")
+        let client = try TestClient(id)
+        try client.attach()
+        client.send(Frame(.input, Array("\r".utf8)))
+        XCTAssertTrue(waitUntil { !self.resumeRecords(id).isEmpty }, client.text)
+        let record = try XCTUnwrap(resumeRecords(id).first)
+        XCTAssertEqual(record.argv, ["top"])
+        XCTAssertEqual(record.depth, 1)
+        XCTAssertEqual(record.directory, "/private/tmp", "the owner's own directory")
+        XCTAssertFalse(record.directoryReported)
+        XCTAssertTrue(waitUntil(timeout: 10) { self.resumeRecords(id).isEmpty }, "gone a few seconds after its program")
+    }
+
+    func testAReportFromOutsideTheSessionIsRefused() throws {
+        // Signed, but for a PID that isn't in the session (the keeper's parent, this test).
+        let id = try launch("read go; " + resumeReport("argv=dmlt", pid: "\(getpid())") + "; echo sent; sleep 30")
+        let client = try TestClient(id)
+        try client.attach()
+        client.send(Frame(.input, Array("\r".utf8)))
+        XCTAssertTrue(client.waitForText("sent"))
+        usleep(500_000)
+        XCTAssertTrue(resumeRecords(id).isEmpty)
+    }
+
+    func testResumeRunsTheProgramWithItsArgumentsExactly() throws {
+        let folder = runDirectory.appendingPathComponent("resume")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func resume(_ launch: ProgramResumeLaunch) throws -> (status: Int32, output: String, fileLeft: Bool) {
+            let file = folder.appendingPathComponent("p.resume")
+            try JSONEncoder().encode(launch).write(to: file)
+            let process = Process()
+            process.executableURL = keeperURL
+            process.arguments = ["--resume", file.path]
+            process.environment = ["PATH": "/usr/bin:/bin", "HOME": "/nowhere"]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self), FileManager.default.fileExists(atPath: file.path))
+        }
+        func launch(_ argv: [String], directory: String?, required: Bool) -> ProgramResumeLaunch {
+            ProgramResumeLaunch(ProgramResumeRecord(owner: 1, ownerStart: 1, depth: 0, time: 1, argv: argv, directory: directory, directoryReported: required))
+        }
+        // `sh` from PATH; each argument arrives as it was, nothing in them read by a shell.
+        let ran = try resume(launch(["sh", "-c", "echo \"$0\"; pwd; printf '<%s>' \"$@\"", "named", "a b", "$HOME;'", ""], directory: "/private/tmp", required: true))
+        XCTAssertEqual(ran.status, 0, ran.output)
+        XCTAssertEqual(ran.output, "named\n/private/tmp\n<a b><$HOME;'><>")
+        XCTAssertFalse(ran.fileLeft, "read once")
+        let gone = try resume(launch(["/bin/echo", "ran"], directory: "/private/tmp/no-such-folder", required: true))
+        XCTAssertEqual(gone.status, 1)
+        XCTAssertFalse(gone.output.contains("ran\n"), gone.output)
+        let notRequired = try resume(launch(["/bin/echo", "ran"], directory: "/private/tmp/no-such-folder", required: false))
+        XCTAssertEqual(notRequired.output, "ran\n", "the owner's directory is a preference")
+        let missing = try resume(launch(["no-such-program-anywhere"], directory: nil, required: false))
+        XCTAssertEqual(missing.status, 1)
+        XCTAssertTrue(missing.output.contains("not found on PATH"), missing.output)
     }
 
     // MARK: - Helpers

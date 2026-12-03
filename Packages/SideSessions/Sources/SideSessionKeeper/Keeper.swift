@@ -896,6 +896,7 @@ func childExited() {
 func consume(_ chunk: Chunk) {
     // To the client first: what it shows doesn't wait on the keeper's own parse.
     if attached { sendToClient(.output, chunk.bytes) }
+    scanForResumeReports(chunk.bytes)
     enqueueParse(chunk)
     record.lastOutputAt = Date()
     outputSinceTimers()
