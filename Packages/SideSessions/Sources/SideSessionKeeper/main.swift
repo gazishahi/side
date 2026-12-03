@@ -1,13 +1,17 @@
 import CKeeperSpawn
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import GhosttyVt
 import SideSessionsKit
 
 // A session keeper (docs/SIDE_RFC_SESSION_RESTORE.md): owns one terminal's PTY and child, and a
 // headless libghostty-vt terminal fed every byte the child writes, so a client can detach and
-// reattach to the same screen. One thread and one kqueue: the PTY, the listening socket, the
-// attached client, the child's exit, and SIGTERM.
+// reattach to the same screen. One thread and one event loop (`Loop`): the PTY, the listening
+// socket, the attached client, the child's exit, and SIGTERM.
 //
 // Usage: SideSessionKeeper --launch <path to LaunchSpec JSON>   (the file is read and deleted)
 
@@ -22,7 +26,7 @@ try? FileManager.default.removeItem(at: launchURL)
 
 signal(SIGPIPE, SIG_IGN)
 signal(SIGHUP, SIG_IGN)
-signal(SIGTERM, SIG_IGN) // delivered through the kqueue instead
+signal(SIGTERM, SIG_IGN) // delivered through the loop instead
 
 socketURL = SessionPaths.socket(spec.id)
 recordURL = SessionPaths.record(spec.id)
@@ -31,14 +35,20 @@ recordURL = SessionPaths.record(spec.id)
 // MARK: - Listening socket
 
 unlink(socketURL.path)
+#if canImport(Darwin)
 let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+#else
+let listener = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+#endif
 guard listener >= 0 else { fail("socket: \(errno)") }
 var address = sockaddr_un()
 address.sun_family = sa_family_t(AF_UNIX)
 let pathBytes = Array(socketURL.path.utf8)
 guard pathBytes.count < MemoryLayout.size(ofValue: address.sun_path) else { fail("socket path too long: \(socketURL.path)") }
 withUnsafeMutableBytes(of: &address.sun_path) { raw in raw.copyBytes(from: pathBytes); raw[pathBytes.count] = 0 }
+#if canImport(Darwin)
 address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+#endif
 let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
 guard bound == 0 else { fail("bind \(socketURL.path): \(String(cString: strerror(errno)))") }
 chmod(socketURL.path, 0o600)
@@ -99,43 +109,45 @@ if spec.restoreFrom != nil {
     line.withUnsafeBufferPointer { ghostty_terminal_vt_write(terminal, $0.baseAddress, $0.count) }
 }
 
-record = SessionRecord(id: spec.id, keeperPID: getpid(), childPID: childPID, tty: ptsname(master).map { String(cString: $0) } ?? "", executable: spec.executable, arguments: spec.arguments,
+record = SessionRecord(id: spec.id, keeperPID: getpid(), childPID: childPID, tty: slaveName(master), executable: spec.executable, arguments: spec.arguments,
                            directory: spec.directory, client: spec.client, createdAt: Date(), lastOutputAt: Date())
 writeRecord()
 
 // MARK: - The loop
 
-queue = kqueue()
+Loop.start()
+// Before any thread starts: on Linux a signal is taken from a signalfd only if every thread
+// blocks it, and a thread made earlier would receive SIGTERM itself, and ignore it.
+Loop.watchSignal(SIGTERM)
+Loop.watchSignal(SIGHUP)
 registerTerminalCallbacks()
-watch(Int32(eventIdent), EVFILT_USER, EV_ADD | EV_CLEAR)
-watch(Int32(readIdent), EVFILT_USER, EV_ADD | EV_CLEAR)
+Loop.addWakeup(eventIdent)
+Loop.addWakeup(readIdent)
 startParser()
 
 
-watch(listener, EVFILT_READ, EV_ADD)
-watch(childPID, EVFILT_PROC, EV_ADD | EV_ONESHOT, fflags: UInt32(NOTE_EXIT))
-watch(SIGTERM, EVFILT_SIGNAL, EV_ADD)
-watch(SIGHUP, EVFILT_SIGNAL, EV_ADD)
+Loop.watchReads(listener)
+Loop.watchExit(of: childPID)
 // Timers 2 (the record's last-output time) and 3 (compression) are armed by output.
 startReader()
 log("session \(spec.id): \(spec.executable) as \(childPID)")
 
 let readSize = 256 * 1024
 let readBuffer = UnsafeMutableRawPointer.allocate(byteCount: readSize, alignment: 16)
-var events = Array(repeating: kevent(), count: 16)
 while true {
-    let count = kevent(queue, nil, 0, &events, Int32(events.count), nil)
-    if count < 0 { if errno == EINTR { continue }; fail("kevent: \(errno)") }
-    for event in events.prefix(Int(count)) {
-        let ident = Int32(event.ident)
-        switch Int32(event.filter) {
-        case EVFILT_READ where ident == listener:
+    Loop.wait { event in
+        switch event {
+        case .readable(listener):
             let fd = accept(listener, nil, nil)
-            guard fd >= 0 else { continue }
+            guard fd >= 0 else { return }
+            #if canImport(Darwin)
             var uid: uid_t = 0, gid: gid_t = 0
-            guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else { close(fd); continue }
+            guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else { close(fd); return }
             var noSigPipe: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            #else
+            guard keeper_peer_uid(fd) == Int(getuid()) else { close(fd); return }
+            #endif
             enlargeSocketBuffers(fd)
             setNonBlocking(fd)
             // With a client already here, a newcomer waits as a candidate: it's answered, and it
@@ -147,12 +159,12 @@ while true {
             } else {
                 client = fd
             }
-            watch(fd, EVFILT_READ, EV_ADD)
-        case EVFILT_READ where ident == candidate:
+            Loop.watchReads(fd)
+        case .readable(candidate):
             let n = read(candidate, readBuffer, 64 * 1024)
             guard n > 0 else {
                 if n == 0 || (errno != EAGAIN && errno != EINTR) { close(candidate); candidate = -1 }
-                continue
+                return
             }
             candidateDecoder.append(UnsafeRawBufferPointer(start: readBuffer, count: n))
             while candidate >= 0, let frame = candidateDecoder.next() {
@@ -175,7 +187,7 @@ while true {
                 }
             }
             if candidate >= 0, candidateDecoder.isCorrupt { close(candidate); candidate = -1 }
-        case EVFILT_READ where ident == client:
+        case .readable(client):
             let n = read(client, readBuffer, 64 * 1024)
             if n > 0 {
                 clientDecoder.append(UnsafeRawBufferPointer(start: readBuffer, count: n))
@@ -184,13 +196,13 @@ while true {
             } else if n == 0 || (errno != EAGAIN && errno != EINTR) {
                 dropClient(why: n == 0 ? "it hung up" : "read: \(String(cString: strerror(errno)))")
             }
-        case EVFILT_WRITE where ident == client:
+        case .writable(client):
             flushClient()
-        case EVFILT_PROC:
+        case .childExited:
             childExited()
-        case EVFILT_SIGNAL where ident == SIGHUP:
+        case .signal(SIGHUP):
             saveSnapshot(wait: true)
-        case EVFILT_SIGNAL:
+        case .signal:
             // Shutdown or logout: the screen saved for the restart, then go. The child gets its
             // own SIGTERM.
             log("SIGTERM")
@@ -198,20 +210,20 @@ while true {
             saveSnapshot(wait: true)
             writeRecord()
             exit(0)
-        case EVFILT_USER where event.ident == readIdent:
+        case .woken(readIdent):
             takeReads()
-        case EVFILT_USER:
+        case .woken:
             handleEvents()
-        case EVFILT_TIMER where event.ident == 1:
+        case .timer(1):
             finish()
-        case EVFILT_TIMER where event.ident == 3:
+        case .timer(3):
             compressIfQuiet()
-        case EVFILT_TIMER where event.ident == 5:
+        case .timer(5):
             checkForTurnEnd()
-        case EVFILT_TIMER where event.ident == 4:
+        case .timer(4):
             snapshotTimerArmed = false
             saveSnapshot(wait: false)
-        case EVFILT_TIMER:
+        case .timer:
             recordTimerArmed = false
             if recordDirty { writeRecord() }
         default:

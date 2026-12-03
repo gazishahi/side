@@ -1,4 +1,10 @@
+#if canImport(Darwin)
 import Darwin
+#else
+// Linux's Dispatch has no Sendable annotations; macOS's does, and that's what this was written to.
+@preconcurrency import Dispatch
+import Glibc
+#endif
 import Foundation
 
 public enum SessionError: Error, Equatable, CustomStringConvertible {
@@ -37,7 +43,9 @@ func withUnixAddress<T>(_ path: String, _ body: (UnsafePointer<sockaddr>, sockle
         raw.copyBytes(from: bytes)
         raw[bytes.count] = 0
     }
+    #if canImport(Darwin)
     address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    #endif
     return withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
 }
 
@@ -53,15 +61,20 @@ public final class SessionConnection: @unchecked Sendable {
     private init(fd: Int32) { self.fd = fd }
 
     public static func connect(to socket: URL) throws -> SessionConnection {
+        #if canImport(Darwin)
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw SessionError.socket("socket", errno) }
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        #else
+        let fd = Glibc.socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        guard fd >= 0 else { throw SessionError.socket("socket", errno) }
+        #endif
         enlargeSocketBuffers(fd)
-        let result = try withUnixAddress(socket.path) { Darwin.connect(fd, $0, $1) }
+        let result = try withUnixAddress(socket.path) { systemConnect(fd, $0, $1) }
         guard result == 0 else {
             let code = errno
-            Darwin.close(fd)
+            systemClose(fd)
             throw SessionError.socket("connect", code)
         }
         return SessionConnection(fd: fd)
@@ -121,8 +134,8 @@ public final class SessionConnection: @unchecked Sendable {
         // Writes already queued go first; then the descriptor closes and the reader ends.
         writeQueue.async { [fd] in
             if let source { source.cancel() }
-            shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
+            shutdown(fd, Int32(SHUT_RDWR))
+            systemClose(fd)
         }
     }
 }
@@ -138,18 +151,22 @@ public enum KeeperLauncher {
         chmod(launchURL.path, 0o600)
         let logURL = SessionPaths.runDirectory.appendingPathComponent("\(spec.id).log")
 
-        var actions: posix_spawn_file_actions_t?
+        var actions = newSpawnFileActions()
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&actions, 1, logURL.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         posix_spawn_file_actions_adddup2(&actions, 1, 2)
-        var attributes: posix_spawnattr_t?
+        var attributes = newSpawnAttributes()
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
         // A session of its own, and nothing of ours inherited but the three it was given.
+        #if canImport(Darwin)
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
         disclaimResponsibility(&attributes)
+        #else
+        posix_spawnattr_setflags(&attributes, spawnSetsid) // descriptors are opened close-on-exec
+        #endif
 
         var environment = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
         if let dir = ProcessInfo.processInfo.environment["SIDE_SESSIONS_DIR"] { environment.append("SIDE_SESSIONS_DIR=\(dir)") }
@@ -161,7 +178,8 @@ public enum KeeperLauncher {
         let spawned = posix_spawn(&pid, keeper.path, &actions, &attributes, &cArgs, &cEnv)
         guard spawned == 0 else { throw SessionError.socket("posix_spawn", spawned) }
         // Reaped whenever it ends, so it never lingers as a zombie of ours.
-        Thread.detachNewThread { var status: Int32 = 0; waitpid(pid, &status, 0) }
+        let child = pid
+        Thread.detachNewThread { var status: Int32 = 0; waitpid(child, &status, 0) }
 
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -185,6 +203,7 @@ public enum KeeperLauncher {
     /// `responsibility_spawnattrs_setdisclaim` is in libSystem but not in its headers (Chromium
     /// and Terminal-like apps call it the same way); looked up at run time, and without it the
     /// keeper starts as before.
+    #if canImport(Darwin)
     static func disclaimResponsibility(_ attributes: inout posix_spawnattr_t?) {
         typealias SetDisclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim") else { return }
@@ -197,4 +216,24 @@ public enum KeeperLauncher {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
         return unsafeBitCast(symbol, to: Responsible.self)(pid)
     }
+    #endif
 }
+
+#if canImport(Darwin)
+public typealias SpawnFileActions = posix_spawn_file_actions_t?
+public typealias SpawnAttributes = posix_spawnattr_t?
+public func newSpawnFileActions() -> SpawnFileActions { nil }
+public func newSpawnAttributes() -> SpawnAttributes { nil }
+func systemConnect(_ fd: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 { Darwin.connect(fd, address, length) }
+func systemClose(_ fd: Int32) { _ = Darwin.close(fd) }
+#else
+public typealias SpawnFileActions = posix_spawn_file_actions_t
+public typealias SpawnAttributes = posix_spawnattr_t
+public func newSpawnFileActions() -> SpawnFileActions { posix_spawn_file_actions_t() }
+public func newSpawnAttributes() -> SpawnAttributes { posix_spawnattr_t() }
+/// glibc's `POSIX_SPAWN_SETSID` (spawn.h), which Swift's Glibc module leaves out (it's behind
+/// `_GNU_SOURCE`).
+public let spawnSetsid: Int16 = 0x80
+func systemConnect(_ fd: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 { Glibc.connect(fd, address, length) }
+func systemClose(_ fd: Int32) { _ = Glibc.close(fd) }
+#endif

@@ -6,7 +6,11 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <pty.h>
+#else
 #include <util.h>
+#endif
 
 pid_t keeper_spawn(const char *path, char *const argv[], char *const envp[], const char *directory,
                    unsigned short cols, unsigned short rows, int *master) {

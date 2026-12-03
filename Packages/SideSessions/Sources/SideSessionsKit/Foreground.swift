@@ -1,10 +1,38 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Foundation
+import Glibc
+#endif
 
 /// The program in a terminal's foreground: its process group's leader, as the kernel has it.
 /// The keeper asks with its PTY; Side asks with the shell's PID, so a Terminal tab is named by
 /// what's actually running there rather than by what was typed (the owner, 2026-11-04: a tab
 /// running Claude Code was named "claOC", and once a message was sent, after the message).
 public enum ForegroundProgram {
+    #if os(Linux)
+    /// `/proc/<pid>/stat`: the fields after the command's closing parenthesis are state, ppid,
+    /// pgrp, session, tty_nr, tpgid.
+    public static func group(ofShell shell: pid_t) -> pid_t? {
+        guard shell > 0, let stat = try? String(contentsOfFile: "/proc/\(shell)/stat", encoding: .utf8),
+              let close = stat.lastIndex(of: ")") else { return nil }
+        let fields = stat[stat.index(after: close)...].split(separator: " ")
+        guard fields.count > 5, let group = pid_t(fields[2]), let foreground = pid_t(fields[5]) else { return nil }
+        guard foreground > 0, foreground != group else { return nil }
+        return foreground
+    }
+
+    /// `/proc/<pid>/cmdline`: the arguments, each ended by a NUL.
+    public static func arguments(of pid: pid_t) -> [String] {
+        guard let data = FileManager.default.contents(atPath: "/proc/\(pid)/cmdline") else { return [] }
+        return data.split(separator: 0, omittingEmptySubsequences: false).dropLast().map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    public static func directory(of pid: pid_t) -> String? {
+        guard pid > 0 else { return nil }
+        return try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/cwd")
+    }
+    #else
     /// The foreground group of the terminal `shell` is attached to, or nil when that's the shell
     /// itself (at its prompt) or the shell is gone.
     public static func group(ofShell shell: pid_t) -> pid_t? {
@@ -36,6 +64,8 @@ public enum ForegroundProgram {
         return arguments
     }
 
+    #endif
+
     /// The name people know a program by: `claude` for `/opt/homebrew/bin/claude`, and for
     /// one run by an interpreter (an npm-installed Claude Code is `node …/bin/claude`) its
     /// script's.
@@ -48,6 +78,7 @@ public enum ForegroundProgram {
         return first
     }
 
+    #if canImport(Darwin)
     /// A process's working directory, as the kernel has it: where a program that moved itself
     /// (an agent into its own worktree) really is, which the shell's last report (OSC 7) can't
     /// say until its next prompt.
@@ -61,6 +92,8 @@ public enum ForegroundProgram {
         return path.isEmpty ? nil : path
     }
 
+    #endif
+
     /// The foreground program's name for the terminal `shell` is attached to.
     public static func name(ofShell shell: pid_t) -> String? {
         group(ofShell: shell).flatMap { name(arguments: arguments(of: $0)) }
@@ -70,6 +103,7 @@ public enum ForegroundProgram {
         path.split(separator: "/").last.map(String.init) ?? path
     }
 
+    #if canImport(Darwin)
     private static func processInfo(_ pid: pid_t) -> kinfo_proc? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
@@ -77,4 +111,5 @@ public enum ForegroundProgram {
         guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
         return info
     }
+    #endif
 }

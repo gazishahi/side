@@ -1,2 +1,4 @@
 # Built by scripts/build-ghostty-vt.sh
 GhosttyVt.xcframework/
+# Built by scripts/build-ghostty-vt-linux.sh
+GhosttyVtLinux/

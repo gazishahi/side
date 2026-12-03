@@ -128,16 +128,21 @@ public struct SessionRecord: Codable, Sendable, Equatable {
     }
 }
 
-/// Where sessions live: `~/Library/Application Support/Side/run/`, readable only by the user.
+/// Where sessions live: `~/Library/Application Support/Side/run/` (on Linux, a remote host's
+/// `~/.side/run/`), readable only by the user.
 public enum SessionPaths {
     /// `SIDE_SESSIONS_DIR` overrides it, for tests.
     public static var runDirectory: URL {
         if let override = ProcessInfo.processInfo.environment["SIDE_SESSIONS_DIR"], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true)
         }
+        #if os(Linux)
+        return URL(fileURLWithPath: NSHomeDirectory() + "/.side/run", isDirectory: true)
+        #else
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support")
         return support.appendingPathComponent("Side/run", isDirectory: true)
+        #endif
     }
 
     @discardableResult
@@ -146,10 +151,12 @@ public enum SessionPaths {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         chmod(dir.path, 0o700)
         // Terminal contents stay off backups: they're saved for a restart, nothing more.
+        #if canImport(Darwin)
         var excluded = dir
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? excluded.setResourceValues(values)
+        #endif
         return dir
     }
 

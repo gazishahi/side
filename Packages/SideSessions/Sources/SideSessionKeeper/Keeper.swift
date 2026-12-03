@@ -1,5 +1,9 @@
 import CKeeperSpawn
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import GhosttyVt
 import SideSessionsKit
@@ -17,7 +21,6 @@ var childPID: pid_t = 0
 var terminal: GhosttyTerminal!
 var record: SessionRecord!
 var recordDirty = true
-var queue: Int32 = -1
 
 /// A line on stderr (the session's log file), dropped if it can't be written. `FileHandle.write`
 /// raises an Objective-C exception on a failed write, and on a full disk the keeper logged that
@@ -52,11 +55,6 @@ var toClientOffset = 0
 /// and a reattach gets it whole from the snapshot.
 let clientBacklogLimit = 32 << 20
 
-func watch(_ ident: Int32, _ filter: Int32, _ flags: Int32, fflags: UInt32 = 0, data: Int = 0) {
-    var event = kevent(ident: UInt(ident), filter: Int16(filter), flags: UInt16(flags), fflags: fflags, data: data, udata: nil)
-    _ = kevent(queue, &event, 1, nil, 0, nil)
-}
-
 func sendToClient(_ frame: Frame) {
     guard client >= 0 else { return }
     frame.payload.withUnsafeBytes { sendToClient(frame.kind, $0) }
@@ -79,7 +77,7 @@ func flushClient() {
         let n = toClient.withUnsafeBytes { write(client, $0.baseAddress! + toClientOffset, toClient.count - toClientOffset) }
         if n > 0 { toClientOffset += n; continue }
         if n < 0, errno == EINTR { continue }
-        if n < 0, errno == EAGAIN { watch(client, EVFILT_WRITE, EV_ADD | EV_ENABLE | EV_ONESHOT); return }
+        if n < 0, errno == EAGAIN { Loop.watchWriteOnce(client); return }
         dropClient(why: n < 0 ? "write: \(String(cString: strerror(errno)))" : "write: nothing written")
         return
     }
@@ -96,7 +94,7 @@ func dropClient(why: String? = nil) {
     guard client >= 0 else { return }
     if let why { log("client let go: \(why)") }
     exitReported = false
-    close(client) // closing removes its kqueue filters
+    close(client) // closing stops its watches
     client = -1
     attached = false
     readerBridges.store(false, ordering: .relaxed)
@@ -132,7 +130,7 @@ func writeToPTY(_ bytes: [UInt8]) {
 // MARK: - The reader thread
 
 /// The PTY is read on a thread of its own, as a terminal reading its own PTY does (non-blocking
-/// reads gathered into batches, bridged under a flood; see `Bridge`): waiting on the kqueue between reads, the keeper spent most of a flood idle, and reached
+/// reads gathered into batches, bridged under a flood; see `Bridge`): waiting on the loop between reads, the keeper spent most of a flood idle, and reached
 /// three quarters of a bare PTY's throughput (2026-11-03). The main loop takes what was read, in
 /// order, and does the rest (forwarding, the parse queue), so a snapshot stays in step with what
 /// a client was sent.
@@ -281,17 +279,12 @@ func startReader() {
             if ended { readEnded = true }
             readLock.unlock()
             // One wakeup per batch: while the loop is busy, batches pile up and go together.
-            if wasEmpty || ended { trigger(readIdent) }
+            if wasEmpty || ended { Loop.wake(readIdent) }
             if ended { return }
         }
     }
     thread.qualityOfService = .userInteractive
     thread.start()
-}
-
-func trigger(_ ident: UInt) {
-    var event = kevent(ident: ident, filter: Int16(EVFILT_USER), flags: 0, fflags: UInt32(NOTE_TRIGGER), data: 0, udata: nil)
-    _ = kevent(queue, &event, 1, nil, 0, nil)
 }
 
 /// What the reader has read since last time, forwarded and queued for parsing in order.
@@ -459,7 +452,7 @@ func noteActivity() {
     }
     guard spec.notifier != nil, now.timeIntervalSince(quietTimerArmedAt) > 1 else { return }
     quietTimerArmedAt = now
-    watch(5, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: 0 /* milliseconds */, data: Int((quietBeforeNotifying + 1.2) * 1000))
+    Loop.arm(timer: 5, milliseconds: Int((quietBeforeNotifying + 1.2) * 1000))
 }
 
 /// The quiet timer: an agent that worked and has now stopped.
@@ -467,7 +460,7 @@ func checkForTurnEnd() {
     let now = Date()
     let quiet = now.timeIntervalSince(record.lastOutputAt)
     guard quiet >= quietBeforeNotifying else {
-        watch(5, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: 0 /* milliseconds */, data: Int((quietBeforeNotifying - quiet) * 1000) + 50)
+        Loop.arm(timer: 5, milliseconds: Int((quietBeforeNotifying - quiet) * 1000) + 50)
         return
     }
     guard !attached, !notifiedThisBusySpell, let start = busySince, record.lastOutputAt.timeIntervalSince(start) >= busyBeforeNotifying else { return }
@@ -484,23 +477,28 @@ func notify(title: String? = nil, body: String) {
     guard now.timeIntervalSince(lastNotifiedAt) >= 30 else { return }
     lastNotifiedAt = now
     let arguments = [notifier, "--title", title ?? "Side", "--body", body, "--url", "side://run/\(spec.id)", "--group", spec.id]
-    var actions: posix_spawn_file_actions_t?
+    var actions = newSpawnFileActions()
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
     posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
     posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
     posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
-    var attributes: posix_spawnattr_t?
+    var attributes = newSpawnAttributes()
     posix_spawnattr_init(&attributes)
     defer { posix_spawnattr_destroy(&attributes) }
+    #if canImport(Darwin)
     posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+    #else
+    posix_spawnattr_setflags(&attributes, spawnSetsid)
+    #endif
     var cArgs: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
     var cEnv: [UnsafeMutablePointer<CChar>?] = (["PATH=/usr/bin:/bin"] as [String]).map { strdup($0) } + [nil]
     defer { (cArgs + cEnv).forEach { free($0) } }
     var pid: pid_t = 0
     if posix_spawn(&pid, notifier, &actions, &attributes, &cArgs, &cEnv) == 0 {
         // Reaped when it ends, so it never lingers as a zombie of ours.
-        Thread.detachNewThread { var status: Int32 = 0; waitpid(pid, &status, 0) }
+        let child = pid
+        Thread.detachNewThread { var status: Int32 = 0; waitpid(child, &status, 0) }
     }
 }
 
@@ -515,7 +513,7 @@ var snapshotTimerArmed = false
 func armSnapshotTimer() {
     guard !snapshotTimerArmed else { return }
     snapshotTimerArmed = true
-    watch(4, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: UInt32(NOTE_SECONDS), data: 30)
+    Loop.arm(timer: 4, seconds: 30)
 }
 
 /// Asks the parse thread for a snapshot; `wait` blocks until it's on disk (at shutdown).
@@ -542,7 +540,7 @@ func writeSnapshotFile() {
             let fd = userdata.assumingMemoryBound(to: Int32.self).pointee
             var offset = 0
             while offset < len {
-                let n = Darwin.write(fd, data + offset, len - offset)
+                let n = systemWrite(fd, data + offset, len - offset)
                 if n > 0 { offset += n } else if n < 0, errno == EINTR { continue } else { return false }
             }
             return true
@@ -623,15 +621,14 @@ func statusChanged() {
 }
 let eventLock = NSLock()
 var pendingEvents: [Event] = []
-/// The kqueue user event that wakes the main loop for them.
+/// The wakeup that brings the main loop to them.
 let eventIdent: UInt = 10
 
 func post(_ event: Event) {
     eventLock.lock()
     pendingEvents.append(event)
     eventLock.unlock()
-    var trigger = kevent(ident: eventIdent, filter: Int16(EVFILT_USER), flags: 0, fflags: UInt32(NOTE_TRIGGER), data: 0, udata: nil)
-    _ = kevent(queue, &trigger, 1, nil, 0, nil)
+    Loop.wake(eventIdent)
 }
 
 func handleEvents() {
@@ -823,7 +820,7 @@ func handle(_ frame: Frame) {
 func resize(_ size: Size) {
     guard size.cols > 0, size.rows > 0 else { return }
     var ws = winsize(ws_row: UInt16(size.rows), ws_col: UInt16(size.cols), ws_xpixel: 0, ws_ypixel: 0)
-    _ = ioctl(master, TIOCSWINSZ, &ws)
+    _ = ioctl(master, UInt(TIOCSWINSZ), &ws)
     withTerminal { _ = ghostty_terminal_resize(terminal, UInt16(size.cols), UInt16(size.rows), 8, 16) }
 }
 
@@ -834,9 +831,7 @@ func signalChild(_ request: SignalRequest) {
     if request.wholeTree {
         var frontier: [pid_t] = [childPID]
         while let pid = frontier.popLast() {
-            var children = [pid_t](repeating: 0, count: 512)
-            let bytes = proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<pid_t>.size))
-            for child in children.prefix(max(0, Int(bytes))) where child > 0 { targets.append(child); frontier.append(child) }
+            for child in childPIDs(of: pid) { targets.append(child); frontier.append(child) }
         }
     }
     for pid in targets { kill(pid, request.signal) }
@@ -879,7 +874,7 @@ func childExited() {
     exitPending = true
     reportExit()
     // Detached: kept until a client attaches and learns how it ended, or for a day.
-    watch(1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: UInt32(NOTE_SECONDS), data: 24 * 3600)
+    Loop.arm(timer: 1, seconds: 24 * 3600)
 }
 
 
@@ -901,14 +896,14 @@ func outputSinceTimers() {
     armSnapshotTimer()
     if !recordTimerArmed {
         recordTimerArmed = true
-        watch(2, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: UInt32(NOTE_SECONDS), data: 2)
+        Loop.arm(timer: 2, seconds: 2)
     }
     // Re-adding a timer restarts it, so this fires five seconds after the last output. Not
     // re-armed for every read: once a second at most.
     let now = Date()
     if now.timeIntervalSince(compressionTimerArmedAt) > 1 {
         compressionTimerArmedAt = now
-        watch(3, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: 0 /* milliseconds */, data: Int(quietBeforeCompressing * 1000) + 100)
+        Loop.arm(timer: 3, milliseconds: Int(quietBeforeCompressing * 1000) + 100)
     }
 }
 var compressionTimerArmedAt = Date.distantPast
@@ -945,7 +940,7 @@ func compressIfQuietLocked() {
     // five quiet seconds have passed: then it waits out the rest, rather than giving up.
     let quiet = Date().timeIntervalSince(record.lastOutputAt)
     guard quiet >= quietBeforeCompressing else {
-        watch(3, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: 0 /* milliseconds */, data: Int((quietBeforeCompressing - quiet) * 1000) + 50)
+        Loop.arm(timer: 3, milliseconds: Int((quietBeforeCompressing - quiet) * 1000) + 50)
         return
     }
     var activity: UInt64 = 0
@@ -960,12 +955,41 @@ func compressIfQuietLocked() {
     }
     if result == GHOSTTY_TERMINAL_COMPRESSION_RESULT_PENDING {
         // More to do: the next slice shortly, not a second from now.
-        watch(3, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: 0 /* milliseconds */, data: 50)
+        Loop.arm(timer: 3, milliseconds: 50)
         return
     }
     compressedAtActivity = activity
     // Freed pages back to the system now: macOS otherwise reclaims them only under pressure,
     // so the keeper looked as big as before compressing.
     ChunkPool.trim()
+    #if canImport(Darwin)
     malloc_zone_pressure_relief(nil, 0)
+    #else
+    keeper_malloc_trim()
+    #endif
 }
+
+// MARK: - Platform
+
+#if canImport(Darwin)
+func systemWrite(_ fd: Int32, _ data: UnsafeRawPointer, _ count: Int) -> Int { Darwin.write(fd, data, count) }
+func slaveName(_ master: Int32) -> String { ptsname(master).map { String(cString: $0) } ?? "" }
+
+func childPIDs(of pid: pid_t) -> [pid_t] {
+    var children = [pid_t](repeating: 0, count: 512)
+    let bytes = proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<pid_t>.size))
+    return children.prefix(max(0, Int(bytes))).filter { $0 > 0 }
+}
+#else
+func systemWrite(_ fd: Int32, _ data: UnsafeRawPointer, _ count: Int) -> Int { Glibc.write(fd, data, count) }
+func slaveName(_ master: Int32) -> String { keeper_ptsname(master).map { String(cString: $0) } ?? "" }
+
+/// `/proc/<pid>/task/<thread>/children`: every thread's children, space-separated.
+func childPIDs(of pid: pid_t) -> [pid_t] {
+    let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/task")) ?? []
+    return tasks.flatMap { task -> [pid_t] in
+        let list = (try? String(contentsOfFile: "/proc/\(pid)/task/\(task)/children", encoding: .utf8)) ?? ""
+        return list.split(separator: " ").compactMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+}
+#endif
