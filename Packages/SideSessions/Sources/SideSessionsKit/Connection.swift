@@ -84,6 +84,17 @@ public final class SessionConnection: @unchecked Sendable {
         return SessionConnection(fd: fd)
     }
 
+    /// A connection on a socket made elsewhere: one end of a socketpair whose other end is a
+    /// remote tab's ssh, running the host keeper's `--connect`.
+    public static func adopting(_ fd: Int32) -> SessionConnection {
+        #if canImport(Darwin)
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+        enlargeSocketBuffers(fd)
+        return SessionConnection(fd: fd)
+    }
+
     /// Starts reading. `onClose` runs once, after the last frame, when the keeper hangs up.
     public func start(queue: DispatchQueue, onFrame: @escaping @Sendable (Frame) -> Void, onClose: @escaping @Sendable () -> Void) {
         var decoder = FrameDecoder()

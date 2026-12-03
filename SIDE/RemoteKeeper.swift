@@ -1,4 +1,5 @@
 import Foundation
+import SideSessionsKit
 
 /// Side's session keeper on another machine (docs/adr/0001-remote-terminals-run-sides-keeper.md):
 /// installed over SSH, as VS Code installs its server, into `~/.side/bin/<version>/` there. Side.app
@@ -117,26 +118,60 @@ enum RemoteKeeper {
         }
         defer { if input != keeper.archive { try? FileManager.default.removeItem(at: input) } }
         let output: String
-        do { output = try ssh(destination, installScript(version: keeper.version, compressed: host.hasXZ), input: input) }
+        do { output = try ssh(destination, installScript(version: keeper.version, compressed: host.hasXZ), input: .file(input)) }
         catch Failure.ssh(let message) { throw Failure.install(message) }
         guard output.contains("side-installed") else { throw Failure.install("it didn't say it was done") }
         return keeper.remotePath
     }
 
+    // MARK: Sessions there
+
+    /// A new session's spec, for the host to finish (`--start`, SideSessionKeeper/Remote.swift):
+    /// its login shell, in its home, with its environment.
+    static func spec(cols: Int, rows: Int, client: [String: String]) -> LaunchSpec {
+        LaunchSpec(id: SessionPaths.newID(), executable: "", arguments: ["-l"], environment: ["TERM=xterm-256color", "COLORTERM=truecolor"],
+                   directory: "", cols: cols, rows: rows, client: client)
+    }
+
+    /// Starts `spec`'s session with the keeper at `keeper` (`ensureInstalled`): its id. Blocks.
+    static func start(_ spec: LaunchSpec, on destination: String, keeper: String) throws -> String {
+        let output = try ssh(destination, "\(SessionKeepers.shellQuoted(keeper)) --start", input: .data(try JSONEncoder().encode(spec)))
+        guard output.contains("side-started \(spec.id)") else { throw Failure.ssh("its keeper didn't start the session") }
+        return spec.id
+    }
+
+    /// The arguments for ssh to run `command` there, never asking. `--` so a destination can't be
+    /// read as an option.
+    static func sshArguments(_ destination: String, _ command: String) -> [String] {
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "--", destination, command]
+    }
+
     /// `ssh` path; tests set their own.
     nonisolated(unsafe) static var sshExecutable = URL(fileURLWithPath: "/usr/bin/ssh")
 
-    /// Runs `command` there and returns what it printed. `--` so a destination can't be read as
-    /// an option.
-    static func ssh(_ destination: String, _ command: String, input: URL? = nil) throws -> String {
+    enum Input { case none, file(URL), data(Data) }
+
+    /// Runs `command` there and returns what it printed.
+    static func ssh(_ destination: String, _ command: String, input: Input = .none) throws -> String {
         let process = Process()
         process.executableURL = sshExecutable
-        process.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", destination, command]
+        process.arguments = sshArguments(destination, command)
         let output = Pipe(), errors = Pipe()
         process.standardOutput = output
         process.standardError = errors
-        process.standardInput = try input.map { try FileHandle(forReadingFrom: $0) } ?? FileHandle.nullDevice
+        let inputPipe = Pipe()
+        switch input {
+        case .none: process.standardInput = FileHandle.nullDevice
+        case .file(let url): process.standardInput = try FileHandle(forReadingFrom: url)
+        case .data: process.standardInput = inputPipe
+        }
         do { try process.run() } catch { throw Failure.ssh(error.localizedDescription) }
+        if case .data(let data) = input {
+            // Small (a spec): fits the pipe, so written before anything is read. An ssh that has
+            // already given up is an error here (Side ignores SIGPIPE), and its own after.
+            try? inputPipe.fileHandleForWriting.write(contentsOf: data)
+            try? inputPipe.fileHandleForWriting.close()
+        }
         // Both read to the end before waiting, so neither pipe fills and stalls ssh.
         final class Box: @unchecked Sendable { var data = Data() }
         let errorText = Box(), errorsRead = DispatchSemaphore(value: 0)

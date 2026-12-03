@@ -1,4 +1,5 @@
 import XCTest
+import SideSessionsKit
 @testable import Side
 
 /// Installing Side's keeper on a host (SIDE/RemoteKeeper.swift), against a stand-in for ssh that
@@ -101,6 +102,44 @@ final class RemoteKeeperTests: XCTestCase {
         XCTAssertThrowsError(try RemoteKeeper.ensureInstalled(on: "pc") { _ in nil }) { error in
             XCTAssertEqual(error as? RemoteKeeper.Failure, .ssh("me@pc: Permission denied (publickey,password)."))
         }
+    }
+
+    /// The whole way, with this Mac's own keeper as the host's: a session started through ssh,
+    /// reached through ssh's input and output, typed into, let go of, and still running.
+    @MainActor
+    func testARemoteSessionIsStartedAndReachedThroughSSH() throws {
+        let keeper = try XCTUnwrap(SessionKeepers.keeperURL, "no keeper in the test host's bundle").path
+        let run = URL(fileURLWithPath: "/tmp/rkt-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        setenv("SIDE_SESSIONS_DIR", run.path, 1)
+        defer {
+            for record in SessionPaths.records() { kill(record.childPID, SIGKILL); kill(record.keeperPID, SIGKILL) }
+            try? FileManager.default.removeItem(at: run)
+            unsetenv("SIDE_SESSIONS_DIR")
+        }
+        let id = try RemoteKeeper.start(RemoteKeeper.spec(cols: 80, rows: 24, client: ["project": "p"]), on: "pc", keeper: keeper)
+        let link = try KeeperLink.connect(id, on: "pc", keeper: keeper)
+        var text = ""
+        link.onSnapshot = { text += String(decoding: $0, as: UTF8.self) }
+        link.onOutput = { text += String(decoding: Array($0), as: UTF8.self) }
+        link.attach(cols: 80, rows: 24, history: 1000)
+        // Typed at the prompt: a starting zsh drops what came before it.
+        XCTAssertTrue(waitUntil { text.contains("home") }, text)
+        link.input(Array("echo remote-$((6*7)) in $PWD\r".utf8))
+        XCTAssertTrue(waitUntil { text.contains("remote-42 in /") && text.contains("\(self.root.lastPathComponent)/home\r\n") }, text)
+        XCTAssertEqual(link.record?.client["project"], "p", "the host's record comes back in the welcome")
+        link.detach()
+        XCTAssertTrue(waitUntil { link.remoteRelayEnded }, "ssh ends when the tab lets go")
+        XCTAssertTrue(SessionPaths.records().contains { $0.id == id }, "the session goes on")
+    }
+
+    @MainActor
+    private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        return condition()
     }
 
     func testTheKeeperSideCarriesIsFoundInItsResources() throws {

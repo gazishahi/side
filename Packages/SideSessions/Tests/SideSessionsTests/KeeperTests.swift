@@ -365,6 +365,39 @@ final class KeeperTests: XCTestCase {
         try TestClient(id).attach()
     }
 
+    /// A remote tab (docs/adr/0001-remote-terminals-run-sides-keeper.md): over ssh there are no
+    /// sockets, only the command's input and output. `--start` takes the spec on its input and
+    /// fills in what only the host knows; `--connect` carries the protocol between those and the
+    /// session's socket, and letting go leaves the session running.
+    func testStartAndConnectCarryASessionOverPipes() throws {
+        let spec = LaunchSpec(id: SessionPaths.newID(), executable: "/bin/sh", arguments: ["-c", "echo \"at $PWD as $SIDE_START_TEST\"; sleep 30"],
+                              environment: ["TERM=xterm-256color"], directory: "", cols: 80, rows: 24, client: [:])
+        setenv("SIDE_START_TEST", "the host's", 1)
+        defer { unsetenv("SIDE_START_TEST") }
+        let start = Process()
+        start.executableURL = keeperURL
+        start.arguments = ["--start"]
+        let specInput = Pipe(), started = Pipe()
+        start.standardInput = specInput
+        start.standardOutput = started
+        try start.run()
+        specInput.fileHandleForWriting.write(try JSONEncoder().encode(spec))
+        try specInput.fileHandleForWriting.close()
+        start.waitUntilExit()
+        XCTAssertEqual(start.terminationStatus, 0)
+        XCTAssertEqual(String(decoding: started.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "side-started \(spec.id)\n")
+
+        let relay = try PipeClient(keeper: keeperURL, id: spec.id)
+        relay.send(Frame(.hello, json: Hello(build: "test")))
+        relay.send(Frame(.attach, json: Size(cols: 80, rows: 24)))
+        // Its directory and environment are the host's: the login's home and variables.
+        XCTAssertTrue(relay.waitFor { String(decoding: $0, as: UTF8.self).contains("at \(NSHomeDirectory()) as the host's") })
+        relay.letGo()
+        XCTAssertTrue(relay.exited(), "the relay ends when its input does")
+        XCTAssertTrue(waitUntil { SessionPaths.records().contains { $0.id == spec.id } }, "and the session goes on")
+        try TestClient(spec.id).attach()
+    }
+
     func testASecondClientTakesOver() throws {
         let id = try launch("echo hi; sleep 30")
         let first = try TestClient(id)
@@ -510,6 +543,51 @@ final class KeeperTests: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline { if condition() { return true }; usleep(20_000) }
         return condition()
+    }
+
+    /// `--connect` run as ssh runs it on a host: frames written to its input, read from its output.
+    final class PipeClient: @unchecked Sendable {
+        let process = Process()
+        private let input = Pipe(), output = Pipe()
+        private let lock = NSLock()
+        private var received: [UInt8] = []
+
+        init(keeper: URL, id: String) throws {
+            process.executableURL = keeper
+            process.arguments = ["--connect", id]
+            process.standardInput = input
+            process.standardOutput = output
+            output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                guard let self, !data.isEmpty else { return }
+                self.lock.lock(); self.received += data; self.lock.unlock()
+            }
+            try process.run()
+        }
+
+        func send(_ frame: Frame) { input.fileHandleForWriting.write(Data(frame.encoded)) }
+
+        /// Every output and snapshot payload so far, in order.
+        private var payloads: [UInt8] {
+            lock.lock(); var decoder = FrameDecoder(); decoder.append(received); lock.unlock()
+            var bytes: [UInt8] = []
+            while let frame = decoder.next() { if frame.kind == .output || frame.kind == .snapshot { bytes += frame.payload } }
+            return bytes
+        }
+
+        func waitFor(timeout: TimeInterval = 5, _ condition: ([UInt8]) -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline { if condition(payloads) { return true }; usleep(20_000) }
+            return condition(payloads)
+        }
+
+        func letGo() { try? input.fileHandleForWriting.close() }
+
+        func exited(timeout: TimeInterval = 5) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while process.isRunning, Date() < deadline { usleep(20_000) }
+            return !process.isRunning && process.terminationStatus == 0
+        }
     }
 
     /// A client that records what arrives.

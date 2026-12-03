@@ -18,10 +18,17 @@ import SideSessionsKit
 // socket, the attached client, the child's exit, and SIGTERM.
 //
 // Usage: SideSessionKeeper --launch <path to LaunchSpec JSON>   (the file is read and deleted)
+//        SideSessionKeeper --start          (a spec on the input; remote tabs, Remote.swift)
+//        SideSessionKeeper --connect <id>   (the session over the input and output; the same)
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
+if arguments.dropFirst().first == "--start" { startFromInput() }
+if arguments.dropFirst().first == "--connect" {
+    guard arguments.count > 2 else { fail("usage: SideSessionKeeper --connect <id>") }
+    relay(to: arguments[2])
+}
 guard let flag = arguments.firstIndex(of: "--launch"), arguments.indices.contains(flag + 1) else { fail("usage: SideSessionKeeper --launch <spec.json>") }
 let launchURL = URL(fileURLWithPath: arguments[flag + 1])
 guard let launched = (try? Data(contentsOf: launchURL)).flatMap({ try? JSONDecoder().decode(LaunchSpec.self, from: $0) }) else { fail("unreadable launch spec at \(launchURL.path)") }

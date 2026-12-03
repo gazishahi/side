@@ -373,9 +373,47 @@ final class KeeperLink {
     /// An existing session.
     static func connect(_ id: String) throws -> KeeperLink {
         let link = KeeperLink(id: id)
-        let connection = try SessionConnection.connect(to: SessionPaths.socket(id))
-        link.connection = connection
         link.record = SessionRecord.read(from: SessionPaths.record(id))
+        link.start(try SessionConnection.connect(to: SessionPaths.socket(id)))
+        return link
+    }
+
+    /// A session on another machine (docs/adr/0001-remote-terminals-run-sides-keeper.md): the
+    /// same protocol, through `ssh destination <keeper> --connect <id>` holding the other end of a
+    /// socketpair. Its record comes in the welcome. The connection ends when ssh does.
+    static func connect(_ id: String, on destination: String, keeper: String) throws -> KeeperLink {
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw SessionError.socket("socketpair", errno) }
+        let ssh = Process()
+        ssh.executableURL = RemoteKeeper.sshExecutable
+        ssh.arguments = RemoteKeeper.sshArguments(destination, "\(SessionKeepers.shellQuoted(keeper)) --connect \(id)")
+        let relayEnd = FileHandle(fileDescriptor: pair[1], closeOnDealloc: true)
+        ssh.standardInput = relayEnd
+        ssh.standardOutput = relayEnd
+        ssh.standardError = FileHandle.nullDevice
+        let link = KeeperLink(id: id)
+        ssh.terminationHandler = { [weak link] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { link?.remoteRelayEnded = true } }
+        }
+        do { try ssh.run() } catch {
+            close(pair[0])
+            throw RemoteKeeper.Failure.ssh(error.localizedDescription)
+        }
+        // Only ssh holds that end now: when it ends, this one reads the end.
+        try? relayEnd.close()
+        link.relay = ssh
+        link.start(SessionConnection.adopting(pair[0]))
+        return link
+    }
+
+    /// A remote session's ssh, which `detach` and a lost connection end.
+    private var relay: Process?
+    /// Its ssh has exited.
+    private(set) var remoteRelayEnded = false
+
+    private func start(_ connection: SessionConnection) {
+        let link = self
+        self.connection = connection
         connection.start(queue: DispatchQueue(label: "side.keeper.\(id)"), onFrame: { [weak link] frame in
             DispatchQueue.main.async { MainActor.assumeIsolated { link?.received(frame) } }
         }, onClose: { [weak link] in
@@ -383,7 +421,6 @@ final class KeeperLink {
         })
         // `events`: this Side reads program status and pwd frames (SIDE_RFC_SESSIONS.md).
         connection.send(Frame(.hello, json: Hello(build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "", events: true)))
-        return link
     }
 
     /// `history`: the lines of scrollback this terminal keeps, so the keeper sends no more.
@@ -451,6 +488,7 @@ final class KeeperLink {
 
     private func closed() {
         connection = nil
+        if let relay, relay.isRunning { relay.terminate() }
         guard !ended else { return }
         let lost = onLost
         onLost = nil
