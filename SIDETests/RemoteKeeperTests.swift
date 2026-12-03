@@ -9,6 +9,10 @@ final class RemoteKeeperTests: XCTestCase {
     private var savedSSH: URL!
 
     override func setUpWithError() throws {
+        // Sessions, and the keeper copy `SessionKeepers.keeperURL` makes, in a run directory of
+        // the test's own, set before anything asks for it: asked first, the copy went into the
+        // real one, and the next test's keeper ran from there. Short: a socket path must fit.
+        setenv("SIDE_SESSIONS_DIR", "/tmp/rkt-\(UUID().uuidString.prefix(8))", 1)
         root = FileManager.default.temporaryDirectory.appendingPathComponent("remote-keeper-\(UUID().uuidString)")
         let bin = root.appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -28,6 +32,9 @@ final class RemoteKeeperTests: XCTestCase {
     override func tearDownWithError() throws {
         RemoteKeeper.sshExecutable = savedSSH
         try? FileManager.default.removeItem(at: root)
+        for record in SessionPaths.records() { kill(record.childPID, SIGKILL); kill(record.keeperPID, SIGKILL) }
+        try? FileManager.default.removeItem(at: SessionPaths.runDirectory)
+        unsetenv("SIDE_SESSIONS_DIR")
     }
 
     private func script(_ url: URL, _ body: String) throws {
@@ -109,13 +116,6 @@ final class RemoteKeeperTests: XCTestCase {
     @MainActor
     func testARemoteSessionIsStartedAndReachedThroughSSH() throws {
         let keeper = try XCTUnwrap(SessionKeepers.keeperURL, "no keeper in the test host's bundle").path
-        let run = URL(fileURLWithPath: "/tmp/rkt-\(UUID().uuidString.prefix(8))", isDirectory: true)
-        setenv("SIDE_SESSIONS_DIR", run.path, 1)
-        defer {
-            for record in SessionPaths.records() { kill(record.childPID, SIGKILL); kill(record.keeperPID, SIGKILL) }
-            try? FileManager.default.removeItem(at: run)
-            unsetenv("SIDE_SESSIONS_DIR")
-        }
         let id = try RemoteKeeper.start(RemoteKeeper.spec(cols: 80, rows: 24, client: ["project": "p"]), on: "pc", keeper: keeper)
         let link = try KeeperLink.connect(id, on: "pc", keeper: keeper)
         var text = ""
@@ -130,6 +130,85 @@ final class RemoteKeeperTests: XCTestCase {
         link.detach()
         XCTAssertTrue(waitUntil { link.remoteRelayEnded }, "ssh ends when the tab lets go")
         XCTAssertTrue(SessionPaths.records().contains { $0.id == id }, "the session goes on")
+    }
+
+    /// A Run tab on "pc" (this Mac, through the stand-in ssh): its shell runs in the host's
+    /// keeper; a dropped connection says so and a key brings it back with its screen; closing
+    /// the tab ends the session there.
+    @MainActor
+    func testARemoteTabRunsInTheHostsKeeperAndSurvivesADroppedConnection() throws {
+        let keeper = try XCTUnwrap(SessionKeepers.keeperURL, "no keeper in the test host's bundle").path
+        let (manager, session) = try remoteTab(install: { _ in keeper })
+        defer { manager.teardownAll() }
+        let vc = session.viewController
+        let screen = { vc.terminalView.bufferText() }
+        XCTAssertTrue(waitUntil { screen().contains("home %") || screen().contains("home $") }, screen())
+        XCTAssertEqual(vc.remote?.keeper, keeper, "the host's keeper, for reconnecting")
+        let id = try XCTUnwrap(vc.keeperID)
+        vc.terminalView.send(text: "echo remote-$((6*7))\r")
+        XCTAssertTrue(waitUntil { screen().contains("remote-42") }, screen())
+
+        // The network drops: the host's end of ssh goes away.
+        let relays = Process()
+        relays.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        relays.arguments = ["-f", "connect \(id)"]
+        try relays.run(); relays.waitUntilExit()
+        XCTAssertTrue(waitUntil { screen().contains("Lost the connection to pc. Press a key to reconnect.") }, screen())
+        XCTAssertTrue(vc.rejoinIfTaken())
+        XCTAssertTrue(waitUntil { vc.terminalView.keeper != nil && screen().contains("remote-42") && !screen().contains("Lost the connection") }, screen())
+
+        manager.removeSession(session)
+        XCTAssertTrue(waitUntil { !SessionPaths.records().contains { $0.id == id } }, "closing the tab ends the session on the host")
+    }
+
+    /// A remembered remote tab whose session the host no longer has (it ended while Side was
+    /// away): ended, not a connection to retry.
+    @MainActor
+    func testARememberedRemoteTabWhoseSessionIsGoneSaysItEnded() throws {
+        let keeper = try XCTUnwrap(SessionKeepers.keeperURL, "no keeper in the test host's bundle").path
+        let (manager, session) = try remoteTab(remote: RemoteKeeper.Tab(destination: "pc", keeper: keeper)) { _ in XCTFail("not installed again"); return keeper }
+        defer { manager.teardownAll() }
+        let screen = { session.viewController.terminalView.bufferText() }
+        XCTAssertTrue(waitUntil { screen().contains("session ended unexpectedly") }, screen())
+        XCTAssertFalse(screen().contains("Press a key to reconnect"))
+    }
+
+    /// A host Side's keeper can't run on: the tab is a local shell running ssh into tmux, below a
+    /// line saying why.
+    @MainActor
+    func testARemoteTabFallsBackToTmuxWhereTheKeeperCantRun() throws {
+        let (manager, session) = try remoteTab(destination: "side-test.invalid") { _ in
+            throw RemoteKeeper.Failure.unsupported("Side's keeper runs on Linux; this is Darwin.")
+        }
+        defer { manager.teardownAll() }
+        let screen = { session.viewController.terminalView.bufferText() }
+        XCTAssertTrue(waitUntil { screen().contains("so this tab uses tmux there") }, screen())
+        XCTAssertNil(session.viewController.remote)
+    }
+
+    /// A started remote tab in a fresh run directory, with keepers on and `install` standing in
+    /// for the real one.
+    @MainActor
+    private func remoteTab(destination: String = "pc", remote: RemoteKeeper.Tab? = nil,
+                           install: @escaping (String) throws -> String) throws -> (TerminalSessionManager, TerminalSession) {
+        SessionKeepers.enabledForTesting = true
+        let savedInstall = RemoteKeeper.install
+        RemoteKeeper.install = install
+        addTeardownBlock {
+            RemoteKeeper.install = savedInstall
+            SessionKeepers.enabledForTesting = false
+        }
+        let project = root.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let manager = TerminalSessionManager(projectRoot: project) { _ in project }
+        let session = manager.makeSession(forTrackKey: "t", remote: remote ?? RemoteKeeper.Tab(destination: destination))
+        manager.setSessions([session], forTrackKey: "t")
+        let vc = session.viewController
+        vc.loadViewIfNeeded()
+        vc.view.frame = NSRect(x: 0, y: 0, width: 800, height: 500)
+        vc.view.layoutSubtreeIfNeeded()
+        vc.start()
+        return (manager, session)
     }
 
     @MainActor

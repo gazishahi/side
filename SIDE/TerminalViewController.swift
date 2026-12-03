@@ -558,6 +558,13 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
     var keeperID: String?
     /// Side's facts for the keeper's record: project and track, so a reopened project finds it.
     var keeperFacts: [String: String] = [:]
+    /// A tab on another machine (docs/adr/0001-remote-terminals-run-sides-keeper.md), set before
+    /// it starts: its keeper runs there, reached through ssh, and `keeperID` names its session
+    /// there. A new one installs the keeper and starts the session; a remembered one, with its
+    /// keeper known, only connects.
+    var remote: RemoteKeeper.Tab?
+    /// A remote tab learned its host's keeper: worth remembering.
+    var onRemoteChanged: (() -> Void)?
     /// Set before it starts when this tab's keeper ended without the session ending (a restart,
     /// a crash): the new shell starts below the old screen, and what was running is resumed,
     /// run again or offered (`SessionKeepers.recovery`).
@@ -818,6 +825,7 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
             terminalView.startProcess(executable: "/usr/bin/env", arguments: [launch.command] + launch.arguments, environment: environment, currentDirectory: workingDirectory)
             return
         }
+        if let remote, let keeperID { return startRemote(remote, id: keeperID) }
         if let keeperID, SessionKeepers.isEnabled, let record = SessionKeepers.liveRecord(keeperID), reattach(record) { return }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         // zsh gets its integration through a ZDOTDIR wrapper (the VS Code technique): the shell
@@ -869,6 +877,52 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
         return true
     }
 
+    /// A remote tab's session: the keeper installed and the session started there if it's new,
+    /// off the main thread (ssh, a second or two), then connected. Where Side's keeper can't run
+    /// (not Linux, ssh would have to ask), the tab is a local shell running ssh into tmux, as
+    /// remote tabs were before, below a line saying why.
+    private func startRemote(_ remote: RemoteKeeper.Tab, id: String) {
+        shellIntegration = .unavailable
+        terminalView.display(text: "\u{1B}[2mConnecting to \(remote.destination)\u{2026}\u{1B}[0m\r\n")
+        let cols = max(terminalView.columns, 2), rows = max(terminalView.rows, 2), facts = keeperFacts
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result<String, Error> {
+                if let keeper = remote.keeper { return keeper }
+                let keeper = try RemoteKeeper.install(remote.destination)
+                _ = try RemoteKeeper.start(RemoteKeeper.spec(id: id, cols: cols, rows: rows, client: facts), on: remote.destination, keeper: keeper)
+                return keeper
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.remoteStarted(result, id: id) } }
+        }
+    }
+
+    private func remoteStarted(_ result: Result<String, Error>, id: String) {
+        guard isAlive, let remote else { return }
+        switch result {
+        case .success(let keeper):
+            if remote.keeper != keeper { self.remote?.keeper = keeper; onRemoteChanged?() }
+            connectRemote(id: id)
+        case .failure(let error):
+            self.remote = nil
+            onRemoteChanged?()
+            didStart = false
+            ensureStarted()
+            let note = "Side\u{2019}s keeper can\u{2019}t run on \(remote.destination) (\(error)), so this tab uses tmux there."
+            runWhenReady("printf '\\033[2m%s\\033[0m\\n' \(SessionKeepers.shellQuoted(note)); "
+                         + RemoteHosts.command(for: remote.destination, session: RemoteHosts.newSessionName()))
+        }
+    }
+
+    /// Connects (again) to the remote tab's session, its screen from the keeper's snapshot.
+    private func connectRemote(id: String) {
+        guard let remote, let keeper = remote.keeper,
+              let link = try? KeeperLink.connect(id, on: remote.destination, keeper: keeper) else { return keeperSessionEnded(exitCode: nil, lost: true) }
+        rejoinsOnInput = false
+        wire(link)
+        let sized = !terminalView.bounds.isEmpty
+        link.attach(cols: sized ? terminalView.columns : 0, rows: sized ? terminalView.rows : 0, history: terminalView.scrollbackLines)
+    }
+
     /// The shell this tab had, still running in its keeper: its screen comes back from the
     /// keeper's snapshot, and its shell integration is the one it was started with.
     private func reattach(_ record: SessionRecord) -> Bool {
@@ -911,7 +965,7 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
         noteProgramStatus(ProgramStatusRecords(link.record?.programStatus ?? []))
         link.onProgramStatus = { [weak self] records in self?.noteProgramStatus(ProgramStatusRecords(records)) }
         link.onExit = { [weak self] exit in self?.keeperSessionEnded(exitCode: exit.status) }
-        link.onLost = { [weak self] replaced in self?.keeperConnectionLost(replaced: replaced) }
+        link.onLost = { [weak self, weak link] replaced in self?.keeperConnectionLost(replaced: replaced, remoteSessionGone: link?.remoteSessionGone ?? false) }
     }
 
     /// Once the new shell is ready: Claude resumes its conversation, an editor or watcher starts
@@ -1006,9 +1060,18 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
     /// Code sessions said they had ended while their keepers and Claude ran on, with no way back
     /// but a new tab (the owner, 2026-11-05). Taken by another Side, it's rejoined on the next
     /// key, not at once: two Sides would take it back and forth.
-    private func keeperConnectionLost(replaced: Bool) {
+    private func keeperConnectionLost(replaced: Bool, remoteSessionGone: Bool = false) {
         terminalView.keeper = nil
         guard isAlive else { return }
+        // A remote tab: the network or the host, not chased; a key tries again. A session the
+        // host no longer has has ended.
+        if let remote {
+            if remoteSessionGone { return keeperSessionEnded(exitCode: nil, lost: true) }
+            let why = replaced ? "This terminal is open in another Side" : "Lost the connection to \(remote.destination)"
+            terminalView.display(text: "\r\n\u{1B}[2m[\(why). Press a key to reconnect.]\u{1B}[0m\r\n")
+            rejoinsOnInput = true
+            return
+        }
         guard let keeperID, let record = SessionKeepers.liveRecord(keeperID) else { return keeperSessionEnded(exitCode: nil, lost: true) }
         if replaced {
             terminalView.display(text: "\r\n\u{1B}[2m[This terminal is open in another Side. Press a key to bring it back here.]\u{1B}[0m\r\n")
@@ -1034,6 +1097,11 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
     /// A key in a terminal another Side took: it comes back here (the key itself isn't sent).
     func rejoinIfTaken() -> Bool {
         guard rejoinsOnInput, isAlive else { return false }
+        if remote != nil, let keeperID {
+            terminalView.display(text: "\u{1B}c")
+            connectRemote(id: keeperID)
+            return true
+        }
         guard let keeperID, let record = SessionKeepers.liveRecord(keeperID) else {
             rejoinsOnInput = false
             keeperSessionEnded(exitCode: nil, lost: true)
@@ -1608,6 +1676,10 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
         }
         // A keeper's terminal this tab isn't attached to (another Side took it): closing the tab
         // still ends it, or it would run on with no tab, as two Claude Code sessions did.
+        if let keeperID, let remote {
+            SessionKeepers.endSession(keeperID, remote: remote)
+            return
+        }
         if let keeperID, SessionKeepers.liveRecord(keeperID) != nil {
             SessionKeepers.endSession(keeperID)
             return

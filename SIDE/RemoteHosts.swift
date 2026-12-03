@@ -3,10 +3,11 @@ import SideAgents
 
 /// Other machines a Terminal tab can open on (SIDE_RFC_AGENTS_ANYWHERE.md, part E1): the hosts
 /// named in `~/.ssh/config`, and the machines on the person's tailnet when Tailscale is installed.
-/// Side doesn't do networking of its own: a remote tab is `ssh` in a local tab, and on the host it
-/// runs inside tmux, so what runs there (an agent, a server) survives the connection dropping and
-/// the screen comes back on reconnecting. Agents' signals (titles, the bell, OSC 7501) pass through
-/// tmux to Side, so the activity list works for remote sessions too.
+/// Side doesn't do networking of its own: a remote tab goes through the system's `ssh`. On a Linux
+/// host it runs Side's own keeper there (RemoteKeeper, docs/adr/0001-remote-terminals-run-sides-keeper.md),
+/// so it is the same kind of tab as a local one. Elsewhere it falls back to `ssh` in a local tab,
+/// into tmux on the host (`command`), so what runs there still survives the connection dropping;
+/// agents' signals (titles, the bell, OSC 7501) pass through tmux to Side.
 enum RemoteHosts {
     struct Host: Equatable {
         /// What `ssh` is given: a config alias, a tailnet name, or `user@address`.

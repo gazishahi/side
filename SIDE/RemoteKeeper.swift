@@ -126,10 +126,20 @@ enum RemoteKeeper {
 
     // MARK: Sessions there
 
+    /// What a remote tab remembers: where, and once installed, the keeper there (its path from
+    /// the login directory).
+    struct Tab: Equatable {
+        let destination: String
+        var keeper: String?
+    }
+
+    /// Installs the keeper on a host, or says why not (`ensureInstalled`); tests set their own.
+    nonisolated(unsafe) static var install: (String) throws -> String = { try ensureInstalled(on: $0) }
+
     /// A new session's spec, for the host to finish (`--start`, SideSessionKeeper/Remote.swift):
     /// its login shell, in its home, with its environment.
-    static func spec(cols: Int, rows: Int, client: [String: String]) -> LaunchSpec {
-        LaunchSpec(id: SessionPaths.newID(), executable: "", arguments: ["-l"], environment: ["TERM=xterm-256color", "COLORTERM=truecolor"],
+    static func spec(id: String = SessionPaths.newID(), cols: Int, rows: Int, client: [String: String]) -> LaunchSpec {
+        LaunchSpec(id: id, executable: "", arguments: ["-l"], environment: ["TERM=xterm-256color", "COLORTERM=truecolor"],
                    directory: "", cols: cols, rows: rows, client: client)
     }
 

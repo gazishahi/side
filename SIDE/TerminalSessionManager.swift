@@ -143,13 +143,16 @@ final class TerminalSessionManager {
 
     /// A new, not-yet-started terminal in `directory` (or the track's own worktree).
     /// `keeperID`: a remembered tab's session, to reattach to if its keeper still runs.
-    func makeSession(forTrackKey key: String, inDirectory directory: String? = nil, keeperID: String? = nil) -> TerminalSession {
+    /// `remote`: a tab on another machine (`TerminalViewController.remote`); it needs keepers on.
+    func makeSession(forTrackKey key: String, inDirectory directory: String? = nil, keeperID: String? = nil, remote: RemoteKeeper.Tab? = nil) -> TerminalSession {
         let vc = TerminalViewController()
         let path = directory ?? directoryProvider(key).path
         vc.workingDirectory = path
         if SessionKeepers.isEnabled {
             let id = keeperID ?? SessionPaths.newID()
             vc.keeperID = id
+            vc.remote = remote
+            vc.onRemoteChanged = { [weak self] in self?.remember() }
             vc.keeperFacts = [SessionKeepers.Fact.project: projectRoot.path, SessionKeepers.Fact.track: key]
             vc.recoveredAgentSession = agentSession(forKeeper: id)
             vc.onAgentSessionReported = { [weak self] agent, session in self?.rememberAgentSession(agent: agent, session: session, forKeeper: id) }
@@ -382,6 +385,7 @@ final class TerminalSessionManager {
         var name: String?
         var keeperID: String?
         var trackKey: String
+        var remote: RemoteKeeper.Tab? = nil
     }
 
     /// The project's tabs in order, as Side last left them.
@@ -394,7 +398,8 @@ final class TerminalSessionManager {
             return tabs.compactMap { tab in
                 guard let directory = tab["directory"] else { return nil }
                 return RememberedTab(directory: directory, name: tab["name"].flatMap { $0.isEmpty ? nil : $0 },
-                                     keeperID: tab["keeper"].flatMap { $0.isEmpty ? nil : $0 }, trackKey: tab["track"] ?? "")
+                                     keeperID: tab["keeper"].flatMap { $0.isEmpty ? nil : $0 }, trackKey: tab["track"] ?? "",
+                                     remote: tab["remote"].flatMap { $0.isEmpty ? nil : RemoteKeeper.Tab(destination: $0, keeper: tab["remoteKeeper"].flatMap { $0.isEmpty ? nil : $0 }) })
             }
         }
         return rememberedTabsByTrack()
@@ -438,7 +443,8 @@ final class TerminalSessionManager {
         let kept = everySession().filter { !$0.viewController.isCommandSession && $0.viewController.workingDirectory != nil }
         let tabs = kept.map { session -> [String: String] in
             ["directory": session.viewController.workingDirectory ?? "", "name": session.customName ?? "",
-             "keeper": session.viewController.keeperID ?? "", "track": session.trackKey]
+             "keeper": session.viewController.keeperID ?? "", "track": session.trackKey,
+             "remote": session.viewController.remote?.destination ?? "", "remoteKeeper": session.viewController.remote?.keeper ?? ""]
         }
         var map = HeronDefaults.store.dictionary(forKey: Self.rememberedTabsKey) as? [String: [[String: String]]] ?? [:]
         map[projectRoot.path] = tabs

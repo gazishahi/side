@@ -266,8 +266,11 @@ enum SessionKeepers {
     /// Ends a session no tab shows: attached just long enough to end its whole process tree,
     /// as closing its tab would.
     @MainActor
-    static func endSession(_ id: String) {
-        guard let link = try? KeeperLink.connect(id) else { return }
+    static func endSession(_ id: String, remote: RemoteKeeper.Tab? = nil) {
+        let connected: KeeperLink?
+        if let remote, let keeper = remote.keeper { connected = try? KeeperLink.connect(id, on: remote.destination, keeper: keeper) }
+        else { connected = try? KeeperLink.connect(id) }
+        guard let link = connected else { return }
         ending.append(link)
         link.attach(cols: 0, rows: 0, history: 0)
         link.terminate()
@@ -392,8 +395,9 @@ final class KeeperLink {
         ssh.standardOutput = relayEnd
         ssh.standardError = FileHandle.nullDevice
         let link = KeeperLink(id: id)
-        ssh.terminationHandler = { [weak link] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { link?.remoteRelayEnded = true } }
+        ssh.terminationHandler = { [weak link] ssh in
+            let status = ssh.terminationStatus
+            DispatchQueue.main.async { MainActor.assumeIsolated { link?.relayEnded(status: status) } }
         }
         do { try ssh.run() } catch {
             close(pair[0])
@@ -410,6 +414,19 @@ final class KeeperLink {
     private var relay: Process?
     /// Its ssh has exited.
     private(set) var remoteRelayEnded = false
+    /// The keeper said hello: the session was there.
+    private(set) var welcomed = false
+    /// A remote connection that ended without a welcome, and not because ssh failed (255): the
+    /// keeper there said there's no such session (`--connect`). Known once `onLost` runs.
+    private(set) var remoteSessionGone = false
+    /// A remote connection's loss waits for ssh's exit, which says what was lost.
+    private var lossWaitsForRelay = false
+
+    private func relayEnded(status: Int32) {
+        remoteRelayEnded = true
+        remoteSessionGone = !welcomed && status != 255
+        if lossWaitsForRelay { lossWaitsForRelay = false; reportLoss() }
+    }
 
     private func start(_ connection: SessionConnection) {
         let link = self
@@ -471,7 +488,7 @@ final class KeeperLink {
 
     private func received(_ frame: Frame) {
         switch frame.kind {
-        case .welcome: record = frame.decode(Welcome.self)?.record ?? record
+        case .welcome: welcomed = true; record = frame.decode(Welcome.self)?.record ?? record
         case .snapshot: onSnapshot?(frame.payload)
         case .output: onOutput?(frame.payload[...])
         case .title: onTitle?(String(decoding: frame.payload, as: UTF8.self))
@@ -488,8 +505,21 @@ final class KeeperLink {
 
     private func closed() {
         connection = nil
-        if let relay, relay.isRunning { relay.terminate() }
-        guard !ended else { return }
+        guard !ended else {
+            if let relay, relay.isRunning { relay.terminate() }
+            return
+        }
+        // ssh ends moments after its socket does; its status says what was lost. One that
+        // lingers is ended.
+        if let relay, relay.isRunning {
+            lossWaitsForRelay = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if relay.isRunning { relay.terminate() } }
+            return
+        }
+        reportLoss()
+    }
+
+    private func reportLoss() {
         let lost = onLost
         onLost = nil
         lost?(replaced)

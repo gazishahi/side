@@ -148,9 +148,17 @@ final class RunWorkspaceViewController: NSViewController {
         }
     }
 
-    /// A tab on `destination`: ssh into tmux there, named for the machine.
+    /// A tab on `destination`, named for the machine: Side's keeper there
+    /// (docs/adr/0001-remote-terminals-run-sides-keeper.md), or with keepers off, ssh into tmux.
     func openRemoteSession(_ destination: String, name: String) {
-        openSession(command: RemoteHosts.command(for: destination, session: RemoteHosts.newSessionName()))
+        if SessionKeepers.isEnabled {
+            guard hasProject else { return }
+            loadViewIfNeeded()
+            createSession(remote: RemoteKeeper.Tab(destination: destination))
+            if let index = activeSessionIndex, sessions.indices.contains(index) { sessions[index].viewController.activate() }
+        } else {
+            openSession(command: RemoteHosts.command(for: destination, session: RemoteHosts.newSessionName()))
+        }
         if let index = activeSessionIndex, sessions.indices.contains(index) { terminals?.rename(sessions[index], to: name) }
     }
 
@@ -637,7 +645,7 @@ final class RunWorkspaceViewController: NSViewController {
         for index in restorable {
             let tab = tabs[index], id = tab.keeperID
             let recovering = id.flatMap { endedByID[$0] }
-            createSession(inDirectory: recovering.map(Self.recoveryDirectory) ?? tab.directory, keeperID: id, trackKey: tab.trackKey, show: false)
+            createSession(inDirectory: recovering.map(Self.recoveryDirectory) ?? tab.directory, keeperID: id, trackKey: tab.trackKey, remote: tab.remote, show: false)
             sessions.last?.customName = tab.name
             if let recovering { prepareRecovery(recovering) }
             if let id, liveIDs.contains(id) { sessions.last?.viewController.loadViewIfNeeded(); sessions.last?.viewController.start() }
@@ -675,10 +683,11 @@ final class RunWorkspaceViewController: NSViewController {
 
     /// A new tab, opened for `trackKey` (the current track unless restoring one): in its folder
     /// unless `directory` says where.
-    private func createSession(replacing index: Int? = nil, inDirectory directory: String? = nil, keeperID: String? = nil, trackKey: String? = nil, show: Bool = true) {
+    private func createSession(replacing index: Int? = nil, inDirectory directory: String? = nil, keeperID: String? = nil, trackKey: String? = nil,
+                               remote: RemoteKeeper.Tab? = nil, show: Bool = true) {
         guard let terminals else { return }
         // A restored tab reopens where it was, not wherever the track currently points.
-        let session = terminals.makeSession(forTrackKey: trackKey ?? self.trackKey, inDirectory: directory, keeperID: keeperID)
+        let session = terminals.makeSession(forTrackKey: trackKey ?? self.trackKey, inDirectory: directory, keeperID: keeperID, remote: remote)
         if let index, sessions.indices.contains(index) {
             sessions[index] = session
         } else {
