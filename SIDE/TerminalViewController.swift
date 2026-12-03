@@ -913,6 +913,39 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
         }
     }
 
+    /// A remote session the host no longer has. Lost rather than ended (the host restarted), it
+    /// starts again there as a Mac's does after a restart: its old screen, then what its program
+    /// said would resume it, or Side's guess (`resumeAfterRestart`). With the keeper this Side
+    /// carries, installed if the host's is older. Not more than once a minute: a session that
+    /// keeps going is let go.
+    private func recoverRemote(_ remote: RemoteKeeper.Tab, id: String) {
+        let now = Date()
+        if let last = lastRemoteRecovery, now.timeIntervalSince(last) < 60 { return keeperSessionEnded(exitCode: nil, lost: true) }
+        lastRemoteRecovery = now
+        var made = RemoteKeeper.spec(id: id, cols: max(terminalView.columns, 2), rows: max(terminalView.rows, 2), client: keeperFacts)
+        made.banner = SessionKeepers.restartBanner
+        let spec = made
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result<(String, RemoteRecovery), Error> {
+                let keeper = try RemoteKeeper.install(remote.destination)
+                return (keeper, try RemoteKeeper.recover(spec, on: remote.destination, keeper: keeper))
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.remoteRecovered(result, id: id) } }
+        }
+    }
+    private var lastRemoteRecovery: Date?
+
+    private func remoteRecovered(_ result: Result<(String, RemoteRecovery), Error>, id: String) {
+        guard isAlive, remote != nil else { return }
+        guard case .success(let (keeper, recovery)) = result, recovery != .gone else { return keeperSessionEnded(exitCode: nil, lost: true) }
+        if remote?.keeper != keeper { remote?.keeper = keeper; onRemoteChanged?() }
+        terminalView.display(text: "\u{1B}c")
+        connectRemote(id: id)
+        if case .recovered(let record, let hostKeeper, let resumeFile) = recovery {
+            resumeAfterRestart(record, onHost: (keeper: hostKeeper, resumeFile: resumeFile))
+        }
+    }
+
     /// Connects (again) to the remote tab's session, its screen from the keeper's snapshot.
     private func connectRemote(id: String) {
         guard let remote, let keeper = remote.keeper,
@@ -951,10 +984,14 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
     private var replayEndsAt: Date?
     private static let replayDuration: TimeInterval = 2
 
+    /// When this tab's keeper last sent its screen or output.
+    private var lastKeeperBytesAt: Date?
+
     private func wire(_ link: KeeperLink) {
         terminalView.keeper = link
-        link.onSnapshot = { [weak self] bytes in self?.terminalView.display(bytes[...]) }
-        link.onOutput = { [weak self] bytes in self?.terminalView.receive(bytes) }
+        lastKeeperBytesAt = nil
+        link.onSnapshot = { [weak self] bytes in self?.lastKeeperBytesAt = Date(); self?.terminalView.display(bytes[...]) }
+        link.onOutput = { [weak self] bytes in self?.lastKeeperBytesAt = Date(); self?.terminalView.receive(bytes) }
         link.onTitle = { [weak self] title in
             guard let self, self.reattachedTitlePending else { return }
             self.reattachedTitlePending = false
@@ -969,12 +1006,13 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
     }
 
     /// Once the new shell is ready: Claude resumes its conversation, an editor or watcher starts
-    /// again, anything else is offered.
-    private func resumeAfterRestart(_ record: SessionRecord) {
+    /// again, anything else is offered. `onHost`: a remote tab's, whose keeper (`--recover`)
+    /// already wrote what the program reported, there, for its own `--resume`.
+    private func resumeAfterRestart(_ record: SessionRecord, onHost: (keeper: String, resumeFile: String?)? = nil) {
         // Claude Code with no conversation of its own on record: the folder's newest that no
-        // other tab has, rather than the latest for every such tab.
+        // other tab has, rather than the latest for every such tab. Only on this Mac.
         var session = recoveredAgentSession
-        if session == nil, ForegroundProgram.name(arguments: record.foreground) == "claude" {
+        if session == nil, onHost == nil, ForegroundProgram.name(arguments: record.foreground) == "claude" {
             let claimed = SessionKeepers.claimedClaudeSessions.union(TerminalSessionManager.rememberedClaudeSessions())
             session = SessionKeepers.unclaimedClaudeSession(in: currentDirectory ?? record.directory, claimed: claimed)
         }
@@ -985,17 +1023,23 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
         case .resume(let reported):
             // Written for the keeper to read once (0600, in the private run directory), then the
             // line that has it run the program. Offered under UI testing, as below.
-            let file = SessionPaths.resume(keeperID ?? record.id)
-            guard let keeper = SessionKeepers.keeperURL,
-                  (try? JSONEncoder().encode(ProgramResumeLaunch(reported)).write(to: file, options: .atomic)) != nil else { return }
-            chmod(file.path, 0o600)
-            let line = SessionKeepers.resumeLine(keeper: keeper.path, file: file.path)
+            let line: String
+            if let onHost {
+                guard let file = onHost.resumeFile else { return }
+                line = SessionKeepers.resumeLine(keeper: onHost.keeper, file: file)
+            } else {
+                let file = SessionPaths.resume(keeperID ?? record.id)
+                guard let keeper = SessionKeepers.keeperURL,
+                      (try? JSONEncoder().encode(ProgramResumeLaunch(reported)).write(to: file, options: .atomic)) != nil else { return }
+                chmod(file.path, 0o600)
+                line = SessionKeepers.resumeLine(keeper: keeper.path, file: file.path)
+            }
             guard !AppDelegate.isUITesting else {
                 rerunOffer = line
                 onRerunOfferChanged?()
                 return
             }
-            whenShellIsReady { [weak self] in self?.terminalView.send(text: line + "\r") }
+            typeWhenReady(line, onHost: onHost != nil)
         case .offer(let command):
             rerunOffer = command
             onRerunOfferChanged?()
@@ -1007,8 +1051,18 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
                 onRerunOfferChanged?()
                 return
             }
-            whenShellIsReady { [weak self] in self?.terminalView.send(text: command + "\r") }
+            typeWhenReady(command, onHost: onHost != nil)
         }
+    }
+
+    /// A recovered tab's line, typed once its shell is ready. A host's shell has no integration
+    /// to say so (and a starting zsh drops what's typed before its prompt): ready once its screen
+    /// has been still for half a second, its prompt drawn.
+    private func typeWhenReady(_ line: String, onHost: Bool, waited: Int = 0) {
+        guard onHost else { return whenShellIsReady { [weak self] in self?.terminalView.send(text: line + "\r") } }
+        guard isAlive else { return }
+        if waited >= 100 || lastKeeperBytesAt.map({ Date().timeIntervalSince($0) >= 0.5 }) == true { return terminalView.send(text: line + "\r") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.typeWhenReady(line, onHost: true, waited: waited + 1) }
     }
 
     /// Runs `body` once the shell is past its startup (prompt drawn, integration settled), or
@@ -1078,8 +1132,9 @@ final class TerminalViewController: NSViewController, TerminalSurfaceDelegate {
         terminalView.keeper = nil
         guard isAlive else { return }
         // A remote tab: the network or the host, not chased; a key tries again. A session the
-        // host no longer has has ended.
+        // host no longer has is started again there if it was lost (`recoverRemote`), else ended.
         if let remote {
+            if remoteSessionGone, let keeperID { return recoverRemote(remote, id: keeperID) }
             if remoteSessionGone { return keeperSessionEnded(exitCode: nil, lost: true) }
             let why = replaced ? "This terminal is open in another Side" : "Lost the connection to \(remote.destination)"
             terminalView.display(text: "\r\n\u{1B}[2m[\(why). Press a key to reconnect.]\u{1B}[0m\r\n")

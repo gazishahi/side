@@ -193,3 +193,49 @@ public enum SessionPaths {
         }
     }
 }
+
+/// What a host's keeper says of a session it was asked to recover (`--recover`, a remote tab
+/// whose host restarted), one line on its output: `side-recovered <base64 JSON>`, or
+/// `side-live` (it never stopped) or `side-gone` (it ended, or was closed: nothing to recover).
+public enum RemoteRecovery: Equatable, Sendable {
+    case gone
+    case live
+    /// Started again under its id. `record`: the session as it was before; `keeper`: the keeper
+    /// there, for `--resume`; `resumeFile`: what its program said would resume it, written for
+    /// that (`ProgramResumeLaunch`), when it said.
+    case recovered(record: SessionRecord, keeper: String, resumeFile: String?)
+
+    private struct Recovered: Codable {
+        var record: SessionRecord
+        var keeper: String
+        var resumeFile: String?
+    }
+
+    public var line: String {
+        switch self {
+        case .gone: return "side-gone"
+        case .live: return "side-live"
+        case .recovered(let record, let keeper, let resumeFile):
+            let data = (try? JSONEncoder().encode(Recovered(record: record, keeper: keeper, resumeFile: resumeFile))) ?? Data()
+            return "side-recovered " + data.base64EncodedString()
+        }
+    }
+
+    /// From the output, which can hold a login's own lines too; nil when it says none of these.
+    public init?(output: String) {
+        for line in output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ", maxSplits: 1)
+            switch parts.first {
+            case "side-gone": self = .gone; return
+            case "side-live": self = .live; return
+            case "side-recovered":
+                guard parts.count > 1, let data = Data(base64Encoded: String(parts[1])),
+                      let recovered = try? JSONDecoder().decode(Recovered.self, from: data) else { return nil }
+                self = .recovered(record: recovered.record, keeper: recovered.keeper, resumeFile: recovered.resumeFile)
+                return
+            default: continue
+            }
+        }
+        return nil
+    }
+}

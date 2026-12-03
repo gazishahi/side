@@ -162,15 +162,52 @@ final class RemoteKeeperTests: XCTestCase {
     }
 
     /// A remembered remote tab whose session the host no longer has (it ended while Side was
-    /// away): ended, not a connection to retry.
+    /// away): ended, not a connection to retry, and nothing started in its place.
     @MainActor
     func testARememberedRemoteTabWhoseSessionIsGoneSaysItEnded() throws {
         let keeper = try XCTUnwrap(SessionKeepers.keeperURL, "no keeper in the test host's bundle").path
-        let (manager, session) = try remoteTab(remote: RemoteKeeper.Tab(destination: "pc", keeper: keeper)) { _ in XCTFail("not installed again"); return keeper }
+        let (manager, session) = try remoteTab(remote: RemoteKeeper.Tab(destination: "pc", keeper: keeper)) { _ in keeper }
         defer { manager.teardownAll() }
         let screen = { session.viewController.terminalView.bufferText() }
         XCTAssertTrue(waitUntil { screen().contains("session ended unexpectedly") }, screen())
         XCTAssertFalse(screen().contains("Press a key to reconnect"))
+        XCTAssertTrue(SessionPaths.records().isEmpty, "nothing started")
+    }
+
+    /// The host restarts under a remote tab: its keeper saves the screen and goes. Reconnecting
+    /// finds no session, so it starts again there, below its old screen, and the command the
+    /// program reported (OSC 7577) runs, through the host's keeper, as a Mac's does.
+    @MainActor
+    func testARemoteTabWhoseHostRestartedComesBackAndResumesItsProgram() throws {
+        let keeper = try XCTUnwrap(SessionKeepers.keeperURL, "no keeper in the test host's bundle").path
+        let (manager, session) = try remoteTab(install: { _ in keeper })
+        defer { manager.teardownAll() }
+        let vc = session.viewController
+        let screen = { vc.terminalView.bufferText() }
+        XCTAssertTrue(waitUntil { screen().contains("home %") || screen().contains("home $") }, screen())
+        let id = try XCTUnwrap(vc.keeperID)
+        // The shell reports how to resume: sh -c 'echo resumed-$((6*7)) in "$PWD"; sleep 30'.
+        // `${$}`: in zsh, `$$:t` is `$$` with its tail taken.
+        let argv = ["sh", "-c", "echo resumed-$((6*7)) in \"$PWD\"; sleep 30"].map { Data($0.utf8).base64EncodedString() }.joined(separator: ",")
+        vc.terminalView.send(text: "echo before-$((6*7)); b=\"pid=${$}:time=$(date +%s):argv=\(argv)\"; "
+                             + "printf '\\033]7577;%s:mac=%s\\007' \"$b\" \"$(printf '%s:%s' \"$b\" \"$OSC7577_TOKEN\" | shasum -a 256 | cut -c1-64)\"\r")
+        XCTAssertTrue(waitUntil { screen().contains("before-42") && SessionPaths.records().first { $0.id == id }?.resume.isEmpty == false }, screen())
+
+        // The host shuts down: its keeper saves the screen and goes, the shell with the machine.
+        let old = try XCTUnwrap(SessionPaths.records().first { $0.id == id })
+        kill(old.keeperPID, SIGTERM)
+        XCTAssertTrue(waitUntil { kill(old.keeperPID, 0) != 0 })
+        kill(old.childPID, SIGKILL)
+        XCTAssertTrue(waitUntil { screen().contains("Lost the connection to pc. Press a key to reconnect.") }, screen())
+
+        XCTAssertTrue(vc.rejoinIfTaken())
+        XCTAssertTrue(waitUntil(20) { screen().contains("resumed-42 in /") && screen().contains("\(self.root.lastPathComponent)/home") }, screen())
+        let text = screen()
+        let order = ["before-42", SessionKeepers.restartBanner, "resumed-42 in"].compactMap { text.range(of: $0)?.lowerBound }
+        XCTAssertEqual(order.count, 3, text)
+        XCTAssertEqual(order, order.sorted(), "out of order:\n\(text)")
+        XCTAssertNotEqual(SessionPaths.records().first { $0.id == id }?.keeperPID, old.keeperPID, "a new keeper, same session")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SessionPaths.resume(id).path), "read once")
     }
 
     /// A host Side's keeper can't run on: the tab is a local shell running ssh into tmux, below a

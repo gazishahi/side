@@ -20,12 +20,14 @@ import SideSessionsKit
 // Usage: SideSessionKeeper --launch <path to LaunchSpec JSON>   (the file is read and deleted)
 //        SideSessionKeeper --start          (a spec on the input; remote tabs, Remote.swift)
 //        SideSessionKeeper --connect <id>   (the session over the input and output; the same)
+//        SideSessionKeeper --recover        (a spec on the input: a session the host lost, started again; the same)
 //        SideSessionKeeper --resume <path>  (a program to resume, typed into a recovered shell; Resume.swift)
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
 if arguments.dropFirst().first == "--start" { startFromInput() }
+if arguments.dropFirst().first == "--recover" { recoverFromInput() }
 if arguments.dropFirst().first == "--resume" {
     guard arguments.count > 2 else { fail("usage: SideSessionKeeper --resume <path>") }
     resumeProgram(from: arguments[2])

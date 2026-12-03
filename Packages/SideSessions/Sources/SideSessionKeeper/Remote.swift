@@ -18,18 +18,66 @@ import SideSessionsKit
 /// an empty executable is its shell, an empty directory its home, and the environment is its
 /// own beneath the spec's (without the `SSH_` variables of a connection that's about to end).
 func startFromInput() -> Never {
+    let spec = specFromInput()
+    launchOnHost(spec)
+    print("side-started \(spec.id)")
+    exit(0)
+}
+
+/// `--recover`: a session the host lost (it restarted, so its keeper is gone but its record and
+/// screen are still in the run directory) started again under its id from the spec on the input,
+/// as a Mac's are after a restart: below its saved screen, in the directory its shell last
+/// reported, and with what its program said would resume it (OSC 7577) written for `--resume`.
+/// Says which on the output (`RemoteRecovery`): recovered, still live, or gone (it ended, or
+/// was closed), when nothing is started.
+func recoverFromInput() -> Never {
+    var spec = specFromInput()
+    // Live if its keeper answers. Connecting alone never disturbs a session (`main.swift`).
+    if let connection = try? SessionConnection.connect(to: SessionPaths.socket(spec.id)) {
+        connection.close()
+        print(RemoteRecovery.live.line)
+        exit(0)
+    }
+    guard let old = SessionRecord.read(from: SessionPaths.record(spec.id)), old.exit == nil else {
+        print(RemoteRecovery.gone.line)
+        exit(0)
+    }
+    func isDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return !path.isEmpty && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+    if spec.directory.isEmpty, let last = [old.pwd, old.directory].first(where: isDirectory) { spec.directory = last }
+    let snapshot = SessionPaths.snapshot(spec.id).path
+    spec.restoreFrom = FileManager.default.fileExists(atPath: snapshot) ? snapshot : nil
+    var resumeFile: String?
+    if let reported = ProgramResumeRecord.chosen(old.resume), let data = try? JSONEncoder().encode(ProgramResumeLaunch(reported)) {
+        let file = SessionPaths.resume(spec.id)
+        if FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) { resumeFile = file.path }
+    }
+    let keeper = launchOnHost(spec)
+    print(RemoteRecovery.recovered(record: old, keeper: keeper, resumeFile: resumeFile).line)
+    exit(0)
+}
+
+private func specFromInput() -> LaunchSpec {
     let input = FileHandle.standardInput.readDataToEndOfFile()
-    guard var spec = try? JSONDecoder().decode(LaunchSpec.self, from: input) else { fail("unreadable launch spec on the input") }
+    guard let spec = try? JSONDecoder().decode(LaunchSpec.self, from: input) else { fail("unreadable launch spec on the input") }
+    return spec
+}
+
+/// Starts `spec`'s keeper, detached, with what only the host knows filled in; this keeper's path.
+@discardableResult
+private func launchOnHost(_ given: LaunchSpec) -> String {
+    var spec = given
     let host = ProcessInfo.processInfo.environment
     if spec.executable.isEmpty { spec.executable = host["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/sh" }
     if spec.directory.isEmpty { spec.directory = host["HOME"] ?? "/" }
-    let given = Set(spec.environment.map { String($0.prefix { $0 != "=" }) })
-    spec.environment = host.filter { !$0.key.hasPrefix("SSH_") && !given.contains($0.key) }
+    let names = Set(spec.environment.map { String($0.prefix { $0 != "=" }) })
+    spec.environment = host.filter { !$0.key.hasPrefix("SSH_") && !names.contains($0.key) }
         .map { "\($0.key)=\($0.value)" }.sorted() + spec.environment
     guard let keeper = Bundle.main.executableURL else { fail("can't tell where this keeper is") }
     do { try KeeperLauncher.launch(spec, keeper: keeper) } catch { fail("\(error)") }
-    print("side-started \(spec.id)")
-    exit(0)
+    return keeper.path
 }
 
 /// `--connect <id>`: the session's socket and this command's input and output, joined until

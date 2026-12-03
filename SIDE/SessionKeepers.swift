@@ -522,8 +522,10 @@ final class KeeperLink {
             return
         }
         // ssh ends moments after its socket does; its status says what was lost. One that
-        // lingers is ended.
-        if let relay, relay.isRunning {
+        // lingers is ended. Waited for until its exit is handled here, not only while it runs:
+        // one already gone, its exit not yet here, read as a dropped connection, never as a
+        // session the host no longer has (found by RemoteKeeperTests, 2026-12-03).
+        if let relay, !remoteRelayEnded {
             lossWaitsForRelay = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if relay.isRunning { relay.terminate() } }
             return

@@ -36,6 +36,8 @@ it first.
 - The trust boundary is the person's own user: anything running as them in a terminal can have a
   command run there after a restart. The same programs could already edit the person's shell
   startup files, so this adds no new reach, but it is a new way in.
-- Remote tabs' records stay on the host; resuming them after the host restarts is not built.
+- A remote tab's records stay on the host. After the host restarts, reconnecting finds the session
+  gone, and the keeper there starts it again under its id (`--recover`, 2026-12-03): below its saved
+  screen, with the reported command written there for its own `--resume`, which Side then types.
 - Undoing this means offering reported commands instead (`Recovery.resume` → `.offer`), a
   one-line change.

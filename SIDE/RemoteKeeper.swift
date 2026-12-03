@@ -150,6 +150,15 @@ enum RemoteKeeper {
         return spec.id
     }
 
+    /// A session the host no longer has (`--connect` found none): started again there if it was
+    /// lost rather than ended, as after the host restarted (`--recover`, SideSessionKeeper/Remote.swift).
+    /// `spec` as for `start`. Blocks.
+    static func recover(_ spec: LaunchSpec, on destination: String, keeper: String) throws -> RemoteRecovery {
+        let output = try ssh(destination, "\(SessionKeepers.shellQuoted(keeper)) --recover", input: .data(try JSONEncoder().encode(spec)))
+        guard let recovery = RemoteRecovery(output: output) else { throw Failure.ssh("its keeper didn't say what became of the session") }
+        return recovery
+    }
+
     /// The arguments for ssh to run `command` there, never asking. `--` so a destination can't be
     /// read as an option.
     static func sshArguments(_ destination: String, _ command: String) -> [String] {

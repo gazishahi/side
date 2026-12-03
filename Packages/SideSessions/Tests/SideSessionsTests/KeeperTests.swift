@@ -398,6 +398,67 @@ final class KeeperTests: XCTestCase {
         try TestClient(spec.id).attach()
     }
 
+    /// A remote tab whose host restarted: `--recover` starts the session again under its id, below
+    /// its saved screen, in the directory it last reported, with what its program said would
+    /// resume it written for `--resume`; a session still running, or one that ended, is left be.
+    func testRecoverStartsALostSessionAgainAndHandsBackWhatToResume() throws {
+        func recover(_ id: String) throws -> RemoteRecovery? {
+            let spec = LaunchSpec(id: id, executable: "/bin/sh", arguments: ["-c", "echo \"recovered in $PWD\"; sleep 30"],
+                                  environment: ["TERM=xterm-256color"], directory: "", cols: 80, rows: 24, client: [:],
+                                  banner: "Restored after a restart")
+            let process = Process()
+            process.executableURL = keeperURL
+            process.arguments = ["--recover"]
+            let input = Pipe(), output = Pipe()
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            input.fileHandleForWriting.write(try JSONEncoder().encode(spec))
+            try input.fileHandleForWriting.close()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            return RemoteRecovery(output: String(decoding: data, as: UTF8.self))
+        }
+        XCTAssertEqual(try recover(SessionPaths.newID()), .gone, "no such session")
+
+        // vim, "a b": the program's report; /private/tmp: the directory the shell last reported (OSC 7).
+        let id = try launch("cd /private/tmp; printf '\\033]7;file://host/private/tmp\\007'; echo before-the-restart; "
+                            + resumeReport("argv=dmlt,YSBi") + "; sleep 30")
+        let first = try TestClient(id)
+        try first.attach()
+        XCTAssertTrue(first.waitForText("before-the-restart"))
+        XCTAssertTrue(waitUntil { !self.resumeRecords(id).isEmpty && SessionPaths.records().first { $0.id == id }?.pwd == "/private/tmp" })
+        XCTAssertEqual(try recover(id), .live, "still running: left be")
+        first.close()
+
+        // The host shuts down: the keeper saves the screen and goes, the shell with the machine.
+        let old = try XCTUnwrap(SessionPaths.records().first { $0.id == id })
+        kill(old.keeperPID, SIGTERM)
+        XCTAssertTrue(waitUntil { kill(old.keeperPID, 0) != 0 })
+        kill(old.childPID, SIGKILL)
+
+        guard case .recovered(let record, let keeper, let resumeFile) = try recover(id) else { return XCTFail("not recovered") }
+        XCTAssertEqual(record.id, id)
+        XCTAssertEqual(record.resume.first?.argv, ["vim", "a b"], "the session as it was")
+        XCTAssertEqual(URL(fileURLWithPath: keeper).resolvingSymlinksInPath(), keeperURL.resolvingSymlinksInPath(), "this keeper, for --resume")
+        let file = try XCTUnwrap(resumeFile)
+        XCTAssertEqual(file, SessionPaths.resume(id).path)
+        let launch = try JSONDecoder().decode(ProgramResumeLaunch.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+        XCTAssertEqual(launch.argv, ["vim", "a b"])
+        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: file)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let second = try TestClient(id)
+        try second.attach()
+        XCTAssertTrue(second.waitForText("recovered in /private/tmp"), second.text)
+        let text = second.text
+        let order = ["before-the-restart", "Restored after a restart", "recovered in"].compactMap { text.range(of: $0)?.lowerBound }
+        XCTAssertEqual(order.count, 3, text)
+        XCTAssertEqual(order, order.sorted(), "out of order:\n\(text)")
+        XCTAssertTrue(waitUntil { SessionPaths.records().first { $0.id == id }?.keeperPID != old.keeperPID })
+        XCTAssertEqual(try recover(id), .live, "recovered once")
+    }
+
     func testASecondClientTakesOver() throws {
         let id = try launch("echo hi; sleep 30")
         let first = try TestClient(id)
