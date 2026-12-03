@@ -2,7 +2,11 @@ import CKeeperSpawn
 #if canImport(Darwin)
 import Darwin
 #else
+#if canImport(Musl)
+import Musl // the static keeper (scripts/build-keeper-linux.sh)
+#else
 import Glibc
+#endif
 #endif
 import Foundation
 import GhosttyVt
@@ -981,7 +985,11 @@ func childPIDs(of pid: pid_t) -> [pid_t] {
     return children.prefix(max(0, Int(bytes))).filter { $0 > 0 }
 }
 #else
+#if canImport(Musl)
+func systemWrite(_ fd: Int32, _ data: UnsafeRawPointer, _ count: Int) -> Int { Musl.write(fd, data, count) }
+#else
 func systemWrite(_ fd: Int32, _ data: UnsafeRawPointer, _ count: Int) -> Int { Glibc.write(fd, data, count) }
+#endif
 func slaveName(_ master: Int32) -> String { keeper_ptsname(master).map { String(cString: $0) } ?? "" }
 
 /// `/proc/<pid>/task/<thread>/children`: every thread's children, space-separated.

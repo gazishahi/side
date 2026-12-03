@@ -2,7 +2,9 @@
 #define _GNU_SOURCE
 #include "keeper_linux.h"
 
+#ifdef __GLIBC__
 #include <malloc.h>
+#endif
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/epoll.h>
@@ -77,5 +79,11 @@ long keeper_peer_uid(int fd) {
 
 const char *keeper_ptsname(int master) { return ptsname(master); }
 
-void keeper_malloc_trim(void) { malloc_trim(0); }
+// glibc keeps freed memory until asked; musl (the static keeper, scripts/build-keeper-linux.sh)
+// hands it back by itself.
+void keeper_malloc_trim(void) {
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
 #endif

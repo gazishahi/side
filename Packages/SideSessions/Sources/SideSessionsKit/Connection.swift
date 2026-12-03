@@ -3,7 +3,11 @@ import Darwin
 #else
 // Linux's Dispatch has no Sendable annotations; macOS's does, and that's what this was written to.
 @preconcurrency import Dispatch
+#if canImport(Musl)
+import Musl // the static keeper (scripts/build-keeper-linux.sh)
+#else
 import Glibc
+#endif
 #endif
 import Foundation
 
@@ -67,7 +71,7 @@ public final class SessionConnection: @unchecked Sendable {
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         #else
-        let fd = Glibc.socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        let fd = systemSocket()
         guard fd >= 0 else { throw SessionError.socket("socket", errno) }
         #endif
         enlargeSocketBuffers(fd)
@@ -234,6 +238,16 @@ public func newSpawnAttributes() -> SpawnAttributes { posix_spawnattr_t() }
 /// glibc's `POSIX_SPAWN_SETSID` (spawn.h), which Swift's Glibc module leaves out (it's behind
 /// `_GNU_SOURCE`).
 public let spawnSetsid: Int16 = 0x80
+#if canImport(Musl)
+public let streamSocket = SOCK_STREAM
+func systemSocket() -> Int32 { Musl.socket(AF_UNIX, streamSocket, 0) }
+func systemConnect(_ fd: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 { Musl.connect(fd, address, length) }
+func systemClose(_ fd: Int32) { _ = Musl.close(fd) }
+#else
+/// glibc's is an enum.
+public let streamSocket = Int32(SOCK_STREAM.rawValue)
+func systemSocket() -> Int32 { Glibc.socket(AF_UNIX, streamSocket, 0) }
 func systemConnect(_ fd: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 { Glibc.connect(fd, address, length) }
 func systemClose(_ fd: Int32) { _ = Glibc.close(fd) }
+#endif
 #endif

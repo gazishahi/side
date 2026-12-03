@@ -2,7 +2,11 @@
 import Darwin
 #else
 import Foundation
+#if canImport(Musl)
+import Musl // the static keeper (scripts/build-keeper-linux.sh)
+#else
 import Glibc
+#endif
 #endif
 
 /// The program in a terminal's foreground: its process group's leader, as the kernel has it.

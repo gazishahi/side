@@ -2,7 +2,11 @@
 import Darwin
 #else
 import CKeeperSpawn
+#if canImport(Musl)
+import Musl // the static keeper (scripts/build-keeper-linux.sh)
+#else
 import Glibc
+#endif
 #endif
 
 /// What woke the keeper's loop (`main.swift`).
@@ -80,7 +84,7 @@ enum Loop {
 }
 #else
 /// Linux: epoll, with an eventfd per wakeup, a timerfd per timer, one signalfd, and a pidfd for
-/// the child. Each registration carries a tag saying what it is (`Tag`).
+/// the child (or SIGCHLD, without one). Each registration carries a tag saying what it is (`Tag`).
 enum Loop {
     private static var epoll: Int32 = -1
     private static var wakeups: [UInt: Int32] = [:]
@@ -115,8 +119,12 @@ enum Loop {
 
     static func watchExit(of pid: pid_t) {
         let fd = keeper_pidfd_open(pid)
-        guard fd >= 0 else { fail("pidfd_open: \(errno)") }
-        add(fd, Tag.child.with(UInt64(fd)))
+        if fd >= 0 { return add(fd, Tag.child.with(UInt64(fd))) }
+        // Kernels before 5.3 have no pidfd (Ubuntu 18.04, Debian 10), nor has Docker's x86
+        // emulation: SIGCHLD instead, which any child's end sends and `childExited` sorts out.
+        // Raised once now, for a child that ended before SIGCHLD was blocked.
+        watchSignal(SIGCHLD)
+        raise(SIGCHLD)
     }
 
     static func watchSignal(_ signal: Int32) {
@@ -174,7 +182,9 @@ enum Loop {
                 if let fd = timers[Int(value)] { keeper_drain(fd) }
                 handle(.timer(Int(value)))
             case .signals:
-                while case let signal = keeper_signalfd_read(signals), signal > 0 { handle(.signal(signal)) }
+                while case let signal = keeper_signalfd_read(signals), signal > 0 {
+                    handle(signal == SIGCHLD ? .childExited : .signal(signal))
+                }
             case .child:
                 // Once: the pidfd stays readable after the exit.
                 close(Int32(value))

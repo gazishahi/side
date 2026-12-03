@@ -2,7 +2,11 @@ import CKeeperSpawn
 #if canImport(Darwin)
 import Darwin
 #else
+#if canImport(Musl)
+import Musl // the static keeper (scripts/build-keeper-linux.sh)
+#else
 import Glibc
+#endif
 #endif
 import Foundation
 import GhosttyVt
@@ -38,7 +42,7 @@ unlink(socketURL.path)
 #if canImport(Darwin)
 let listener = socket(AF_UNIX, SOCK_STREAM, 0)
 #else
-let listener = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+let listener = socket(AF_UNIX, streamSocket, 0)
 #endif
 guard listener >= 0 else { fail("socket: \(errno)") }
 var address = sockaddr_un()
@@ -117,9 +121,11 @@ writeRecord()
 
 Loop.start()
 // Before any thread starts: on Linux a signal is taken from a signalfd only if every thread
-// blocks it, and a thread made earlier would receive SIGTERM itself, and ignore it.
+// blocks it, and a thread made earlier would receive SIGTERM itself, and ignore it. The child's
+// exit too: without a pidfd it's SIGCHLD (`Loop.watchExit`).
 Loop.watchSignal(SIGTERM)
 Loop.watchSignal(SIGHUP)
+Loop.watchExit(of: childPID)
 registerTerminalCallbacks()
 Loop.addWakeup(eventIdent)
 Loop.addWakeup(readIdent)
@@ -127,7 +133,6 @@ startParser()
 
 
 Loop.watchReads(listener)
-Loop.watchExit(of: childPID)
 // Timers 2 (the record's last-output time) and 3 (compression) are armed by output.
 startReader()
 log("session \(spec.id): \(spec.executable) as \(childPID)")

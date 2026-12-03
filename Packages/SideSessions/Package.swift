@@ -8,8 +8,8 @@ import PackageDescription
 /// the run directory, and the client side of a connection.
 #if os(Linux)
 /// A remote host's keeper (docs/adr/0001-remote-terminals-run-sides-keeper.md): the keeper and what
-/// it shares with Side, nothing Side draws with. libghostty-vt comes from
-/// scripts/build-ghostty-vt-linux.sh, as a static library under GhosttyVtLinux/ (git-ignored).
+/// it shares with Side, nothing Side draws with. Built by scripts/build-keeper-linux.sh, which passes
+/// the architecture's libghostty-vt (scripts/build-ghostty-vt-linux.sh, under GhosttyVtLinux/, git-ignored).
 let linuxVt = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("GhosttyVtLinux").path
 let package = Package(
     name: "SideSessions",
@@ -22,8 +22,7 @@ let package = Package(
         .target(name: "CKeeperSpawn", path: "Sources/CKeeperSpawn", linkerSettings: [.linkedLibrary("util")]),
         .executableTarget(name: "SideSessionKeeper", dependencies: ["SideSessionsKit", "CKeeperSpawn", "GhosttyVt"],
                           path: "Sources/SideSessionKeeper",
-                          swiftSettings: [.swiftLanguageMode(.v5), .unsafeFlags(["-Xcc", "-I\(linuxVt)/include"])],
-                          linkerSettings: [.unsafeFlags(["-L\(linuxVt)/lib"])]),
+                          swiftSettings: [.swiftLanguageMode(.v5), .unsafeFlags(["-Xcc", "-I\(linuxVt)/include"])]),
         .systemLibrary(name: "GhosttyVt", path: "GhosttyVtLinux"),
     ],
     swiftLanguageModes: [.v6]
