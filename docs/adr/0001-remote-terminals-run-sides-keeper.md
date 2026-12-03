@@ -43,3 +43,6 @@ A remote tab runs Side's keeper on the host, as E1 was first written:
 - Not decided here: handing the PTY to the app while a tab is on screen (Miguel de Icaza's
   idea). The hop it saves is a local socket copy; measure input latency through the keeper
   before considering it.
+- **2026-12-03, measured and not pursued (the owner):** the keeper hop adds 0.02–0.03 ms a key
+  against a 14.6 ms keypress-to-screen time (`Benchmarks/Sessions/results/2026-12-03/`). A handoff
+  would save nothing anyone could see, and remote tabs couldn't use it.
