@@ -206,6 +206,8 @@ database, a watcher), where to reach it, and when it stops.
    without tmux, a login shell and a line saying how to install it. Side's local keeper keeps the
    ssh across Side restarts; tmux keeps the session across disconnects. Not yet: reconnecting a
    dropped tab by itself, port forwarding, and a Linux keeper if tmux falls short.
+   *Reversed 2026-12-02 (the owner): the Linux keeper after all, tmux the fallback.* See
+   `docs/adr/0001-remote-terminals-run-sides-keeper.md`.
 6. **E2, remote projects.** Its own RFC first, for the file-system layer.
 7. **E3** and Agent's GUI for more agents, as needed.
 
