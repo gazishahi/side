@@ -28,6 +28,13 @@ for line in sys.stdin:
         sid = "agent-%d-%d" % (os.getpid(), count[0])
         folders[sid] = p.get("cwd")
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": sid, "configOptions": options}})
+        # Claude Code's own commands, as claude-agent-acp lists them once a session is open.
+        up(sid, {"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "compact", "description": "Clear conversation history but keep a summary in context", "input": {"hint": "<optional custom summarization instructions>"}},
+            {"name": "context", "description": "Visualize current context usage"},
+            {"name": "review", "description": "Review a pull request", "input": {"hint": "[pr-number]"}},
+            {"name": "mcp", "description": "Manage MCP servers"},
+            {"name": "mcp:github:pr", "description": "Summarize a pull request (MCP)"}]})
     elif meth == "session/list":
         sessions = [{"sessionId": "earlier-chat", "cwd": p.get("cwd"), "title": "Earlier chat about the docs", "updatedAt": "2026-11-01T09:00:00.000Z"}]
         for path in glob.glob(os.path.join(config, "sessions", "*.json")):

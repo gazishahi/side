@@ -1,0 +1,126 @@
+# Agent stage polish: good enough to leave the Claude Code TUI
+
+Status: in progress (2026-12-04: the owner took decisions 1–3 below; step 1 built). Research in
+`SIDE_RESEARCH_AGENT_SURFACE_2026-12.md`; builds on `SIDE_RFC_SESSIONS.md` (Agent = the GUI of any
+session, "it must beat the TUI").
+
+## Why
+
+The owner, 2026-12-04: `/new` crashed Side; Claude Code's own commands don't show in `/`; the
+stage "feels archaic": replies don't stream smoothly, menus look ugly, and it doesn't hold a
+candle to the products doing the same thing. The Editor is Side's strongest stage; Agent should
+match it.
+
+## What the code does today
+
+- **Commands.** `ACPHarness.handleNotification` (`Packages/SideAgents/.../ACPHarness.swift` ~716)
+  drops `available_commands_update`, so the commands Claude Code reports (built-ins, `.claude/commands`,
+  skills, plugin commands, MCP prompts as `mcp:name`, and the adapter's own `/mcp`, `/plugin`,
+  `/remote-control`) never reach Side. The `/` list is six hard-coded rows
+  (`ThinkWorkspaceViewController.swift` ~1567) plus Library prompts, prefix-matched; three of the six
+  (`/manual`, `/guarded`, `/full`) set Heron's autonomy, which ACP agents don't read.
+- **Streaming.** Chunks are coalesced to one flush per 35 ms (`scheduleStreamFlush`) and appended
+  to the bubble as *plain text*; the markdown render happens once, when the turn ends
+  (`TextBlockView.setBody`, ~2532). So mid-stream the user reads raw `**`, backticks and fences,
+  text lands in network-sized lumps, and the finished message visibly re-flows into its formatted
+  form. Rich blocks (code, tables, mermaid) crossfade in at the end.
+- **Menus.** `MentionCompletionPopup` draws each row as one string ("/name · blurb") in a
+  26 pt table: no name/description hierarchy, icons, groups, key hints or fuzzy match.
+- **Tool calls.** ACP tool calls are one caption line (`→ Title · summary · ✓ result`) inside a
+  "Worked for…" group; commands are cards with live output. Thinking is a condensed label.
+- **Composer.** One queued message (`queuedMessage`), not a queue; no steer; editing a sent
+  message just resends for ACP agents (`editAndResend`); no model/mode shortcut keys.
+
+## Fixed in this change
+
+`/new` crash (0.8.6, three reports 2026-12-04, all `EXC_BREAKPOINT` in
+`ACPHarness.handleNotification`'s `agent_message_chunk` case). Claude Code with Remote Control on
+says "Remote Control connected" as a message when each session opens, outside any turn, so
+nothing cleared `streamingIndex`. `/new` emptied `entries` but left the index; the new session's
+same message indexed the empty list and trapped. `clearEntries()` now empties the entries and
+every index into them; the two other places that emptied the list (opening an archived or a
+listed chat) had the same hole. Test: `testANewConversationAfterAnOpeningMessageTakesTheNextOne`.
+
+## Proposed work, in order
+
+Sizes are rough: S ≈ a day, M ≈ 2–4 days, L ≈ a week, for one session with on-screen checks.
+
+### 1. Provider commands in `/` (M)
+
+- Read `available_commands_update` into a live per-session list on `ACPHarness`
+  (`availableCommands: [name, description, hint]`), replaced whenever the agent resends it.
+- The list arrives only once a session is open; Side already opens one ahead of the first message
+  (`prepareSession`), so `/` fills within a second of the stage opening. Show "Loading Claude
+  Code's commands…" until then rather than an empty or Side-only list.
+- Choosing an agent command inserts `/name ` into the composer (not run on pick), with its hint as
+  ghost text after it; sending sends the text as an ordinary prompt (that's all ACP asks).
+- Unknown `/x` is refused before sending (since Claude Code 2.1.274 an unknown command costs a
+  model turn).
+- Side's own commands stay, in their own group: `/new`, `/history`, `/library`. Drop the three
+  Heron autonomy commands; the agent's own modes are in the pill.
+
+### 2. Smooth streaming (M–L)
+
+- **Paced reveal** (Zed's rule): keep the received text as the truth and reveal a prefix on the
+  display link, `pending / 200 ms` per frame on grapheme boundaries, so bursts become an even
+  flow and nothing lags more than ~200 ms. Any structural event (tool call, turn end) reveals the
+  rest at once.
+- **Formatted while streaming**: split the reply into closed markdown blocks (blank line outside
+  fences); finished blocks are rendered once and frozen, only the open tail block re-renders.
+  An open code fence draws as a code block from its first line. The end-of-turn re-flow goes away.
+- **One-shot fade** for each new block (opacity, ~300 ms, never replayed; off under Reduce Motion).
+- Measure it: token-to-glyph latency and dropped frames on a long reply, before and after, the way
+  Alloy's numbers are measured, so the claim is exact.
+
+### 3. A command palette and menus that look designed (M)
+
+- One menu component for `/`, `@` and the + menu: rows ~28 pt, name in medium weight, description
+  secondary and one line (tooltip only when cut), group headers (Side · Claude Code · Skills · MCP),
+  a symbol per row, key hints on the right, selection that follows the keyboard.
+- Ranking: exact name, prefix, word boundary, fuzzy; description matches last.
+- Same glass/vibrancy as the system menus (behind-window, as the popup already uses), sized to
+  content. Rules first, in `DesignSystem.swift`, then the component (design coherence).
+
+### 4. Tool calls, thinking and permissions (M)
+
+- One line per read/search, merged runs ("Read 6 files"); edits as diff cards; commands as the
+  existing cards; a permission prompt as an open card with Return = allow, Esc = deny.
+- Every file in a tool line opens in Editor at the range.
+- Thinking expands while it streams and folds when done, unless the user opened it.
+
+### 5. Composer: queue, steer, interrupt (S–M)
+
+- A queue strip over the composer: items editable, removable, sendable now. Enter queues while
+  the agent works; ⌘Enter steers (sends now). Stop pauses the queue rather than sending it.
+
+### 6. Scroll and long transcripts (S)
+
+- Pin the sent message near the top with room below for the reply; stop following the moment the
+  user scrolls up; a "Jump to latest" pill. (Realization by screens already exists.)
+
+### Later, worth discussing
+
+- Provider replies as native UI: `/context` and `/usage` as gauges, not text.
+- Structured command arguments from `argument-hint` (`[file]` completes files).
+- Transcript density toggle (Normal / Thinking / Verbose, ⌃O as in Claude desktop).
+- Edit-and-resend and rewind for ACP agents (fork the agent's session at a message).
+
+## Decisions
+
+Taken by the owner, 2026-12-04:
+
+1. Order as above: commands, streaming, menus, tools, composer, scroll. Commands first.
+2. A picked agent command is inserted as `/name ` for the user to finish and send, not run.
+3. `/manual`, `/guarded`, `/full` (Heron's) are dropped.
+
+Open:
+
+4. Streaming: paced reveal plus per-block rendering (recommended), or paced reveal alone first?
+
+## Built
+
+- **Step 1 (2026-12-04).** `ACPHarness.availableCommands` from `available_commands_update`, kept
+  across a new conversation until the new session lists its own. `/` lists Side's commands, then
+  the agent's, then Library prompts; picking an agent command inserts `/name ` with its hint as
+  ghost text; an unknown `/name` isn't sent ("Claude Code has no /name"). Not yet: the
+  "loading" row before the list arrives, grouping and fuzzy ranking (step 3).

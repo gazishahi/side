@@ -111,6 +111,26 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertTrue(waitFor { said() == ["Remote Control connected."] }, "\(h.entries.map(\.kind))")
     }
 
+    /// The agent's own commands are read as its session opens, and replaced whole when it lists
+    /// them again; a new conversation keeps the old list until the new session sends its own.
+    func testTheAgentsCommandsAreReadAndKeptCurrent() throws {
+        let h = try harness()
+        defer { h.teardown() }
+        h.prepareSession()
+        XCTAssertTrue(waitFor { !h.availableCommands.isEmpty })
+        XCTAssertEqual(h.availableCommands, [
+            AgentCommand(name: "compact", description: "Clear history but keep a summary", hint: "<optional custom summarization instructions>"),
+            AgentCommand(name: "review", description: "Review a pull request", hint: nil),
+            AgentCommand(name: "mcp:github:pr", description: "An MCP prompt", hint: nil),
+        ])
+        _ = run(h, "recommands")
+        XCTAssertEqual(h.availableCommands.map(\.name), ["compact", "deploy"])
+        XCTAssertEqual(h.availableCommands.last?.hint, "environment")
+        h.startNewConversation()
+        XCTAssertEqual(h.availableCommands.map(\.name), ["compact", "deploy"], "kept until the new session lists its own")
+        XCTAssertTrue(waitFor { h.availableCommands.count == 3 })
+    }
+
     /// Opening a session ahead of time for an agent that isn't there is a note, not a failed run.
     func testPreparingAMissingAgentIsANoteNotAFailure() {
         let agent = ACPAgent(id: "mock", displayName: "Mock", binary: "mock", installHint: "install mock")
@@ -643,6 +663,12 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s", "configOptions": options()}})
         # Claude Code with Remote Control on says so as a message as each session opens, outside any turn.
         if os.path.exists(os.path.join(p["cwd"], "note-on-open")): say("Remote Control connected.")
+        up({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "compact", "description": "Clear history but keep a summary", "input": {"hint": "<optional custom summarization instructions>"}},
+            {"name": "review", "description": "Review a pull request"},
+            {"name": "review", "description": "A repeat of a name"},
+            {"name": "", "description": "Nameless"},
+            {"name": "mcp:github:pr", "description": "An MCP prompt", "input": {"hint": ""}}]})
     elif meth == "session/list":
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessions": [
             {"sessionId": "older", "cwd": p["cwd"], "title": "Older chat", "updatedAt": "2026-11-01T10:00:00.000Z"},
@@ -718,6 +744,12 @@ for line in sys.stdin:
             call("terminal/release", {"sessionId": "s", "terminalId": tid})
             t2 = call("terminal/create", {"sessionId": "s", "command": "/bin/echo", "args": ["x"], "cwd": "/"})
             say("T2:" + ("ERR " + t2["error"]["message"] if "error" in t2 else "ok"))
+        elif scenario == "recommands":
+            # A skill added mid-session: the agent sends its whole list again.
+            up({"sessionUpdate": "available_commands_update", "availableCommands": [
+                {"name": "compact", "description": "Clear history but keep a summary"},
+                {"name": "deploy", "description": "Ship it", "input": {"hint": "environment"}}]})
+            say("ok")
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
 """#
 }

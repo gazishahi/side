@@ -124,6 +124,9 @@ public final class ACPHarness: Harness {
     private var agentCanListSessions = false
     /// The agent's todo list for this conversation, as it last reported it (ACP `plan`).
     public private(set) var plan: [AgentPlanItem] = []
+    /// The agent's slash commands, as it last listed them (ACP `available_commands_update`). Kept
+    /// across a new conversation until the new session lists its own, so `/` doesn't go empty.
+    public private(set) var availableCommands: [AgentCommand] = []
     // Side's tools for the agent over MCP (multi-agent RFC step 1).
     private let toolServer: SideToolServer?
     private let trackContext: @MainActor @Sendable () -> [AgentTrackSummary]
@@ -714,7 +717,7 @@ public final class ACPHarness: Harness {
         }
         guard method == "session/update", let update = params["update"] as? [String: Any],
               let kind = update["sessionUpdate"] as? String else { return }
-        if replaying, !drawingReplay, !["config_option_update", "current_mode_update", "usage_update", "plan"].contains(kind) { return }
+        if replaying, !drawingReplay, !["config_option_update", "current_mode_update", "usage_update", "plan", "available_commands_update"].contains(kind) { return }
         if kind != "user_message_chunk" { replayUserIndex = nil }
         switch kind {
         case "user_message_chunk":
@@ -730,6 +733,9 @@ public final class ACPHarness: Harness {
         case "plan":
             plan = Self.planItems(update["entries"])
             notify(.phaseChanged)
+        case "available_commands_update":
+            // The whole list each time: the agent may add, drop or redescribe commands at will.
+            availableCommands = Self.commands(update["availableCommands"])
         case "agent_message_chunk":
             guard let text = Self.text(update["content"]) else { return }
             thinkingIndex = nil
@@ -824,7 +830,7 @@ public final class ACPHarness: Harness {
                 retryIndex = append(.meta(text))
             }
         default:
-            break // command lists, mode changes: not shown yet
+            break
         }
     }
 
@@ -1124,6 +1130,18 @@ public final class ACPHarness: Harness {
         (raw as? [[String: Any]] ?? []).compactMap { entry in
             guard let content = entry["content"] as? String, !content.isEmpty else { return nil }
             return AgentPlanItem(content: content, status: AgentPlanItem.Status(rawValue: entry["status"] as? String ?? "") ?? .pending)
+        }
+    }
+
+    /// ACP's `availableCommands`: a name and description each, and an optional `input.hint`.
+    /// Nameless entries and repeats of a name are dropped; the first wins.
+    nonisolated static func commands(_ raw: Any?) -> [AgentCommand] {
+        var seen: Set<String> = []
+        return (raw as? [[String: Any]] ?? []).compactMap { entry in
+            guard let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespaces), !name.isEmpty,
+                  seen.insert(name).inserted else { return nil }
+            let hint = ((entry["input"] as? [String: Any])?["hint"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return AgentCommand(name: name, description: entry["description"] as? String ?? "", hint: hint)
         }
     }
 

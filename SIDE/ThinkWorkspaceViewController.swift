@@ -252,12 +252,17 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             let builtIn = Self.slashCommands
                 .filter { query.isEmpty || $0.name.hasPrefix(query) }
                 .map { "/\($0.name) · \($0.blurb)" }
-            // The Library's saved prompts, after the commands; a built-in name always wins.
+            // The agent's own (Claude Code's built-ins, custom commands, skills, MCP prompts),
+            // then the Library's saved prompts; on a shared name, Side's wins, then the agent's.
+            let agent = (self?.agentCommands ?? [])
+                .filter { !Self.builtInSlashNames.contains($0.name) && (query.isEmpty || $0.name.lowercased().hasPrefix(query)) }
+            let agentNames = Set(agent.map(\.name))
             let saved = PromptLibrary.all(projectRoot: self?.workingRootURL)
-                .filter { !Self.builtInSlashNames.contains($0.name) && (query.isEmpty || $0.name.hasPrefix(query)) }
+                .filter { !Self.builtInSlashNames.contains($0.name) && !agentNames.contains($0.name) && (query.isEmpty || $0.name.hasPrefix(query)) }
                 .map { "/\($0.name) · \($0.title)" }
-            return builtIn + saved
+            return builtIn + agent.map { $0.description.isEmpty ? "/\($0.name)" : "/\($0.name) · \($0.description)" } + saved
         }
+        composer.slashHint = { [weak self] name in self?.agentCommands.first { $0.name == name }?.hint }
         composer.onSlashCommand = { [weak self] name in self?.performSlashCommand(name) }
         composer.onAction = { [weak self] in self?.composerActionTapped() }
         composer.onSendReplacementTapped = { [weak self] in self?.continueAfterHeron() }
@@ -758,6 +763,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     private func composerActionTapped() {
         guard let runner else { return }
+        if let name = unknownCommand(in: composer.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            composer.showNotice("\(runner.harnessName ?? "The agent") has no /\(name)")
+            return
+        }
         // While the agent is working the button means Stop — but pressing Return with text in
         // the composer means "send this next", which is what every other harness does and what
         // typing during a long turn obviously intends. Without this the keystroke was simply
@@ -1377,11 +1386,6 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     }
 
 
-    private func currentMode() -> AgentMode {
-        trackStore?.mode(forTrackKey: attachedTrackKey ?? "") ?? .default
-    }
-
-
     func popoverDidClose(_ notification: Notification) {
         sessionPopover = nil
         if pillRefreshDeferred {
@@ -1564,14 +1568,28 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     /// Everything a chip can do, reachable without leaving the keyboard. The list is the router
     /// below, restated — a command that exists here but does nothing is worse than no palette.
+    /// Side's own. The agent's follow (`agentCommands`); Heron's autonomy commands went with it
+    /// (SIDE_RFC_AGENT_STAGE_POLISH.md: an agent's modes are in the pill).
     private static let slashCommands: [(name: String, blurb: String)] = [
         ("new", "discard this conversation and start fresh"),
-        ("manual", "approve every edit and command"),
-        ("guarded", "auto-run safe commands"),
-        ("full", "auto-apply edits too"),
         ("history", "reopen a past conversation on this track"),
         ("library", "saved prompts, instruction files and more"),
     ]
+
+    /// The agent's own commands, as it last listed them; empty for an agent that lists none.
+    private var agentCommands: [AgentCommand] { (runner as? ACPHarness)?.availableCommands ?? [] }
+
+    /// A `/command` at the start of `text` that nothing answers to, when the agent has said what
+    /// its commands are. Sent anyway, Claude Code hands it to the model as a message and spends
+    /// a turn on it. A path ("/Users/…") isn't a command: names have no slash.
+    private func unknownCommand(in text: String) -> String? {
+        guard text.hasPrefix("/"), !agentCommands.isEmpty else { return nil }
+        let name = String(text.dropFirst().prefix { !$0.isWhitespace })
+        guard !name.isEmpty, !name.contains("/") else { return nil }
+        if Self.builtInSlashNames.contains(name) || agentCommands.contains(where: { $0.name == name }) { return nil }
+        if PromptLibrary.prompt(named: name, projectRoot: workingRootURL) != nil { return nil }
+        return name
+    }
 
     /// Names a saved prompt can't take, because a command already answers to them.
     static var builtInSlashNames: Set<String> { Set(slashCommands.map(\.name)) }
@@ -1587,10 +1605,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         case "new": startNewConversation()
         case "history": showConversationHistory()
         case "library": onOpenLibrary?()
-        case "manual", "guarded", "full":
-            guard let autonomy = AgentAutonomy(rawValue: name) else { return }
-            trackStore?.setMode(AgentMode(scope: currentMode().scope, autonomy: autonomy), forTrackKey: attachedTrackKey ?? "")
-            refreshSessionPill()
+        case _ where agentCommands.contains(where: { $0.name == name }):
+            // Into the composer, not run: most take arguments, and the hint says which.
+            composer.insertText("/\(name) ")
         default:
             // A saved prompt goes into the composer for the user to read and send (L2).
             if let prompt = PromptLibrary.prompt(named: name, projectRoot: workingRootURL) {
@@ -3961,8 +3978,23 @@ private final class ComposerTextView: NSTextView {
     override func accessibilityLabel() -> String? { "Message" }
     override func accessibilityPlaceholderValue() -> String? { placeholderString.isEmpty ? nil : placeholderString }
 
+    /// Text drawn just after the message's end, never part of it: a command's argument hint, or
+    /// a notice. Drawn like the placeholder, so it can't land in what's sent or copied.
+    var ghostSuffix: (text: String, color: NSColor)? {
+        didSet { needsDisplay = true }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if let ghost = ghostSuffix, !string.isEmpty, let layoutManager, let textContainer {
+            let length = (string as NSString).length
+            let glyphs = layoutManager.glyphRange(forCharacterRange: NSRange(location: length - 1, length: 1), actualCharacterRange: nil)
+            let last = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+            NSAttributedString(string: (string.hasSuffix(" ") ? "" : "  ") + ghost.text, attributes: [
+                .font: font ?? DS.Text.body(),
+                .foregroundColor: ghost.color,
+            ]).draw(at: NSPoint(x: last.maxX + textContainerOrigin.x, y: last.minY + textContainerOrigin.y))
+        }
         guard string.isEmpty, showsPlaceholder, !placeholderString.isEmpty else { return }
         let origin = NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0),
                              y: textContainerInset.height)
@@ -4124,6 +4156,24 @@ private final class ComposerView: NSView, NSTextViewDelegate {
     /// and the handler that runs one. Set by the owner, which knows what the commands mean.
     var slashCandidates: ((String) -> [String])?
     var onSlashCommand: ((String) -> Void)?
+    /// What a command's arguments are, shown after `/name ` until something is typed.
+    var slashHint: ((String) -> String?)?
+
+    /// A short note after the message, in the hint's place, until the next keystroke: what
+    /// stopped it going (an unknown command).
+    func showNotice(_ text: String) {
+        textView.ghostSuffix = (text, .systemRed)
+        Spoken.announce(text)
+    }
+
+    /// `/name ` and nothing more typed: that command's hint.
+    private func commandHint() -> (String, NSColor)? {
+        let text = textView.string
+        guard text.hasPrefix("/"), text.hasSuffix(" "), let slashHint else { return nil }
+        let name = String(text.dropFirst().dropLast())
+        guard !name.isEmpty, !name.contains(where: \.isWhitespace), let hint = slashHint(name) else { return nil }
+        return (hint, .tertiaryLabelColor)
+    }
     /// Fires when the composer starts or stops holding text while focused.
     var onEngagedChanged: ((Bool) -> Void)?
     private var isEngaged = false {
@@ -4485,6 +4535,7 @@ private final class ComposerView: NSView, NSTextViewDelegate {
         isEngaged = !textView.string.isEmpty && textView.window?.firstResponder === textView
         if !textView.string.isEmpty { isDictating = false }
         textView.showsPlaceholder = !isDictating
+        textView.ghostSuffix = commandHint()
         textView.needsDisplay = true
         updateMentionPopup()
         highlightMentions()

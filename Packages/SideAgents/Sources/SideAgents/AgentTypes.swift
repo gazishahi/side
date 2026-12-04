@@ -216,3 +216,18 @@ public struct AgentPlanItem: Equatable, Sendable {
         self.status = status
     }
 }
+
+/// One of the agent's own slash commands, as ACP's `available_commands_update` lists it: Claude
+/// Code's built-ins, `.claude/commands`, skills, plugin commands and MCP prompts (`mcp:name`).
+/// Sending one is sending `/name arguments` as an ordinary message.
+public struct AgentCommand: Equatable, Sendable {
+    public let name: String
+    public let description: String
+    /// What the arguments are, shown after `/name ` until something is typed (ACP `input.hint`).
+    public let hint: String?
+    public init(name: String, description: String, hint: String?) {
+        self.name = name
+        self.description = description
+        self.hint = hint
+    }
+}
