@@ -1,0 +1,32 @@
+  direct echo: median 0.004 ms, p95 0.004 ms · through a keeper: median 0.025 ms, p95 0.079 ms
+Keypress latency added by the keeper (median): 0.022 ms   (target ≤ 0.5 ms)
+    bytes: direct read 30192901, keeper delivered 30192904
+    run: to the last byte 0.198 s (exit reported 0.001 s after it) · keeper CPU 0.325 s · client CPU 0.015 s
+    bytes: direct read 30192900, keeper delivered 30192904
+    run: to the last byte 0.184 s (exit reported 0.001 s after it) · keeper CPU 0.317 s · client CPU 0.014 s
+    bytes: direct read 30192907, keeper delivered 30192904
+    run: to the last byte 0.168 s (exit reported 0.002 s after it) · keeper CPU 0.299 s · client CPU 0.009 s
+  29 MB of styled text: direct 134 MB/s · through a keeper 155 MB/s
+Throughput through a keeper, share of direct: 116%   (target ≥ 90%)
+  snapshots: 0.13 MB each (500 of 10,000 lines of scrollback, as Side asks)
+Reattach, 6 sessions with full scrollback (keeper side): 22 ms   (target ≤ 150 ms)
+Replaying those 6 snapshots into SwiftTerm (Side's main thread): 38 ms   (target ≤ 100 ms (added))
+Keeper memory, full scrollback, before compression: 20.0 MB median   (target —)
+Keeper memory, full styled scrollback, compressed: 5.1 MB median   (target — (worst case: every fifth word colored))
+Keeper CPU over 10 s idle: 0.0 ms median   (target 0 (blocks on reads))
+An empty Swift process with Foundation (the baseline): 1.55 MB median   (target —)
+Keeper memory, full plain-text scrollback, compressed: 4.3 MB, 2.7 over an empty process (20.1 MB before)   (target ≤ 2.8 MB over an empty process)
+Keeper memory, idle, empty scrollback: 2.2 MB, 0.6 over an empty process   (target ≤ 0.8 MB over an empty process)
+
+| Measure | Result | Target |
+| --- | --- | --- |
+| Keypress latency added by the keeper (median) | 0.022 ms | ≤ 0.5 ms |
+| Throughput through a keeper, share of direct | 116% | ≥ 90% |
+| Reattach, 6 sessions with full scrollback (keeper side) | 22 ms | ≤ 150 ms |
+| Replaying those 6 snapshots into SwiftTerm (Side's main thread) | 38 ms | ≤ 100 ms (added) |
+| Keeper memory, full scrollback, before compression | 20.0 MB median | — |
+| Keeper memory, full styled scrollback, compressed | 5.1 MB median | — (worst case: every fifth word colored) |
+| Keeper CPU over 10 s idle | 0.0 ms median | 0 (blocks on reads) |
+| An empty Swift process with Foundation (the baseline) | 1.55 MB median | — |
+| Keeper memory, full plain-text scrollback, compressed | 4.3 MB, 2.7 over an empty process (20.1 MB before) | ≤ 2.8 MB over an empty process |
+| Keeper memory, idle, empty scrollback | 2.2 MB, 0.6 over an empty process | ≤ 0.8 MB over an empty process |
