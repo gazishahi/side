@@ -97,6 +97,20 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertTrue(waitFor { h.agentOptions.first?.current == "small" }, "\(h.agentOptions)")
     }
 
+    /// A message the agent sends as its session opens, outside any turn, leaves nothing pointing
+    /// into the conversation: /new after it, and the new session's same message, used to index
+    /// the emptied entry list and trap (0.8.6, the owner, 2026-12-04).
+    func testANewConversationAfterAnOpeningMessageTakesTheNextOne() throws {
+        try "".write(to: root.appendingPathComponent("note-on-open"), atomically: true, encoding: .utf8)
+        let h = try harness()
+        defer { h.teardown() }
+        let said = { h.entries.compactMap { if case .assistantText(let t) = $0.kind { return t } else { return nil } } }
+        h.prepareSession()
+        XCTAssertTrue(waitFor { said() == ["Remote Control connected."] }, "\(h.entries.map(\.kind))")
+        h.startNewConversation()
+        XCTAssertTrue(waitFor { said() == ["Remote Control connected."] }, "\(h.entries.map(\.kind))")
+    }
+
     /// Opening a session ahead of time for an agent that isn't there is a note, not a failed run.
     func testPreparingAMissingAgentIsANoteNotAFailure() {
         let agent = ACPAgent(id: "mock", displayName: "Mock", binary: "mock", installHint: "install mock")
@@ -625,7 +639,10 @@ def res(m, key):
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
     if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}}}}})
-    elif meth == "session/new": send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s", "configOptions": options()}})
+    elif meth == "session/new":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s", "configOptions": options()}})
+        # Claude Code with Remote Control on says so as a message as each session opens, outside any turn.
+        if os.path.exists(os.path.join(p["cwd"], "note-on-open")): say("Remote Control connected.")
     elif meth == "session/list":
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessions": [
             {"sessionId": "older", "cwd": p["cwd"], "title": "Older chat", "updatedAt": "2026-11-01T10:00:00.000Z"},

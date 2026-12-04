@@ -955,6 +955,20 @@ public final class ACPHarness: Harness {
         completion(.failure(ACPConnection.RemoteError(code: -32601, message: "\(agent.displayName) manages its own context.")))
     }
 
+    /// Empties the conversation and everything that points into it. An index left behind outlives
+    /// its entry: a message the agent sent as its session opened (Claude Code's "Remote Control
+    /// connected") kept `streamingIndex`, and the next session's first message indexed the
+    /// emptied list and trapped (0.8.6, on /new).
+    private func clearEntries() {
+        entries.removeAll()
+        toolEntryIndex.removeAll()
+        streamingIndex = nil
+        thinkingIndex = nil
+        retryIndex = nil
+        replayUserIndex = nil
+        pendingCommandRedraws.removeAll()
+    }
+
     /// A fresh conversation is a fresh session: the next message opens a new one.
     public func startNewConversation() {
         guard !phase.isBusy else { return }
@@ -963,8 +977,7 @@ public final class ACPHarness: Harness {
         headerWritten = false
         storedAgentSessionId = nil
         sessionId = nil
-        entries.removeAll()
-        toolEntryIndex.removeAll()
+        clearEntries()
         toolCalls.removeAll()
         bases.removeAll()
         appliedCounts.removeAll()
@@ -983,8 +996,7 @@ public final class ACPHarness: Harness {
         guard !phase.isBusy, phase != .awaitingApproval else { return false }
         persistNewEntries() // the current conversation is filed complete
         guard sessionStore?.openOutsideArchive(id: id, trackKey: trackKey, agentId: agent.id) == true else { return false }
-        entries.removeAll()
-        toolEntryIndex.removeAll()
+        clearEntries()
         toolCalls.removeAll()
         bases.removeAll()
         appliedCounts.removeAll()
@@ -1058,8 +1070,7 @@ public final class ACPHarness: Harness {
         if let url = logURL {
             if entries.isEmpty { try? FileManager.default.removeItem(at: url) } else { sessionStore?.archiveOutsideLog(trackKey: trackKey, agentId: agent.id) }
         }
-        entries.removeAll()
-        toolEntryIndex.removeAll()
+        clearEntries()
         toolCalls.removeAll()
         bases.removeAll()
         appliedCounts.removeAll()
