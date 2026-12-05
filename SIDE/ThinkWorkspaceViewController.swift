@@ -101,6 +101,15 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// The pending queued message, shown above the composer while a turn is running.
     /// Messages typed while the agent works, above the composer (step 5).
     private let queueStrip = MessageQueueStrip()
+    /// Shown while the transcript isn't following the latest (step 6): takes you back down.
+    private let latestPill = ChipButton(symbolName: "arrow.down", accessibilityLabel: "Jump to the latest message")
+    private let latestPillGlass = DS.makeGlass(cornerRadius: 14)
+    /// The transcript keeps the latest in view: true until the user scrolls up, again once they're
+    /// back at the bottom, and on sending.
+    private var isFollowing = true
+    /// The message just sent, held near the top with room below it for the reply (step 6).
+    private var pinnedEntry: Int?
+    private static let transcriptBottomInset = DS.Spacing.xl
     private let editingChip = ChipButton(symbolName: "pencil", accessibilityLabel: "Editing a sent message. Click to cancel")
     private let editingChipGlass = DS.makeGlass(cornerRadius: 14)
     /// A soft wash rising from the pill's bottom edge in the current scope's color.
@@ -257,7 +266,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         transcriptStack.orientation = .vertical
         transcriptStack.alignment = .leading
         transcriptStack.spacing = DS.Spacing.s
-        transcriptStack.edgeInsets = NSEdgeInsets(top: DS.Spacing.xl, left: DS.Spacing.xxl, bottom: DS.Spacing.xl, right: DS.Spacing.xxl)
+        transcriptStack.edgeInsets = NSEdgeInsets(top: DS.Spacing.xl, left: DS.Spacing.xxl, bottom: Self.transcriptBottomInset, right: DS.Spacing.xxl)
         transcriptStack.translatesAutoresizingMaskIntoConstraints = false
         transcriptContainer.addSubview(transcriptStack)
         transcriptContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -267,6 +276,14 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         transcriptScroll.documentView = transcriptContainer
         transcriptScroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(transcriptScrolled), name: NSView.boundsDidChangeNotification, object: transcriptScroll.contentView)
+        // Anything that changes the transcript's height (a diff computed late, a reply settling, a
+        // diagram drawn) keeps the end in view while following; each place that grows it needn't.
+        transcriptContainer.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(transcriptResized), name: NSView.frameDidChangeNotification, object: transcriptContainer)
+        // Scrolling the user does (a trackpad, the wheel, the scroller): only that stops following.
+        for name in [NSScrollView.didLiveScrollNotification, NSScrollView.didEndLiveScrollNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(userScrolledTranscript), name: name, object: transcriptScroll)
+        }
         transcriptScroll.hasVerticalScroller = true
         transcriptScroll.drawsBackground = false
         transcriptScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -386,6 +403,13 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         queueStrip.onResume = { [weak self] in self?.resumeQueue() }
         view.addSubview(queueStrip)
+        latestPill.glassBackdrop = latestPillGlass
+        latestPill.setLabel("Jump to latest", tint: .secondaryLabelColor)
+        latestPill.onPress = { [weak self] in self?.jumpToLatest() }
+        latestPill.isHidden = true
+        latestPillGlass.isHidden = true
+        view.addSubview(latestPillGlass)
+        view.addSubview(latestPill)
         editingChip.glassBackdrop = editingChipGlass
         editingChip.onPress = { [weak self] in
             guard let self else { return }
@@ -494,6 +518,13 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             queueStrip.leadingAnchor.constraint(equalTo: composer.leadingAnchor),
             queueStrip.trailingAnchor.constraint(equalTo: composer.trailingAnchor),
             queueStrip.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -(DS.Spacing.s + 30)),
+            // Over the transcript's foot, centred above the composer and whatever sits on it.
+            latestPill.centerXAnchor.constraint(equalTo: composer.centerXAnchor),
+            latestPill.bottomAnchor.constraint(equalTo: queueStrip.topAnchor, constant: -DS.Spacing.m),
+            latestPillGlass.topAnchor.constraint(equalTo: latestPill.topAnchor, constant: -2),
+            latestPillGlass.bottomAnchor.constraint(equalTo: latestPill.bottomAnchor, constant: 2),
+            latestPillGlass.leadingAnchor.constraint(equalTo: latestPill.leadingAnchor, constant: -DS.Spacing.s),
+            latestPillGlass.trailingAnchor.constraint(equalTo: latestPill.trailingAnchor, constant: DS.Spacing.s),
             // Beside the changes pill rather than on a row of its own: they're both one-line
             // status capsules on the same band above the composer, and stacking them pushed the
             // transcript up by a whole row for a state that lasts a few seconds.
@@ -734,6 +765,12 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             renderFull()
             refreshConversationTitle()
         case .appended(let index):
+            // A message sent (or steered in): it goes near the top, the reply below it, and the
+            // transcript follows again (step 6).
+            if case .userText = runner?.entries[safe: index]?.kind {
+                pinnedEntry = index
+                isFollowing = true
+            }
             // Something follows the text (a tool call, a result): what's left of it shows now.
             revealAllStreamedText()
             appendEntryView(at: index)
@@ -2020,7 +2057,80 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     @objc private func transcriptScrolled() {
         scheduleRealization()
         updateJumpRailCurrent()
+        // Back at the bottom by any means (scrolling, a jump, Page Down): following again.
+        if !isFollowing, distanceFromBottom() < 24 { isFollowing = true }
+        refreshLatestPill()
     }
+
+    @objc private func transcriptResized() {
+        // A streaming reply's growth glides with its own animation; a snap here would cut it short.
+        guard isFollowing, CACurrentMediaTime() >= streamFollowUntil else { return refreshLatestPill() }
+        scrollToBottom()
+    }
+
+    /// Until when a reply's animated follow is in flight.
+    private var streamFollowUntil: CFTimeInterval = 0
+
+    /// Only the user's own scrolling stops following; the transcript's scrolls never do.
+    @objc private func userScrolledTranscript() {
+        isFollowing = distanceFromBottom() < 24
+        refreshLatestPill()
+    }
+
+    private func distanceFromBottom() -> CGFloat {
+        bottomScrollOrigin() - transcriptScroll.contentView.bounds.origin.y
+    }
+
+    private func refreshLatestPill() {
+        let show = !isFollowing && distanceFromBottom() > 24
+        guard latestPill.isHidden == show else { return }
+        latestPill.isHidden = !show
+        latestPillGlass.isHidden = !show
+        if show { DS.Motion.appear(latestPill) }
+    }
+
+    /// Back to the latest, and following it.
+    private func jumpToLatest() {
+        isFollowing = true
+        refreshLatestPill()
+        let clip = transcriptScroll.contentView
+        DS.Motion.animate(DS.Motion.smooth, {
+            clip.animator().setBoundsOrigin(NSPoint(x: 0, y: self.bottomScrollOrigin()))
+        }, completion: { [weak self] in self?.transcriptScroll.reflectScrolledClipView(clip) })
+    }
+
+    /// Room under the pinned message: enough that it can sit at the top of the view with the
+    /// reply below. It shrinks as the reply grows; at none, the reply's end is the bottom, and
+    /// following it scrolls with the reply.
+    private func updatePinRoom() {
+        let base = Self.transcriptBottomInset
+        guard let pinnedEntry, let top = blockTop(ofEntry: pinnedEntry) else {
+            if transcriptStack.edgeInsets.bottom != base { transcriptStack.edgeInsets.bottom = base; transcriptContainer.layoutSubtreeIfNeeded() }
+            return
+        }
+        let insets = transcriptScroll.contentInsets
+        let visible = transcriptScroll.contentView.bounds.height - insets.top - insets.bottom
+        let contentEnd = transcriptContainer.bounds.height - transcriptStack.edgeInsets.bottom + base
+        let room = max(0, visible - (contentEnd - top) - DS.Spacing.m)
+        guard abs(transcriptStack.edgeInsets.bottom - (base + room)) > 0.5 else { return }
+        transcriptStack.edgeInsets.bottom = base + room
+        transcriptContainer.layoutSubtreeIfNeeded()
+    }
+
+    var scrollStateForTesting: String {
+        "following \(isFollowing) pill \(!latestPill.isHidden) room \(Int(transcriptStack.edgeInsets.bottom - Self.transcriptBottomInset)) fromBottom \(Int(distanceFromBottom()))"
+            + (pinnedEntry.flatMap { blockTop(ofEntry: $0) }.map { " pinnedAt \(Int($0 - transcriptScroll.contentView.bounds.origin.y - transcriptScroll.contentInsets.top))" } ?? "")
+    }
+    func scrollTranscriptUpForTesting(_ by: CGFloat) {
+        let clip = transcriptScroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: max(-transcriptScroll.contentInsets.top, clip.bounds.origin.y - by)))
+        transcriptScroll.reflectScrolledClipView(clip)
+        userScrolledTranscript()
+    }
+    func jumpToLatestForTesting() { jumpToLatest() }
+    /// What new content does to the scroll position: follows, or (not following) leaves it.
+    func contentArrivedForTesting() { scrollToBottom() }
+    var scrollOriginForTesting: CGFloat { transcriptScroll.contentView.bounds.origin.y }
 
     /// Tests: blocks in the conversation, how many hold views, and live entry views.
     var transcriptStats: (blocks: Int, realized: Int, entryViews: Int) {
@@ -2037,6 +2147,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         pendingOtherUpdates = []
         activeStreamIndices = []
         stopRevealing()
+        // A conversation opens at its end, following, with nothing pinned.
+        pinnedEntry = nil
+        isFollowing = true
+        transcriptStack.edgeInsets.bottom = Self.transcriptBottomInset
         transcriptStack.arrangedSubviews.forEach {
             transcriptStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -2139,9 +2253,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             // its own growth animation — that fight was most of the jitter.
             let text = pacers[index]?.visible ?? text
             let clip = transcriptScroll.contentView
-            // Only follow the stream if the user is already at the bottom; never yank someone
-            // who scrolled up to read.
-            let wasAtBottom = clip.bounds.maxY >= transcriptContainer.bounds.height - 80
+            // Only follow the stream while following (step 6); never yank someone who scrolled up
+            // to read.
+            let wasAtBottom = isFollowing
             if let rich = entryViews[index] as? RichMessageView, rich.isStreaming {
                 guard rich.stream(text) else { return }
             } else {
@@ -2165,6 +2279,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 // have to glide down in the same animation as the bubble's growth.
                 self.transcriptContainer.layoutSubtreeIfNeeded()
                 if wasAtBottom {
+                    // The room under a pinned message shrinks as the reply grows: it stays put.
+                    self.updatePinRoom()
+                    self.streamFollowUntil = CACurrentMediaTime() + 0.35
                     clip.animator().setBoundsOrigin(NSPoint(x: 0, y: self.bottomScrollOrigin()))
                 }
             })
@@ -2192,7 +2309,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         case .agentCommand(let presentation):
             guard let card = entryViews[index] as? CommandProposalView else { return }
             let clip = transcriptScroll.contentView
-            let wasAtBottom = clip.bounds.maxY >= transcriptContainer.bounds.height - 80
+            let wasAtBottom = isFollowing
             card.update(presentation)
             // Output arrives many times a second: follow it only for someone already at the end.
             guard wasAtBottom else { return }
@@ -2622,12 +2739,15 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         // After the next layout pass, so the newly added block's height is already accounted
         // for — scrolling before layout lands short of the real bottom. Once per turn of the run
         // loop however many updates asked for it: each one lays out the transcript.
+        // Not following (the user scrolled up to read): nothing moves; the pill says there's more.
+        guard isFollowing else { return refreshLatestPill() }
         guard !scrollToBottomScheduled else { return }
         scrollToBottomScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.scrollToBottomScheduled = false
             self.transcriptContainer.layoutSubtreeIfNeeded()
+            self.updatePinRoom()
             // `+ contentInsets.bottom` is load-bearing, and its absence was a shipping bug: the
             // composer floats *over* the transcript, so the real bottom is the content height
             // plus the inset reserving room for it. Without the inset this scrolled to a bottom
@@ -2636,7 +2756,15 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             // covered by the composer and could not be clicked at all. The single most
             // important interaction in the app was unreachable, and no test caught it because
             // every test asserts on the model, not on what the composer happens to overlap.
-            self.transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: self.bottomScrollOrigin()))
+            // Through the animator, at no duration: it replaces a reply's follow still in flight,
+            // which otherwise finished afterwards at its older, higher target (the end of a long
+            // reply was left 180 pt below the view).
+            let target = NSPoint(x: 0, y: self.bottomScrollOrigin())
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                self.transcriptScroll.contentView.animator().setBoundsOrigin(target)
+            }
+            self.transcriptScroll.contentView.scroll(to: target)
             self.transcriptScroll.reflectScrolledClipView(self.transcriptScroll.contentView)
         }
     }

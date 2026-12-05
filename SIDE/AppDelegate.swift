@@ -263,6 +263,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command == "agent-queue-dump" { FileHandle.standardError.write(Data("[queue]\n\(shell.queueForTesting)\n[queue-end]\n".utf8)) }
                     if command.hasPrefix("menu-key ") { shell.menuKeyForTesting(String(command.dropFirst(9))) }
                     if command == "plus-menu" { shell.showPlusMenuForTesting() }
+                    if command == "scroll-dump" { FileHandle.standardError.write(Data("[scroll] \(shell.thinkScrollStateForTesting)\n".utf8)) }
+                    if command.hasPrefix("transcript-scroll-up ") { shell.thinkScrollUpForTesting(CGFloat(Double(command.dropFirst(21)) ?? 300)) }
                     // A key as the keyboard sends it, through the app's event queue (its monitors
                     // included): "key return", "key escape".
                     if command.hasPrefix("key ") {

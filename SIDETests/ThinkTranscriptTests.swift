@@ -196,6 +196,49 @@ for line in sys.stdin:
         XCTAssertEqual(think.queueForTesting, "")
     }
 
+    /// Step 6: a sent message is held near the top with room below for the reply; a long reply
+    /// is followed to its end; scrolling up stops that, new content leaves the view where it is,
+    /// and Jump to latest goes back.
+    func testASentMessageIsPinnedAndScrollingUpStopsFollowing() throws {
+        DefaultAgent.chosenId = agent.id
+        defer { DefaultAgent.chosenId = nil }
+        let track = try makeTrack()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let think = ThinkWorkspaceViewController()
+        window.contentViewController = think
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        let harness = context.runnerManager.runner(forTrackKey: track.branchName)
+        // Given a view controller, a window takes its view's size: back to a real window's.
+        window.setContentSize(NSSize(width: 900, height: 700))
+        window.layoutIfNeeded()
+        let state = { think.scrollStateForTesting }
+
+        think.sendAsTyped("Short one QUICK")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        waitUntil(1) { false }
+        XCTAssertTrue(state().hasPrefix("following true pill false"), state())
+        XCTAssertTrue(state().hasSuffix("pinnedAt 8"), "the message sits at the top of the view, room under it: \(state())")
+        XCTAssertFalse(state().contains("room 0 "), state())
+
+        think.sendAsTyped("Explain the store")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        waitUntil(1.5) { false }
+        XCTAssertTrue(state().contains("room 0 fromBottom 0"), "a reply longer than the view: followed to its end: \(state())")
+
+        think.scrollTranscriptUpForTesting(300)
+        XCTAssertTrue(state().hasPrefix("following false pill true"), state())
+        let origin = think.scrollOriginForTesting
+        think.contentArrivedForTesting()
+        waitUntil(0.3) { false }
+        XCTAssertEqual(think.scrollOriginForTesting, origin, "not following: new content leaves the view where it is")
+        think.jumpToLatestForTesting()
+        waitUntil(1) { false }
+        XCTAssertTrue(state().hasPrefix("following true pill false"), state())
+        XCTAssertTrue(state().contains("fromBottom 0"), state())
+    }
+
     func testHeronIsRetiredReadOnlyAndCarriedOnByTheDefaultAgent() throws {
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }

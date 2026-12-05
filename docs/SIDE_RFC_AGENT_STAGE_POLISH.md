@@ -183,3 +183,12 @@ Taken by the owner, 2026-12-04:
   the next; a Stop or an error pauses it ("Paused after the turn stopped", Resume). The strip
   above the composer has Send Now (steers), Edit (back to the composer) and Remove per message,
   three shown. Moving to another conversation empties it; reattaching to the same one doesn't.
+- **Step 6, scroll (2026-12-04).** `isFollowing` replaces "within 80 pt of the bottom": only the
+  user's own scrolling (`NSScrollView` live-scroll notifications) stops it, reaching the bottom
+  by any means resumes it, and sending a message does too. Every place that used to scroll to the
+  bottom regardless (a new block, a tool line's update) now leaves a reader where they are, and
+  "Jump to latest" shows while they're away. A sent message is pinned: the transcript's bottom
+  inset gets room enough for it to sit at the top of the view, shrinking as the reply grows, so
+  following holds it there until the reply fills the view, then follows the reply. Following
+  watches the transcript's height (a diff computed late, a reply settling), and a snap to the
+  end replaces a reply's follow animation still in flight (which had landed it 180 pt short).
