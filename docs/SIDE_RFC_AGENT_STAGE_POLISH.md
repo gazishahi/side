@@ -133,8 +133,28 @@ Taken by the owner, 2026-12-04:
   raised from 0.25 to 1 ms (owner's call), since the open block is rendered as markdown each
   frame instead of appended as plain text. A last line that is only markup (`-`, `##`, a fence's
   backticks) waits for its text: drawn, it showed as plain text and then vanished, and the bubble
-  shrank and grew back (it "shook"). Not yet: token-to-glyph latency and dropped frames not
-  measured.
+  shrank and grew back (it "shook").
+- **Step 2, measured (2026-12-04).** `StreamProbe` (on under UI testing or SIDE_STREAM_PROBE=1)
+  times each chunk from reaching the main thread to the display-link frame that shows it
+  (`targetTimestamp`), and counts reveal frames more than 1.5 refreshes apart. Release build on
+  screen, 120 Hz, machine load 7–9, stand-in agent, three runs each:
+  - Pipeline alone (a chunk arriving with everything before it shown): 12–16 ms, one to two
+    frames.
+  - Steady stream (4 characters every 15 ms, ~270/s, 399 chunks): first glyph p50 121 ms, p95
+    130–133 ms; all of it p50 137 ms, max 207–220 ms. The pacing's ~200 ms horizon is most of it.
+  - Uneven bursts (3–150 characters, 20–300 ms apart): first glyph p50 59–61 ms, max 117–119 ms;
+    all of it p50 221–229 ms, max 384–394 ms.
+  - Dropped frames: 2–3 of ~1,010 (steady), 1–3 of ~180 (bursts). Frame work p95 2.7–2.9 ms,
+    max 4.6 ms, against 8.3 ms a frame.
+  Not in it: the pipe from the agent and the hop to the main thread before the probe sees a
+  chunk; the display link's target time stands for "on screen".
+  The probe also records the streaming bubble's place each frame. It found the reply jumping a
+  line down and back with every line it gained (15 times a reply, 18 pt): the growth was laid
+  out inside the follow animation, and a row grew a line while its bubble kept its old height for
+  two frames at the row's foot. Laid out at once, with only the scroll animated: none, pinned or
+  following. And the owner saw a flicker: each block was meant to fade in once, but the block
+  still arriving started a new fade whenever its last ended (every 0.3 s) and again when it
+  finished; `Streamed.faded` keeps each block's fade to one.
 - **Step 2, rich blocks (2026-12-04).** A diagram, table or picture is drawn as soon as its block
   is finished (its closing fence, or the blank line after a table or picture), not when the turn
   ends: from its first block the reply is a `RichMessageView` streaming the text after its last

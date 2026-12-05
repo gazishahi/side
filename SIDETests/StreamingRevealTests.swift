@@ -5,6 +5,28 @@ import XCTest
 /// as it arrives, and settled without re-flowing.
 @MainActor
 final class StreamingRevealTests: XCTestCase {
+    // MARK: Measuring
+
+    /// The probe's arithmetic: a chunk's first glyph and its last, on the display; a frame late.
+    func testTheProbeTimesAChunkToTheDisplayAndCountsALateFrame() {
+        let probe = StreamProbe(isOn: true)
+        let refresh = 1.0 / 60
+        probe.arrived(bytes: 10, at: 0)
+        probe.frame(time: 0.010, target: 0.010 + refresh, interval: refresh, shown: 4, work: 0.001, continued: false)
+        probe.frame(time: 0.010 + refresh, target: 0.010 + 2 * refresh, interval: refresh, shown: 10, work: 0.002, continued: true)
+        // The next frame came three refreshes later: two were dropped, counted as one late frame.
+        probe.frame(time: 0.010 + 4 * refresh, target: 0.010 + 5 * refresh, interval: refresh, shown: 10, work: 0.001, continued: true)
+        // After the loop stopped and started again: not a drop.
+        probe.frame(time: 1.0, target: 1.0 + refresh, interval: refresh, shown: 10, work: 0.001, continued: false)
+        let report = probe.report()
+        XCTAssertEqual(report.chunks, 1)
+        XCTAssertEqual(report.firstGlyph.p50, (0.010 + refresh) * 1000, accuracy: 0.01)
+        XCTAssertEqual(report.allShown.p50, (0.010 + 2 * refresh) * 1000, accuracy: 0.01)
+        XCTAssertEqual(report.dropped, 1)
+        XCTAssertEqual(report.frames, 4)
+        XCTAssertFalse(StreamProbe(isOn: false).isOn)
+    }
+
     // MARK: Finished blocks
 
     func testBlocksFinishAtABlankLine() {
@@ -218,6 +240,24 @@ final class StreamingRevealTests: XCTestCase {
         XCTAssertEqual(message.blockViews.count, 0)
         message.finishStreaming(text)
         XCTAssertEqual(shape(message), ["Here:", "table"])
+    }
+
+    /// A block fades in once. Its fade done, the text still arriving in it (and its finishing)
+    /// doesn't start another: that replayed every 0.3 s and read as a flicker.
+    func testABlockFadesInOnceNotAgainAsItGrows() {
+        let bubble = TextBlockView(style: .received, body: "", maxBubbleWidth: 620)
+        bubble.setBody("The first words", streaming: true)
+        guard bubble.isFading else { return }  // Reduce Motion: no fades at all.
+        let after = Date().addingTimeInterval(TextBlockView.blockFade + 0.05)
+        while Date() < after { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        bubble.stepFade()
+        XCTAssertFalse(bubble.isFading)
+        bubble.setBody("The first words, and more of them", streaming: true)
+        XCTAssertFalse(bubble.isFading, "still arriving: not faded again")
+        bubble.setBody("The first words, and more of them.\n\n", streaming: true)
+        XCTAssertFalse(bubble.isFading, "finished: not faded again")
+        bubble.setBody("The first words, and more of them.\n\nA new block", streaming: true)
+        XCTAssertTrue(bubble.isFading, "a new block fades in")
     }
 
     /// A block that's finished isn't drawn again: the open block alone changes.

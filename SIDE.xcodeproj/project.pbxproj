@@ -188,6 +188,7 @@
 		A000000000000000000057A5 /* ToolLines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A4 /* ToolLines.swift */; };
 		A000000000000000000057A7 /* ToolLinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A6 /* ToolLinesTests.swift */; };
 		A000000000000000000057A9 /* MessageQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A8 /* MessageQueue.swift */; };
+		A000000000000000000057AD /* StreamProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057AC /* StreamProbe.swift */; };
 		A000000000000000000057AB /* MessageQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057AA /* MessageQueueTests.swift */; };
 		A00000000000000000000568 /* LaTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000567 /* LaTeX.swift */; };
 		A00000000000000000000571 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000570 /* SwiftMath */; };
@@ -285,6 +286,7 @@
 		A000000000000000000057A4 /* ToolLines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLines.swift; sourceTree = "<group>"; };
 		A000000000000000000057A6 /* ToolLinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLinesTests.swift; sourceTree = "<group>"; };
 		A000000000000000000057A8 /* MessageQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageQueue.swift; sourceTree = "<group>"; };
+		A000000000000000000057AC /* StreamProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamProbe.swift; sourceTree = "<group>"; };
 		A000000000000000000057AA /* MessageQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageQueueTests.swift; sourceTree = "<group>"; };
 		A0000000000000000000061C /* mermaid.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = mermaid.min.js; sourceTree = "<group>"; };
 		A00000000000000000000610 /* ProjectSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectSwitcher.swift; sourceTree = "<group>"; };
@@ -519,6 +521,7 @@
 				A000000000000000000057A0 /* StreamPacer.swift */,
 				A000000000000000000057A4 /* ToolLines.swift */,
 				A000000000000000000057A8 /* MessageQueue.swift */,
+				A000000000000000000057AC /* StreamProbe.swift */,
 				A0000000000000000000061C /* mermaid.min.js */,
 				A00000000000000000000610 /* ProjectSwitcher.swift */,
 				A00000000000000000000195 /* SlidingSegmentedControl.swift */,
@@ -884,6 +887,7 @@
 				A000000000000000000057A1 /* StreamPacer.swift in Sources */,
 				A000000000000000000057A5 /* ToolLines.swift in Sources */,
 				A000000000000000000057A9 /* MessageQueue.swift in Sources */,
+				A000000000000000000057AD /* StreamProbe.swift in Sources */,
 				A00000000000000000000611 /* ProjectSwitcher.swift in Sources */,
 				A00000000000000000000196 /* SlidingSegmentedControl.swift in Sources */,
 				A00000000000000000000198 /* StagePins.swift in Sources */,

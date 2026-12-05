@@ -782,6 +782,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 activeStreamIndices.insert(index)
                 let onScreen = (entryViews[safe: index] as? RichMessageView)?.streamedText ?? (entryViews[safe: index] as? BubbleRowView)?.bubble.plainText ?? ""
                 pacers[index, default: StreamPacer(showing: onScreen)].receive(text)
+                StreamProbe.shared.arrived(bytes: text.utf8.count)
                 startRevealing()
             } else {
                 // Reasoning and tool output stream too: one update per flush tick, not per chunk.
@@ -2281,17 +2282,20 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                     guard bubble.bodySize != sizeBefore else { return }
                 }
             }
-            DS.Motion.animate(DS.Motion.snappy, {
-                // The whole transcript's layout, not just the bubble's subtree — the rows below
-                // have to glide down in the same animation as the bubble's growth.
-                self.transcriptContainer.layoutSubtreeIfNeeded()
-                if wasAtBottom {
-                    // The room under a pinned message shrinks as the reply grows: it stays put.
-                    self.updatePinRoom()
-                    self.streamFollowUntil = CACurrentMediaTime() + 0.35
-                    clip.animator().setBoundsOrigin(NSPoint(x: 0, y: self.bottomScrollOrigin()))
+            // The growth is laid out at once; only the scroll that follows it glides. Laid out
+            // inside the animation, a row grew a line while its bubble kept its old height for
+            // two frames, sitting at the row's foot: the reply jumped down a line and back with
+            // every line it gained (StreamProbe: 15 a reply; none laid out at once).
+            transcriptContainer.layoutSubtreeIfNeeded()
+            if wasAtBottom {
+                // The room under a pinned message shrinks as the reply grows: it stays put.
+                updatePinRoom()
+                streamFollowUntil = CACurrentMediaTime() + 0.35
+                let target = NSPoint(x: 0, y: bottomScrollOrigin())
+                if clip.bounds.origin != target {
+                    DS.Motion.animate(DS.Motion.snappy) { clip.animator().setBoundsOrigin(target) }
                 }
-            })
+            }
             if wasAtBottom { transcriptScroll.reflectScrolledClipView(clip) }
             return  // scrollToBottom below would snap; the animated follow above replaces it.
         case .proposal(let presentation):
@@ -2672,6 +2676,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     /// One frame: each reply behind its text shows a share of the rest; blocks fading in step.
     @objc private func revealFrame(_ link: CADisplayLink) {
+        let started = CACurrentMediaTime()
+        let continued = lastRevealFrame != nil
         let elapsed = lastRevealFrame.map { min(link.timestamp - $0, 0.1) } ?? link.duration
         lastRevealFrame = link.timestamp
         var fading = false
@@ -2684,6 +2690,16 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 bubble.stepFade()
             }
             if let bubble = streamingBubble(at: index), bubble.isFading { fading = true }
+        }
+        if StreamProbe.shared.isOn, let index = pacers.keys.max(), let shown = pacers[index]?.shown {
+            StreamProbe.shared.frame(time: link.timestamp, target: link.targetTimestamp, interval: link.duration, shown: shown,
+                                     work: CACurrentMediaTime() - started, continued: continued)
+            // Where layout puts it (an animation in flight shows it on its way there).
+            if let bubble = streamingBubble(at: index), let window = view.window, let contentHeight = window.contentView?.bounds.height {
+                let frame = bubble.convert(bubble.bounds, to: nil)
+                StreamProbe.shared.bubble(time: link.timestamp, top: contentHeight - frame.maxY, height: frame.height,
+                                          scroll: transcriptScroll.contentView.bounds.origin.y)
+            }
         }
         guard pacers.allSatisfy({ $0.value.isCaughtUp }), !fading else { return }
         revealLink?.invalidate()
@@ -3032,6 +3048,10 @@ final class TextBlockView: NSView, NSTextViewDelegate {
         /// Blocks still fading in: where each starts in the storage, its own colors, and when it
         /// began. The last one is the open block, whose range runs to the storage's end.
         var fading: [(location: Int, rendered: NSAttributedString, start: CFTimeInterval)] = []
+        /// Where each block that has faded in starts in the storage: its fade is never played
+        /// again. Without it, the block still arriving started a new one each time its last
+        /// ended (every 0.3 s), and again when it finished: the reply flickered as it streamed.
+        var faded: Set<Int> = []
     }
     private var streamed: Streamed?
 
@@ -3152,7 +3172,7 @@ final class TextBlockView: NSView, NSTextViewDelegate {
                 let location = state.storageEnd + content.length
                 if let index = state.fading.firstIndex(where: { $0.location == location }) {
                     state.fading[index].rendered = rendered
-                } else if fades {
+                } else if fades, state.faded.insert(location).inserted {
                     state.fading.append((location, rendered, now))
                 }
                 content.append(rendered)
@@ -3165,7 +3185,7 @@ final class TextBlockView: NSView, NSTextViewDelegate {
         if open.length > 0 {
             if let index = state.fading.firstIndex(where: { $0.location == state.storageEnd }) {
                 state.fading[index].rendered = open
-            } else if fades {
+            } else if fades, state.faded.insert(state.storageEnd).inserted {
                 state.fading.append((state.storageEnd, open, now))
             }
         }

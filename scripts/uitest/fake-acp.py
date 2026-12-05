@@ -96,6 +96,14 @@ for line in sys.stdin:
                 text(sid, "agent_message_chunk", reply)
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
+        if "STEADY" in said:
+            # A steady stream at a Claude-like rate: 4 characters every 15 ms, for 6 s.
+            words = "The pill measured its title with the bold font, then laid it out with the regular one. "
+            reply = (words * 20)[:1600]
+            for at in range(0, len(reply), 4):
+                text(sid, "agent_message_chunk", reply[at:at + 4]); time.sleep(0.015)
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if "STREAM" in said:
             # A formatted reply arriving as a network delivers it: uneven lumps, uneven gaps.
             reply = ("Here's what changed in the **track pill**:\n\n"
