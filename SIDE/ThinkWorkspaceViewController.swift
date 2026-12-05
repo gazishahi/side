@@ -204,6 +204,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// A streamed reply's text revealed at an even pace, per entry (SIDE_RFC_AGENT_STAGE_POLISH.md,
     /// step 2), on `revealLink`: one frame of the display, while any is behind or fading in.
     private var pacers: [Int: StreamPacer] = [:]
+    /// How far each streaming reply has been looked through for a finished rich block (UTF-8).
+    private var richScanned: [Int: Int] = [:]
     private var revealLink: CADisplayLink?
     private var lastRevealFrame: CFTimeInterval?
     /// The turn ended while text was still being revealed: settled once it's all shown.
@@ -694,7 +696,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         case .updated(let index):
             if case .assistantText(let text) = runner?.entries[safe: index]?.kind {
                 activeStreamIndices.insert(index)
-                let onScreen = ((entryViews[safe: index] as? BubbleRowView)?.bubble.plainText) ?? ""
+                let onScreen = (entryViews[safe: index] as? RichMessageView)?.streamedText ?? (entryViews[safe: index] as? BubbleRowView)?.bubble.plainText ?? ""
                 pacers[index, default: StreamPacer(showing: onScreen)].receive(text)
                 startRevealing()
             } else {
@@ -1925,17 +1927,29 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             // the scroll ride the same animation group: the old code animated the bubble but
             // snapped the scroll instantly on every token, so the view yanked downward against
             // its own growth animation — that fight was most of the jitter.
-            guard let bubble = (entryViews[index] as? BubbleRowView)?.bubble else { return }
             let text = pacers[index]?.visible ?? text
             let clip = transcriptScroll.contentView
             // Only follow the stream if the user is already at the bottom; never yank someone
             // who scrolled up to read.
             let wasAtBottom = clip.bounds.maxY >= transcriptContainer.bounds.height - 80
-            // Text that fits the bubble's lines as they are changes nothing around it: the bubble
-            // redraws, and the transcript isn't laid out (D6: it was, on every flush).
-            let sizeBefore = bubble.bodySize
-            bubble.setBody(text, streaming: true)
-            guard bubble.bodySize != sizeBefore else { return }
+            if let rich = entryViews[index] as? RichMessageView, rich.isStreaming {
+                guard rich.stream(text) else { return }
+            } else {
+                guard let bubble = (entryViews[index] as? BubbleRowView)?.bubble else { return }
+                if streamGainedBlock(at: index, text), let block = blocks.first(where: { $0.entries.contains(index) }), !block.isGroup, block.slot.isRealized {
+                    // Its first diagram, table or picture is finished: the reply is drawn as
+                    // its prose and blocks from here on; the blocks fade in (no crossfade of the
+                    // whole: it left a ghost of the message as the transcript scrolled).
+                    block.slot.fill(buildBlock(block))
+                } else {
+                    // Text that fits the bubble's lines as they are changes nothing around it:
+                    // the bubble redraws, and the transcript isn't laid out (D6: it was, on
+                    // every flush).
+                    let sizeBefore = bubble.bodySize
+                    bubble.setBody(text, streaming: true)
+                    guard bubble.bodySize != sizeBefore else { return }
+                }
+            }
             DS.Motion.animate(DS.Motion.snappy, {
                 // The whole transcript's layout, not just the bubble's subtree — the rows below
                 // have to glide down in the same animation as the bubble's growth.
@@ -1995,6 +2009,29 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             break // Everything else is written once and never revised.
         }
         scrollToBottom()
+    }
+
+    private func streamingRichMessage(_ text: String) -> RichMessageView {
+        RichMessageView(streaming: text, image: { [weak self] in self?.projectImage($0) },
+                        bubble: { [weak self] part in self?.receivedBubble(part) ?? NSView() },
+                        bubbleIn: { ($0 as? BubbleRowView)?.bubble }, maxWidth: 620)
+    }
+
+    /// The bubble a streaming reply's text goes into: the reply's own, or the live one after the
+    /// last block of a reply drawing rich blocks.
+    private func streamingBubble(at index: Int) -> TextBlockView? {
+        if let rich = entryViews[safe: index] as? RichMessageView { return rich.liveBubble }
+        return (entryViews[safe: index] as? BubbleRowView)?.bubble
+    }
+
+    /// The finished part of a streaming reply holds a rich block for the first time: from here on
+    /// it's drawn as a `RichMessageView`. Only text finished since the last look is looked at.
+    private func streamGainedBlock(at index: Int, _ text: String) -> Bool {
+        let scanned = richScanned[index] ?? 0
+        let finished = MarkdownRenderer.finishedBlocksEnd(in: text, from: scanned)
+        guard finished > scanned else { return false }
+        richScanned[index] = finished
+        return RichBlocks.holdsBlock(RichBlocks.slice(text, scanned, finished), image: { [weak self] in self?.projectImage($0) })
     }
 
     /// One `RunTranscriptEntry` → exactly one view. Headers ("You"/"Assistant") aren't a
@@ -2071,9 +2108,15 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             }
             return row
         case .assistantText(let text):
-            // A finished message holding a diagram, a table or a picture draws them (rich
-            // blocks); one still arriving is plain text until it's done.
-            if !isStreaming(entry), RichBlocks.mayContainBlocks(text) {
+            // A message holding a diagram, a table or a picture draws them (rich blocks); one
+            // still arriving draws each as soon as it's finished.
+            if isStreaming(entry) {
+                let index = runner?.entries.lastIndex(where: { $0.id == entry.id })
+                let visible = index.flatMap { pacers[$0]?.visible } ?? text
+                if RichMessageView.streamedTextHoldsBlock(visible, image: { [weak self] in self?.projectImage($0) }) {
+                    return streamingRichMessage(visible)
+                }
+            } else if RichBlocks.mayContainBlocks(text) {
                 let segments = RichBlocks.segments(text, image: { [weak self] path in self?.projectImage(path) })
                 if segments.contains(where: { if case .block = $0 { return true } else { return false } }) {
                     return RichMessageView(segments: segments, bubble: { [weak self] part in self?.receivedBubble(part) ?? NSView() }, maxWidth: 620)
@@ -2273,6 +2316,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         revealLink?.invalidate()
         revealLink = nil
         pacers = [:]
+        richScanned = [:]
         settleWhenRevealed = false
     }
 
@@ -2286,10 +2330,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             if pacer.advance(by: elapsed) {
                 pacers[index] = pacer
                 updateEntryView(at: index)
-            } else if let bubble = (entryViews[safe: index] as? BubbleRowView)?.bubble, bubble.isFading {
+            } else if let bubble = streamingBubble(at: index), bubble.isFading {
                 bubble.stepFade()
             }
-            if let bubble = (entryViews[safe: index] as? BubbleRowView)?.bubble, bubble.isFading { fading = true }
+            if let bubble = streamingBubble(at: index), bubble.isFading { fading = true }
         }
         guard pacers.allSatisfy({ $0.value.isCaughtUp }), !fading else { return }
         revealLink?.invalidate()
@@ -2318,6 +2362,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         let indices = activeStreamIndices
         activeStreamIndices = []
         pacers = [:]
+        richScanned = [:]
         settleWhenRevealed = false
         guard let entries = runner?.entries else { return }
         var settled = indices
@@ -2327,8 +2372,13 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         for index in settled {
             guard entries.indices.contains(index), entryViews.indices.contains(index),
-                  case .assistantText(let text) = entries[index].kind,
-                  let bubble = (entryViews[index] as? BubbleRowView)?.bubble else { continue }
+                  case .assistantText(let text) = entries[index].kind else { continue }
+            // Its blocks were drawn as they finished: the rest settles in place.
+            if let rich = entryViews[index] as? RichMessageView, rich.isStreaming {
+                rich.finishStreaming(text)
+                continue
+            }
+            guard let bubble = (entryViews[index] as? BubbleRowView)?.bubble else { continue }
             // Rich blocks: the message is built again, its blocks drawn.
             if RichBlocks.mayContainBlocks(text), RichBlocks.segments(text, image: { [weak self] in self?.projectImage($0) }).contains(where: { if case .block = $0 { return true } else { return false } }),
                let block = blocks.first(where: { $0.entries.contains(index) }), !block.isGroup, block.slot.isRealized {
@@ -2773,11 +2823,24 @@ final class TextBlockView: NSView, NSTextViewDelegate {
     /// the text after it. Shown, it drew as a line of plain text, then vanished when the next
     /// character made it a list item, heading or fence: the bubble shrank a line and grew back,
     /// and read as shaking.
+    ///
+    /// A Markdown table's rows wait too, until a line that isn't one ends the table: it's drawn
+    /// as a table then, and its rows as text were pipes run together on one line.
     static func withoutPendingMarkup(_ text: String) -> String {
+        var text = Substring(text)
         let lineStart = text.lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
         let line = text[lineStart...]
-        guard !line.isEmpty, line.allSatisfy({ " \t#>*+-_=~`|:.)0123456789".contains($0) }) else { return text }
-        return String(text[..<lineStart])
+        if !line.isEmpty, line.allSatisfy({ " \t#>*+-_=~`|:.)0123456789".contains($0) }) { text = text[..<lineStart] }
+        // Trailing lines starting with a pipe, outside a code fence.
+        var end = text.endIndex
+        while end > text.startIndex {
+            let body = text[..<end].hasSuffix("\n") ? text.index(before: end) : end
+            let start = text[..<body].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+            guard text[start..<body].drop(while: { $0 == " " }).hasPrefix("|") else { break }
+            end = start
+        }
+        if end < text.endIndex, text[..<end].components(separatedBy: "```").count % 2 == 1 { text = text[..<end] }
+        return String(text)
     }
 
     /// Each block still fading in drawn at its share of its own colors. Colors only: the

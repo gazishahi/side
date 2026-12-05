@@ -37,6 +37,17 @@ $U post "rich-action source"; sleep 0.8
 check "Source shows the text" '[[ $(rich | grep "block mermaid") == *source=true* ]]' "$(rich)"
 $U shot $OUT/source.png > /dev/null
 
+$U post "think-send Stream it RICH SLOW"; sleep 2.5
+r=$(rich)
+check "mid-stream, the finished diagram is drawn" '[[ $(echo $r | grep "block mermaid") == *drawn=* ]]' "$r"
+check "mid-stream, the rest is still arriving" '[[ $(echo $r | grep -c "^block ") -lt 5 ]]' "$r"
+$U shot $OUT/streaming.png > /dev/null
+sleep 5
+r=$(rich)
+check "streamed, it ends with the same five blocks" '[[ $(echo $r | grep -c "^block ") == 5 ]]' "$r"
+check "streamed, the prose is the same three bubbles" '[[ $(echo $r | grep "^bubbles") == "bubbles 3" ]]' "$r"
+$U shot $OUT/streamed.png > /dev/null
+
 $U post "think-send Again RICH BAD"; sleep 6
 check "a diagram that doesn't parse says so" '[[ $(rich | grep "block mermaid") == *problem=* ]]' "$(rich)"
 $U shot $OUT/bad.png > /dev/null

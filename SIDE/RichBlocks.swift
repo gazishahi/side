@@ -89,6 +89,18 @@ enum RichBlocks {
         return segments.isEmpty ? [.text(text)] : segments
     }
 
+    static func holdsBlock(_ text: String, image: (String) -> URL?) -> Bool {
+        mayContainBlocks(text) && segments(text, image: image).contains { if case .block = $0 { return true } else { return false } }
+    }
+
+    /// `text` from UTF-8 offset `from` to `to` (or its end).
+    static func slice(_ text: String, _ from: Int, _ to: Int?) -> String {
+        let utf8 = text.utf8
+        let start = utf8.index(utf8.startIndex, offsetBy: from)
+        let end = to.map { utf8.index(utf8.startIndex, offsetBy: $0) } ?? utf8.endIndex
+        return String(decoding: utf8[start..<end], as: UTF8.self)
+    }
+
     private static func fencedBlock(language: String, body: String, source: String) -> Block? {
         switch language {
         case "mermaid":
@@ -171,28 +183,172 @@ enum RichBlocks {
 
 // MARK: - Views
 
-/// A finished message holding blocks: its prose as bubbles, its blocks as cards between them.
+/// A message holding blocks: its prose as bubbles, its blocks as cards between them.
+///
+/// While it streams (SIDE_RFC_AGENT_STAGE_POLISH.md, step 2) a block is drawn as soon as it's
+/// finished (its closing fence, or the blank line after a table or picture); the text after the
+/// last block streams in a live bubble at the end. At the end of the turn the live bubble settles
+/// in place, so the message isn't built again (a diagram drawn twice flashed).
 final class RichMessageView: NSStackView {
-    init(segments: [RichBlocks.Segment], bubble: (String) -> NSView, maxWidth: CGFloat) {
+    private let makeBubble: (String) -> NSView
+    private let maxWidth: CGFloat
+
+    init(segments: [RichBlocks.Segment], bubble: @escaping (String) -> NSView, maxWidth: CGFloat) {
+        makeBubble = bubble
+        self.maxWidth = maxWidth
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
         spacing = DS.Spacing.s
         translatesAutoresizingMaskIntoConstraints = false
-        for segment in segments {
-            switch segment {
-            case .text(let text):
-                let view = bubble(text)
-                addArrangedSubview(view)
-                view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
-            case .block(let block):
-                let card = RichBlockView(block: block, maxWidth: maxWidth)
-                addArrangedSubview(card)
-            }
-        }
+        for segment in segments { append(segment) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @discardableResult
+    private func append(_ segment: RichBlocks.Segment) -> NSView {
+        switch segment {
+        case .text(let text):
+            let view = makeBubble(text)
+            addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+            return view
+        case .block(let block):
+            let card = RichBlockView(block: block, maxWidth: maxWidth)
+            addArrangedSubview(card)
+            return card
+        }
+    }
+
+    // MARK: Streaming
+
+    private struct Streaming {
+        /// Where the live bubble's text starts in the message, and how far the message has been
+        /// looked through for finished blocks (UTF-8 offsets, each at a block boundary).
+        var liveFrom = 0
+        var scanned = 0
+        var text = ""
+        var live: NSView
+        let image: (String) -> URL?
+        let bubbleIn: (NSView) -> TextBlockView?
+    }
+    private var streaming: Streaming?
+
+    /// A message still arriving. `bubbleIn` finds the text view in what `bubble` made.
+    init(streaming text: String, image: @escaping (String) -> URL?, bubble: @escaping (String) -> NSView,
+         bubbleIn: @escaping (NSView) -> TextBlockView?, maxWidth: CGFloat) {
+        makeBubble = bubble
+        self.maxWidth = maxWidth
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        spacing = DS.Spacing.s
+        translatesAutoresizingMaskIntoConstraints = false
+        let live = append(.text(""))
+        streaming = Streaming(live: live, image: image, bubbleIn: bubbleIn)
+        stream(text)
+    }
+
+    var isStreaming: Bool { streaming != nil }
+    /// The message as streamed so far.
+    var streamedText: String { streaming?.text ?? "" }
+    /// The bubble the text after the last block streams into.
+    var liveBubble: TextBlockView? { streaming.flatMap { $0.bubbleIn($0.live) } }
+
+    /// True when the part of `text` that's finished holds a block: the message is drawn as this
+    /// view from then on.
+    static func streamedTextHoldsBlock(_ text: String, image: (String) -> URL?) -> Bool {
+        let finished = MarkdownRenderer.finishedBlocksEnd(in: text)
+        return finished > 0 && RichBlocks.holdsBlock(RichBlocks.slice(text, 0, finished), image: image)
+    }
+
+    /// The message as it now stands; true when what's drawn changed size or shape. Only the part
+    /// finished since the last call is looked through: a block never spans a block boundary.
+    @discardableResult
+    func stream(_ text: String) -> Bool {
+        guard var state = streaming else { return false }
+        state.text = text
+        var changed = false
+        let finished = MarkdownRenderer.finishedBlocksEnd(in: text, from: state.scanned)
+        if finished > state.scanned {
+            let fresh = RichBlocks.slice(text, state.scanned, finished)
+            state.scanned = finished
+            if RichBlocks.holdsBlock(fresh, image: state.image) {
+                let region = RichBlocks.slice(text, state.liveFrom, finished)
+                let segments = RichBlocks.segments(region, image: state.image)
+                // Up to the last block; prose after it stays live, so it joins what follows.
+                if let last = segments.lastIndex(where: { if case .block = $0 { return true } else { return false } }),
+                   case .block(let block) = segments[last],
+                   let range = region.range(of: block.source, options: .backwards) {
+                    state.live = settle(Array(segments[...last]), live: state.live, bubbleIn: state.bubbleIn, keepLive: true)
+                    state.liveFrom += region.utf8.distance(from: region.startIndex, to: range.upperBound)
+                    changed = true
+                }
+            }
+        }
+        streaming = state
+        let tail = Self.tail(of: text, from: state.liveFrom)
+        state.live.isHidden = tail.isEmpty
+        guard let bubble = state.bubbleIn(state.live) else { return changed }
+        let before = bubble.bodySize
+        bubble.setBody(tail, streaming: true)
+        return changed || bubble.bodySize != before
+    }
+
+    /// The turn is over: the live bubble settles where it is, or becomes the blocks it holds.
+    func finishStreaming(_ text: String) {
+        stream(text)
+        guard let state = streaming else { return }
+        streaming = nil
+        let tail = Self.tail(of: text, from: state.liveFrom)
+        if RichBlocks.holdsBlock(tail, image: state.image) {
+            _ = settle(RichBlocks.segments(tail, image: state.image), live: state.live, bubbleIn: state.bubbleIn, keepLive: false)
+        } else if tail.isEmpty {
+            removeArrangedSubview(state.live)
+            state.live.removeFromSuperview()
+        } else {
+            state.live.isHidden = false
+            state.bubbleIn(state.live)?.setBody(tail)
+        }
+    }
+
+    /// The live bubble becomes `segments`: its prose (if they start with prose) and the blocks
+    /// after it. Returns the new live bubble, empty, when `keepLive`.
+    private func settle(_ segments: [RichBlocks.Segment], live: NSView, bubbleIn: (NSView) -> TextBlockView?, keepLive: Bool) -> NSView {
+        var rest = segments[...]
+        if case .text(let prose) = segments.first {
+            live.isHidden = false
+            bubbleIn(live)?.setBody(prose)
+            rest = rest.dropFirst()
+        } else {
+            removeArrangedSubview(live)
+            live.removeFromSuperview()
+        }
+        // Each block fades in on its own. A crossfade of the whole message froze a picture of it
+        // while the transcript scrolled, and left a ghost of it offset from the real one.
+        for segment in rest { Self.fadeIn(append(segment)) }
+        guard keepLive else { return live }
+        let next = append(.text(""))
+        next.isHidden = true
+        return next
+    }
+
+    private static func fadeIn(_ view: NSView) {
+        guard view is RichBlockView, !DS.Motion.reduceMotion else { return }
+        view.wantsLayer = true
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = DS.Motion.presentDuration
+        view.layer?.add(fade, forKey: "dsFadeIn")
+    }
+
+    /// The text after the last block, without the blank lines that ended it.
+    private static func tail(of text: String, from: Int) -> String {
+        let rest = RichBlocks.slice(text, from, nil)
+        return String(rest.drop(while: \.isNewline))
+    }
 
     /// The message's text, for Copy and VoiceOver.
     var blockViews: [RichBlockView] { arrangedSubviews.compactMap { $0 as? RichBlockView } }

@@ -140,6 +140,86 @@ final class StreamingRevealTests: XCTestCase {
         XCTAssertEqual(drawn.attribute(MarkdownRenderer.codeBlockKey, at: code.location, effectiveRange: nil) as? Bool, true)
     }
 
+    // MARK: Rich blocks while streaming
+
+    private let richReply = """
+    Timings:
+
+    ```csv
+    surface,before,after
+    Pill,12,3
+    ```
+
+    Between the blocks.
+
+    | File | Lines |
+    |---|---:|
+    | TrackPill.swift | 40 |
+
+    ```svg
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><circle cx="20" cy="20" r="16" fill="teal"/></svg>
+    ```
+
+    One paragraph after.
+
+    And another.
+    """
+
+    private func streamingMessage(_ text: String) -> RichMessageView {
+        RichMessageView(streaming: text, image: { _ in nil },
+                        bubble: { TextBlockView(style: .received, body: $0, maxBubbleWidth: 620) },
+                        bubbleIn: { $0 as? TextBlockView }, maxWidth: 620)
+    }
+
+    private func shape(_ message: RichMessageView) -> [String] {
+        message.arrangedSubviews.filter { !$0.isHidden }.map { view in
+            if let card = view as? RichBlockView { return "\(card.block.kind)" }
+            return (view as? TextBlockView)?.plainText ?? "?"
+        }
+    }
+
+    /// Each block is drawn once it's finished, while the rest is still arriving; the message ends
+    /// as the finished message is drawn, without being built again.
+    func testABlockIsDrawnAsSoonAsItIsFinished() {
+        XCTAssertFalse(RichMessageView.streamedTextHoldsBlock("Timings:\n\n```csv\na,b\n1,2\n", image: { _ in nil }), "an open fence is text")
+        let message = streamingMessage("")
+        var text = "", blocksSeen: [Int] = []
+        for character in richReply {
+            text.append(character)
+            message.stream(text)
+            blocksSeen.append(message.blockViews.count)
+            if text.hasSuffix("Pill,12,3\n") { XCTAssertEqual(message.blockViews.count, 0, "the table is still arriving") }
+            if text.hasSuffix("Pill,12,3\n```\n") { XCTAssertEqual(message.blockViews.count, 1, "its fence closed: drawn") }
+            if text.hasSuffix("| 40 |\n") { XCTAssertEqual(message.blockViews.count, 1, "a Markdown table ends at a blank line") }
+            if text.hasSuffix("| 40 |\n\n") { XCTAssertEqual(message.blockViews.count, 2) }
+        }
+        XCTAssertEqual(blocksSeen, blocksSeen.sorted(), "a block, once drawn, stays")
+        let blocks = message.blockViews
+        message.finishStreaming(richReply)
+        XCTAssertFalse(message.isStreaming)
+        XCTAssertEqual(message.blockViews, blocks, "the blocks drawn while streaming are kept, not drawn again")
+        let settled = RichMessageView(segments: RichBlocks.segments(richReply), bubble: { TextBlockView(style: .received, body: $0, maxBubbleWidth: 620) }, maxWidth: 620)
+        XCTAssertEqual(shape(message), shape(settled))
+        XCTAssertEqual(shape(message), ["Timings:", "table", "Between the blocks.", "table", "svg", "One paragraph after.\n\nAnd another."])
+    }
+
+    /// A Markdown table's rows wait for the table to end, instead of showing as pipes; in a code
+    /// block they're code, and show.
+    func testATableArrivingIsHeldUntilItEnds() {
+        XCTAssertEqual(TextBlockView.withoutPendingMarkup("Intro.\n\n| a | b |\n|---|---|\n| 1 |"), "Intro.\n\n")
+        XCTAssertEqual(TextBlockView.withoutPendingMarkup("Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nAfter"), "Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nAfter")
+        XCTAssertEqual(TextBlockView.withoutPendingMarkup("```\n| in code |\n"), "```\n| in code |\n")
+    }
+
+    /// A reply that ends on a block, with no blank line after it, draws it at the end.
+    func testABlockAtTheVeryEndIsDrawnWhenTheTurnEnds() {
+        let text = "Here:\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+        let message = streamingMessage(text)
+        XCTAssertEqual(message.blockViews.count, 0)
+        message.finishStreaming(text)
+        XCTAssertEqual(shape(message), ["Here:", "table"])
+    }
+
     /// A block that's finished isn't drawn again: the open block alone changes.
     func testFinishedBlocksAreLeftAlone() {
         let bubble = TextBlockView(style: .received, body: "", maxBubbleWidth: 620)

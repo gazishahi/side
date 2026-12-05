@@ -132,5 +132,13 @@ Taken by the owner, 2026-12-04:
   raised from 0.25 to 1 ms (owner's call), since the open block is rendered as markdown each
   frame instead of appended as plain text. A last line that is only markup (`-`, `##`, a fence's
   backticks) waits for its text: drawn, it showed as plain text and then vanished, and the bubble
-  shrank and grew back (it "shook"). Not yet: rich blocks (diagrams, tables) still appear when the turn ends; token-to-glyph
-  latency and dropped frames not measured.
+  shrank and grew back (it "shook"). Not yet: token-to-glyph latency and dropped frames not
+  measured.
+- **Step 2, rich blocks (2026-12-04).** A diagram, table or picture is drawn as soon as its block
+  is finished (its closing fence, or the blank line after a table or picture), not when the turn
+  ends: from its first block the reply is a `RichMessageView` streaming the text after its last
+  block into a live bubble, and at the turn's end that bubble settles in place, so nothing is
+  built again (a diagram drawn twice flashed). Only text finished since the last look is
+  searched: a block never spans a block boundary. Each block fades in on its own; a crossfade of
+  the whole message left a ghost of it offset as the transcript scrolled. A Markdown table's rows
+  wait for the table to end instead of showing as pipes run together.
