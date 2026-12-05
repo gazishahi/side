@@ -142,3 +142,14 @@ Taken by the owner, 2026-12-04:
   searched: a block never spans a block boundary. Each block fades in on its own; a crossfade of
   the whole message left a ghost of it offset as the transcript scrolled. A Markdown table's rows
   wait for the table to end instead of showing as pipes run together.
+- **Step 3, `/`, `@` and + (2026-12-04).** `DS.Menu` holds the rules; `SuggestionItem`
+  rows (symbol, name in medium, one line of description cut at its end with a tooltip only when
+  cut, ↩ on the selected row) in `MentionCompletionPopup`. Nothing typed: grouped under Side,
+  the agent, MCP (`mcp:` names) and Library, with "Loading Claude Code's commands…" until the
+  session lists them. Typed: one ranked list, the best match selected (`SuggestionRanking`: the
+  editor's `CompletionRanker` on names and on each part after `:` `-` `_` or a space, then
+  description matches). `@` rows are a file's name and its folder. A worktree's `.git` file is no
+  longer offered as a file. The + menu is the same component (`showMenu(items:above:)`), grouped
+  Add, Conversation, Library: the row under the pointer is selected, arrows and Return work, a
+  click elsewhere or Escape closes it; the popover and its row class are gone. Not yet: key hints
+  for commands with shortcuts.

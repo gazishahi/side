@@ -258,6 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command.hasPrefix("find ") { shell.findForTesting(String(command.dropFirst(5))) }
                     if command.hasPrefix("think-track ") { shell.thinkTrackForTesting(agentId: String(command.dropFirst(12))) }
                     if command.hasPrefix("think-send ") { shell.thinkSendForTesting(String(command.dropFirst(11))) }
+                    if command.hasPrefix("think-type ") { shell.thinkTypeForTesting(String(command.dropFirst(11))) }
+                    if command.hasPrefix("menu-key ") { shell.menuKeyForTesting(String(command.dropFirst(9))) }
+                    if command == "plus-menu" { shell.showPlusMenuForTesting() }
+                    if command == "menu-dump" { FileHandle.standardError.write(Data("[menu]\n\(shell.suggestionsForTesting)\n[menu-end]\n".utf8)) }
                     if command.hasPrefix("stage ") { shell.showStageForTesting(String(command.dropFirst(6))) }
                     if command == "toggle-preview" { shell.toggleMarkdownPreviewForTesting() }
                     // Where a click on the preview lands: each letter's place, clicked through the

@@ -110,6 +110,18 @@ final class FileMentionTests: XCTestCase {
         XCTAssertEqual(index.matches(for: "greeter").first, "src/greeter.ts")
         XCTAssertTrue(index.matches(for: "sdn").contains("src/deep/nested.swift"))
     }
+
+    /// A worktree's `.git` is a file naming the real repository: not a project file either.
+    @MainActor func testAWorktreesGitFileIsSkipped() throws {
+        try "gitdir: /elsewhere/.git/worktrees/x\n".write(to: root.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: root.appendingPathComponent(".git")) }
+        let index = ProjectFileIndex()
+        let done = expectation(description: "indexed")
+        index.refresh(root: root) { done.fulfill() }
+        wait(for: [done], timeout: 5)
+        XCTAssertFalse(index.relativePaths.contains(".git"), "\(index.relativePaths)")
+        XCTAssertTrue(index.relativePaths.contains("src/greeter.ts"))
+    }
 }
 
 /// The crash this feature first shipped with is gone by construction rather than by guard:

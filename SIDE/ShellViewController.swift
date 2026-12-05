@@ -1267,6 +1267,11 @@ final class ShellViewController: NSViewController {
 
     /// UI testing: a message sent in Think, as typed.
     func thinkSendForTesting(_ text: String) { thinkVC.sendAsTyped(text) }
+    /// UI testing: typed into the Agent composer, and its suggestion menu's rows and keys.
+    func thinkTypeForTesting(_ text: String) { thinkVC.composerTypeForTesting(text) }
+    var suggestionsForTesting: String { thinkVC.suggestionsForTesting }
+    func menuKeyForTesting(_ key: String) { thinkVC.menuKeyForTesting(key) }
+    func showPlusMenuForTesting() { thinkVC.showPlusMenuForTesting() }
 
     /// UI testing: Find and Replace open with a query typed, as ⌥⌘F and typing would.
     var pdfStateForTesting: String { makeVC.pdfStateForTesting }

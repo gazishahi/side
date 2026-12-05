@@ -156,6 +156,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// Backs `@`-mention completion. Rebuilt when the attached track's working directory
     /// changes — a track's worktree is its own directory, so the candidate list has to follow.
     private let fileIndex = ProjectFileIndex()
+    private let plusMenu = MentionCompletionPopup()
     private var usageObserverToken: UUID?
     /// Set by `ShellViewController` — Think can't reach Make directly, and shouldn't.
     var onRevealFileRequested: ((URL) -> Void)?
@@ -176,6 +177,18 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     var attachedHarnessName: String? { runner?.harnessName }
     var isAttachedToRunner: Bool { runner != nil }
     var sendReplacementForTesting: String? { composer.sendReplacementForTesting }
+    var suggestionsForTesting: String { plusMenu.isVisible ? plusMenu.rowsForTesting : composer.suggestionsForTesting }
+    func composerTypeForTesting(_ text: String) { composer.typeForTesting(text) }
+    func menuKeyForTesting(_ key: String) {
+        guard plusMenu.isVisible else { return composer.menuKeyForTesting(key) }
+        switch key {
+        case "up": plusMenu.moveSelection(by: -1)
+        case "down": plusMenu.moveSelection(by: 1)
+        case "return": plusMenu.acceptSelection()
+        default: plusMenu.hide()
+        }
+    }
+    func showPlusMenuForTesting() { showPlusMenu() }
     var sessionPillTitleForTesting: String { sessionPill.title.trimmingCharacters(in: .whitespaces) }
     private var observerToken: UUID?
     /// Parallel to `runner.entries` — the view currently rendering each entry, so a streamed
@@ -225,7 +238,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         sessionPill.companionOverlay = pillModeTint
         sessionPill.translatesAutoresizingMaskIntoConstraints = false
         plusButton.setSymbol("plus", pointSize: 14)
-        plusButton.onPress = { [weak self] in self?.showPlusPopover() }
+        plusButton.onPress = { [weak self] in self?.showPlusMenu() }
         plusButton.glassBackdrop = plusGlass
         plusGlass.translatesAutoresizingMaskIntoConstraints = false
 
@@ -256,19 +269,33 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             return self?.fileIndex.matches(for: partial) ?? []
         }
         composer.slashCandidates = { [weak self] partial in
-            let query = partial.lowercased()
-            let builtIn = Self.slashCommands
-                .filter { query.isEmpty || $0.name.hasPrefix(query) }
-                .map { "/\($0.name) · \($0.blurb)" }
-            // The agent's own (Claude Code's built-ins, custom commands, skills, MCP prompts),
-            // then the Library's saved prompts; on a shared name, Side's wins, then the agent's.
-            let agent = (self?.agentCommands ?? [])
-                .filter { !Self.builtInSlashNames.contains($0.name) && (query.isEmpty || $0.name.lowercased().hasPrefix(query)) }
+            guard let self else { return [] }
+            // Side's own, then the agent's (Claude Code's built-ins, custom commands and skills,
+            // then its MCP prompts), then the Library's saved prompts; on a shared name, Side's
+            // wins, then the agent's.
+            let harness = self.runner as? ACPHarness
+            let agentName = harness?.agent.displayName ?? "Agent"
+            var items = Self.slashCommands.map {
+                SuggestionItem(value: $0.name, title: "/\($0.name)", detail: $0.blurb, symbol: $0.symbol, group: "Side")
+            }
+            let agent = self.agentCommands.filter { !Self.builtInSlashNames.contains($0.name) }
+            let isMCP: (AgentCommand) -> Bool = { $0.name.hasPrefix("mcp:") }
+            items += agent.filter { !isMCP($0) }.map {
+                SuggestionItem(value: $0.name, title: "/\($0.name)", detail: $0.description, symbol: "chevron.forward.square", group: agentName)
+            }
+            items += agent.filter(isMCP).map {
+                SuggestionItem(value: $0.name, title: "/\($0.name)", detail: $0.description, symbol: "server.rack", group: "MCP")
+            }
+            // Until the session is open, the agent hasn't listed its commands: say so rather than
+            // show Side's alone, as if they were all there are.
+            if agent.isEmpty, let harness, harness.agentSessionId == nil {
+                items.append(SuggestionItem(value: "", title: "Loading \(agentName)\u{2019}s commands\u{2026}", symbol: "ellipsis", group: agentName, isPlaceholder: true))
+            }
             let agentNames = Set(agent.map(\.name))
-            let saved = PromptLibrary.all(projectRoot: self?.workingRootURL)
-                .filter { !Self.builtInSlashNames.contains($0.name) && !agentNames.contains($0.name) && (query.isEmpty || $0.name.hasPrefix(query)) }
-                .map { "/\($0.name) · \($0.title)" }
-            return builtIn + agent.map { $0.description.isEmpty ? "/\($0.name)" : "/\($0.name) · \($0.description)" } + saved
+            items += PromptLibrary.all(projectRoot: self.workingRootURL)
+                .filter { !Self.builtInSlashNames.contains($0.name) && !agentNames.contains($0.name) }
+                .map { SuggestionItem(value: $0.name, title: "/\($0.name)", detail: $0.title, symbol: "bookmark", group: "Library") }
+            return partial.isEmpty ? items : SuggestionRanking.ranked(items, query: partial)
         }
         composer.slashHint = { [weak self] name in self?.agentCommands.first { $0.name == name }?.hint }
         composer.onSlashCommand = { [weak self] name in self?.performSlashCommand(name) }
@@ -1198,26 +1225,38 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     // MARK: - Model + effort
 
 
-    /// The + popover — same presentation as the pill, same feel.
-    private func showPlusPopover() {
-        let actions = PlusActionsViewController()
-        actions.onAttach = { [weak self] in self?.insertMentionTrigger() }
-        actions.onAttachImage = { [weak self] in self?.pickImageAttachment() }
-        actions.onOpenLibrary = { [weak self] in self?.onOpenLibrary?() }
-        actions.onShowHistory = { [weak self] in self?.showConversationHistory() }
-        actions.onNewConversation = { [weak self] in self?.startNewConversation() }
+    /// The + menu: the same menu as `/` and `@` (DS.Menu), opened above the button.
+    private func showPlusMenu() {
+        if plusMenu.isVisible { return plusMenu.hide() }
+        var items = [
+            SuggestionItem(value: "image", title: "Attach Image\u{2026}", detail: "A picture for the agent to see", symbol: "photo", group: "Add"),
+            SuggestionItem(value: "mention", title: "Add File Reference", detail: "Mention a file, as @ does", symbol: "at", group: "Add"),
+            SuggestionItem(value: "new", title: "New Conversation\u{2026}", detail: "Start fresh; this one stays in History", symbol: "square.and.pencil", group: "Conversation"),
+            SuggestionItem(value: "history", title: "History\u{2026}", detail: "Reopen a past conversation on this track", symbol: "clock.arrow.circlepath", group: "Conversation"),
+        ]
         if let acp = sharedChatHarness {
-            actions.agentName = acp.agent.displayName
-            actions.onContinueChat = { [weak self] in
-                guard let self else { return }
-                self.showAgentChats(relativeTo: self.plusButton)
+            let name = acp.agent.displayName
+            items.append(SuggestionItem(value: "continue-chat", title: "Continue a \(name) Chat\u{2026}", detail: "One started in Terminal", symbol: "terminal", group: "Conversation"))
+            if acp.agentSessionId != nil, !acp.entries.isEmpty {
+                items.append(SuggestionItem(value: "continue-terminal", title: "Continue in Terminal", detail: "This chat, in \(name) in Terminal", symbol: "arrow.up.forward.app", group: "Conversation"))
             }
-            if acp.agentSessionId != nil, !acp.entries.isEmpty { actions.onContinueInTerminal = { [weak self] in self?.continueInTerminal() } }
         }
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = actions
-        popover.show(relativeTo: plusButton.bounds, of: plusButton, preferredEdge: .maxY)
+        items.append(SuggestionItem(value: "library", title: "Library\u{2026}", detail: "Saved prompts, instruction files and more", symbol: "books.vertical", group: "Library"))
+        plusMenu.truncatesHead = false
+        plusMenu.onAccept = { [weak self] item in
+            guard let self else { return }
+            switch item.value {
+            case "image": self.pickImageAttachment()
+            case "mention": self.insertMentionTrigger()
+            case "new": self.startNewConversation()
+            case "history": self.showConversationHistory()
+            case "continue-chat": self.showAgentChats(relativeTo: self.plusButton)
+            case "continue-terminal": self.continueInTerminal()
+            case "library": self.onOpenLibrary?()
+            default: break
+            }
+        }
+        plusMenu.showMenu(items: items, above: plusButton)
     }
 
 
@@ -1587,10 +1626,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// below, restated — a command that exists here but does nothing is worse than no palette.
     /// Side's own. The agent's follow (`agentCommands`); Heron's autonomy commands went with it
     /// (SIDE_RFC_AGENT_STAGE_POLISH.md: an agent's modes are in the pill).
-    private static let slashCommands: [(name: String, blurb: String)] = [
-        ("new", "discard this conversation and start fresh"),
-        ("history", "reopen a past conversation on this track"),
-        ("library", "saved prompts, instruction files and more"),
+    private static let slashCommands: [(name: String, blurb: String, symbol: String)] = [
+        ("new", "Start a new conversation", "square.and.pencil"),
+        ("history", "Reopen a past conversation on this track", "clock.arrow.circlepath"),
+        ("library", "Saved prompts, instruction files and more", "books.vertical"),
     ]
 
     /// The agent's own commands, as it last listed them; empty for an agent that lists none.
@@ -3667,85 +3706,6 @@ private final class GradientEdgeView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-private final class PopoverActionRow: NSView {
-    private let highlight = NSView()
-    private let icon = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-    private let action: () -> Void
-    private var trackingArea: NSTrackingArea?
-
-    init(symbol: String, title: String, action: @escaping () -> Void) {
-        self.action = action
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        highlight.wantsLayer = true
-        // Concentric with the popover's own corner: inner radius ≈ outer radius − inset. The
-        // control token (6) was tuned for chips and read as a mismatched rectangle in here.
-        highlight.layer?.cornerRadius = DS.Radius.control
-        highlight.bindLayerBackground(DS.Color.accent)
-        highlight.alphaValue = 0
-        highlight.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(highlight)
-
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .regular))
-        icon.contentTintColor = .labelColor
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(icon)
-
-        label.stringValue = title
-        label.font = DS.Text.body()
-        label.textColor = .labelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 28),
-            highlight.topAnchor.constraint(equalTo: topAnchor),
-            highlight.bottomAnchor.constraint(equalTo: bottomAnchor),
-            highlight.leadingAnchor.constraint(equalTo: leadingAnchor),
-            highlight.trailingAnchor.constraint(equalTo: trailingAnchor),
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Spacing.l),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 18),
-            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: DS.Spacing.s),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -DS.Spacing.l),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private func setHighlighted(_ on: Bool) {
-        highlight.alphaValue = on ? 1 : 0
-        label.textColor = on ? .white : .labelColor
-        icon.contentTintColor = on ? .white : .labelColor
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { setHighlighted(true) }
-    override func mouseExited(with event: NSEvent) { setHighlighted(false) }
-
-    override func mouseUp(with event: NSEvent) {
-        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        // The menu blink — off, on, then act. Feedback that the click landed, before the
-        // popover disappears out from under it.
-        setHighlighted(false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-            self?.setHighlighted(true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) { self?.action() }
-        }
-    }
-}
-
 /// What this conversation changed: one row per file, with its own line counts.
 ///
 /// Sorted by size of change rather than alphabetically — the file with forty edited lines is the
@@ -4116,63 +4076,6 @@ private final class ConversationHistoryRow: NSView {
 
 /// The + button's popover — the same presentation as the session pill, because it feels right:
 /// anchored, arrowed, springy. Rows read like menu items but live in the popover material.
-private final class PlusActionsViewController: NSViewController {
-    var onAttach: (() -> Void)?
-    var onAttachImage: (() -> Void)?
-    var onOpenLibrary: (() -> Void)?
-    var onShowHistory: (() -> Void)?
-    var onNewConversation: (() -> Void)?
-    /// Shared chats (SIDE_RFC_SHARED_CLAUDE_SESSIONS.md): set for an agent whose chats Terminal
-    /// shares.
-    var agentName = ""
-    var onContinueChat: (() -> Void)?
-    var onContinueInTerminal: (() -> Void)?
-
-    override func loadView() { view = NSView() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        var rows = [
-            PopoverActionRow(symbol: "photo", title: "Attach Image…") { [weak self] in self?.dismissThen(self?.onAttachImage) },
-            PopoverActionRow(symbol: "books.vertical", title: "Library…") { [weak self] in self?.dismissThen(self?.onOpenLibrary) },
-            PopoverActionRow(symbol: "clock.arrow.circlepath", title: "History…") { [weak self] in self?.dismissThen(self?.onShowHistory) },
-            PopoverActionRow(symbol: "at", title: "Add File Reference") { [weak self] in self?.dismissThen(self?.onAttach) },
-            PopoverActionRow(symbol: "square.and.pencil", title: "New Conversation…") { [weak self] in self?.dismissThen(self?.onNewConversation) },
-        ]
-        if onContinueChat != nil {
-            rows.append(PopoverActionRow(symbol: "terminal", title: "Continue a \(agentName) Chat…") { [weak self] in self?.dismissThen(self?.onContinueChat) })
-        }
-        if onContinueInTerminal != nil {
-            rows.append(PopoverActionRow(symbol: "arrow.up.forward.app", title: "Continue in Terminal") { [weak self] in self?.dismissThen(self?.onContinueInTerminal) })
-        }
-        let stack = NSStackView(views: rows)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-        stack.edgeInsets = NSEdgeInsets(top: DS.Spacing.m, left: DS.Spacing.m, bottom: DS.Spacing.m, right: DS.Spacing.m)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            view.widthAnchor.constraint(greaterThanOrEqualToConstant: 240),
-        ])
-        for row in rows {
-            row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -DS.Spacing.m * 2).isActive = true
-        }
-    }
-
-    private func dismissThen(_ handler: (() -> Void)?) {
-        view.window?.performClose(nil)
-        handler?()
-    }
-
-}
-
-
-
 private final class ComposerTextView: NSTextView {
     /// Handles images pasted or dropped into the field; returns true when consumed. Set by
     /// ComposerView, which owns the attachment strip.
@@ -4408,9 +4311,10 @@ private final class ComposerView: NSView, NSTextViewDelegate {
     /// Supplies `@`-mention candidates. Set by the owner, which knows the track's working
     /// directory; nil until then, and completion simply does nothing in that case.
     var mentionCandidates: ((String) -> [String])?
-    /// Slash commands: candidates for a typed prefix (rows shown as "/name — what it does"),
-    /// and the handler that runs one. Set by the owner, which knows what the commands mean.
-    var slashCandidates: ((String) -> [String])?
+    /// Slash commands: the menu's rows for what's typed after `/` (ranked by the owner when
+    /// something is typed, in their groups when nothing is), and the handler that runs one. Set
+    /// by the owner, which knows what the commands mean.
+    var slashCandidates: ((String) -> [SuggestionItem])?
     var onSlashCommand: ((String) -> Void)?
     /// What a command's arguments are, shown after `/name ` until something is typed.
     var slashHint: ((String) -> String?)?
@@ -4487,15 +4391,13 @@ private final class ComposerView: NSView, NSTextViewDelegate {
         textView.isRichText = false
         textView.allowsUndo = true
         textView.delegate = self
-        mentionPopup.onAccept = { [weak self] row in
+        mentionPopup.onAccept = { [weak self] item in
             guard let self else { return }
             if self.popupShowsCommands {
-                // Rows read "/name — description"; the name is the command.
-                let name = String(row.split(separator: " ").first?.dropFirst() ?? "")
                 self.clear()
-                self.onSlashCommand?(name)
+                self.onSlashCommand?(item.value)
             } else {
-                self.insertMention(row)
+                self.insertMention(item.value)
             }
         }
         // Vertical inset computed so one line of the actual font sits centered in the
@@ -4881,7 +4783,7 @@ private final class ComposerView: NSView, NSTextViewDelegate {
             mentionPopup.truncatesHead = false
             var caretRect = textView.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil)
             if caretRect == .zero { caretRect = window?.convertToScreen(convert(bounds, to: nil)) ?? .zero }
-            mentionPopup.show(candidates: commands, below: caretRect, parent: window)
+            mentionPopup.show(items: commands, grouped: partial.isEmpty, below: caretRect, parent: window)
             return
         }
         popupShowsCommands = false
@@ -4899,11 +4801,40 @@ private final class ComposerView: NSView, NSTextViewDelegate {
         // Positioned against the caret's own rect so the list tracks the text, not the field.
         var caretRect = textView.firstRect(forCharacterRange: NSRange(location: range.location, length: 0), actualRange: nil)
         if caretRect == .zero { caretRect = window?.convertToScreen(convert(bounds, to: nil)) ?? .zero }
-        mentionPopup.show(candidates: matches, below: caretRect, parent: window)
+        mentionPopup.show(items: matches.map(Self.fileSuggestion), grouped: false, below: caretRect, parent: window)
     }
 
     /// Replaces the typed token with the accepted path, plus a trailing space so the next word
     /// isn't swallowed into the mention.
+    /// A file's row: its name, and the folder it's in.
+    private static func fileSuggestion(_ path: String) -> SuggestionItem {
+        let isFolder = path.hasSuffix("/")
+        let trimmed = isFolder ? String(path.dropLast()) : path
+        let name = (trimmed as NSString).lastPathComponent
+        let folder = (trimmed as NSString).deletingLastPathComponent
+        return SuggestionItem(value: path, title: isFolder ? name + "/" : name, detail: folder, symbol: isFolder ? "folder" : "doc")
+    }
+
+    /// The menu as shown, for UI tests.
+    var suggestionsForTesting: String { mentionPopup.isVisible ? mentionPopup.rowsForTesting : "hidden" }
+
+    /// Typed into the field a character at a time, as keys would.
+    func typeForTesting(_ text: String) {
+        window?.makeFirstResponder(textView)
+        for character in text { textView.insertText(String(character), replacementRange: textView.selectedRange()) }
+    }
+
+    /// The menu's keys: "up", "down", "return", "escape".
+    func menuKeyForTesting(_ key: String) {
+        switch key {
+        case "up": mentionPopup.moveSelection(by: -1)
+        case "down": mentionPopup.moveSelection(by: 1)
+        case "return": mentionPopup.acceptSelection()
+        case "escape": mentionPopup.hide()
+        default: break
+        }
+    }
+
     private func insertMention(_ path: String) {
         guard let range = textView.mentionRange else { return }
         let replacement = "@\(path) "

@@ -138,7 +138,8 @@ enum CompletionRanker {
         guard index > 0 else { return true }
         let previous = text[index - 1], current = text[index]
         let underscore: UInt16 = 0x5F
-        if previous == underscore || previous == 0x2D || previous == 0x2E { return true }
+        // _ - . and, for commands (`mcp:github:pr`), : and a space.
+        if previous == underscore || previous == 0x2D || previous == 0x2E || previous == 0x3A || previous == 0x20 { return true }
         return isLower(previous) && isUpper(current)
     }
 

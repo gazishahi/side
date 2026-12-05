@@ -80,8 +80,9 @@ public final class ProjectFileIndex {
         for case let url as URL in enumerator {
             let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
             // The same rule as the explorer and Quick Open: dotfiles are project files.
+            // `.git` as a file too: a worktree's names the real repository.
             guard ProjectFileAccess.isListed(name: url.lastPathComponent, isDirectory: isDirectory),
-                  !(isDirectory && skippedDirectories.contains(url.lastPathComponent)) else {
+                  !(isDirectory && skippedDirectories.contains(url.lastPathComponent)), url.lastPathComponent != ".git" else {
                 if isDirectory { enumerator.skipDescendants() }
                 continue
             }

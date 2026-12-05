@@ -243,6 +243,42 @@ final class CompletionRankingTests: XCTestCase {
     }
 }
 
+/// The `/` menu's ranking (SIDE_RFC_AGENT_STAGE_POLISH.md, step 3).
+final class SuggestionRankingTests: XCTestCase {
+    private func command(_ name: String, _ detail: String = "") -> SuggestionItem {
+        SuggestionItem(value: name, title: "/\(name)", detail: detail, symbol: "command")
+    }
+
+    private func ranked(_ items: [SuggestionItem], _ query: String) -> [String] {
+        SuggestionRanking.ranked(items, query: query).map(\.value)
+    }
+
+    func testAnExactNameThenAPrefixThenAWordStartThenScattered() {
+        let items = [command("recompact"), command("compact-notes"), command("mcp:compact"), command("compact"), command("context")]
+        XCTAssertEqual(ranked(items, "compact"), ["compact", "compact-notes", "mcp:compact", "recompact"])
+    }
+
+    func testAWordStartAfterAColonCounts() {
+        XCTAssertEqual(ranked([command("mergetool"), command("mcp:github:pr")], "gp").first, "mcp:github:pr")
+    }
+
+    func testADescriptionMatchComesAfterEveryNameMatch() {
+        let items = [command("context", "Visualize current context usage"), command("review", "Review a pull request"), command("pull")]
+        XCTAssertEqual(ranked(items, "pull"), ["pull", "review"])
+    }
+
+    func testNothingTypedKeepsTheGroupsOrderAndPlaceholdersOnlyThen() {
+        let loading = SuggestionItem(value: "", title: "Loading…", symbol: "ellipsis", isPlaceholder: true)
+        let items = [command("new"), loading, command("history")]
+        XCTAssertEqual(ranked(items, ""), ["new", "history"], "a placeholder never ranks")
+        XCTAssertEqual(SuggestionRanking.ranked(items, query: "").count, 2)
+    }
+
+    func testTheSlashIsntPartOfTheName() {
+        XCTAssertEqual(ranked([command("history"), command("new")], "ne"), ["new"])
+    }
+}
+
 final class CompletionReplyTests: XCTestCase {
     func testBothReplyShapesAndSharedDefaultsAreRead() {
         let bare = LSPCompletionList(LSPResult(value: [["label": "a"], ["label": "b", "kind": 3]]))
@@ -787,10 +823,26 @@ final class SpokenListTests: XCTestCase {
         completions.hide()
 
         let mentions = MentionCompletionPopup()
-        mentions.show(candidates: ["App.tsx", "Landing.tsx"], below: NSRect(x: 50, y: 50, width: 1, height: 16), parent: window)
+        let files = ["App.tsx", "Landing.tsx"].map { SuggestionItem(value: $0, title: $0, symbol: "doc") }
+        mentions.show(items: files, grouped: false, below: NSRect(x: 50, y: 50, width: 1, height: 16), parent: window)
         XCTAssertEqual(Spoken.lastAnnouncement, "2 suggestions. App.tsx")
         mentions.moveSelection(by: 1)
         XCTAssertEqual(Spoken.lastAnnouncement, "Landing.tsx, 2 of 2")
+        mentions.hide()
+
+        // Grouped: the arrows pass over headers and a placeholder, and the count is of rows.
+        let commands = [
+            SuggestionItem(value: "new", title: "/new", symbol: "square.and.pencil", group: "Side"),
+            SuggestionItem(value: "", title: "Loading…", symbol: "ellipsis", group: "Claude Code", isPlaceholder: true),
+            SuggestionItem(value: "help", title: "/help", symbol: "command", group: "Library"),
+        ]
+        mentions.show(items: commands, grouped: true, below: NSRect(x: 50, y: 50, width: 1, height: 16), parent: window)
+        XCTAssertEqual(mentions.rowsForTesting, "# Side\n> /new\n# Claude Code\n  Loading…\n# Library\n  /help")
+        mentions.moveSelection(by: 1)
+        XCTAssertEqual(mentions.selectedItem?.value, "help")
+        XCTAssertEqual(Spoken.lastAnnouncement, "/help, 2 of 2")
+        mentions.moveSelection(by: 1)
+        XCTAssertEqual(mentions.selectedItem?.value, "help", "the last row stays")
         mentions.hide()
     }
 }

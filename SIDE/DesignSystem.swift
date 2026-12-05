@@ -268,6 +268,29 @@ enum DS {
         static func capsule(height: CGFloat) -> CGFloat { height / 2 }
     }
 
+    /// Suggestion menus: `/` commands, `@` files (SIDE_RFC_AGENT_STAGE_POLISH.md, step 3). One
+    /// component, these rules:
+    /// - A row is a symbol, the name in medium weight, and one line of description in secondary,
+    ///   cut at its end (the whole of it in a tooltip only when cut). Never "name · description"
+    ///   as one string: the name has to be findable at a glance.
+    /// - Rows are grouped under a quiet header (where they come from); typing ranks the rows
+    ///   instead, best first, without headers, so Return takes the best match.
+    /// - The selected row shows ↩ at its trailing edge: what Return does, where the eye already is.
+    /// - Sized to its rows, up to `maxVisibleRows`; behind-window vibrancy, like system menus.
+    enum Menu {
+        static let rowHeight: CGFloat = 28
+        static let headerHeight: CGFloat = 24
+        static let maxVisibleRows = 9
+        static let minWidth: CGFloat = 300
+        static let maxWidth: CGFloat = 480
+        /// Symbol column: the symbol's point size and the room it takes.
+        static let symbolSize: CGFloat = 13
+        static let symbolColumn: CGFloat = 18
+        static func name() -> NSFont { Text.body(.medium) }
+        static func detail() -> NSFont { Text.body() }
+        static func header() -> NSFont { Text.caption(.semibold) }
+    }
+
     /// Text sizes as named roles rather than magic numbers, all scaled by one user-controlled
     /// factor.
     ///
