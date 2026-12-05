@@ -192,16 +192,22 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// The open "Worked…" group collecting consecutive tool lines; closed by any non-tool
     /// entry or by the run finishing.
     private weak var currentWorkGroup: WorkGroupView?
-    /// Streamed-text updates waiting for the next flush tick, latest text per entry. Tokens
-    /// arrive far faster than a resize animation can play; applying each one restarted the
-    /// animation every few milliseconds, which *is* the jitter — nothing ever finished moving.
-    private var pendingStreamIndices: Set<Int> = []
+    /// Reasoning and tool-output updates waiting for the next flush tick. They arrive far
+    /// faster than a resize animation can play; applying each one restarted the animation every
+    /// few milliseconds, which *is* the jitter — nothing ever finished moving.
     private var pendingOtherUpdates: Set<Int> = []
     private var scrollToBottomScheduled = false
     private var streamFlushScheduled = false
-    /// Every entry that streamed since the last phase change — finalized (one markdown render)
-    /// when streaming ends, because mid-stream the bubble shows plain appended text.
+    /// Every entry that streamed since the last phase change — settled (rich blocks drawn)
+    /// when streaming ends.
     private var activeStreamIndices: Set<Int> = []
+    /// A streamed reply's text revealed at an even pace, per entry (SIDE_RFC_AGENT_STAGE_POLISH.md,
+    /// step 2), on `revealLink`: one frame of the display, while any is behind or fading in.
+    private var pacers: [Int: StreamPacer] = [:]
+    private var revealLink: CADisplayLink?
+    private var lastRevealFrame: CFTimeInterval?
+    /// The turn ended while text was still being revealed: settled once it's all shown.
+    private var settleWhenRevealed = false
 
     override func loadView() { view = NSView() }
 
@@ -679,15 +685,18 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             renderFull()
             refreshConversationTitle()
         case .appended(let index):
+            // Something follows the text (a tool call, a result): what's left of it shows now.
+            revealAllStreamedText()
             appendEntryView(at: index)
             announceEntry(at: index)
             if index == 0 || conversationTitle.stringValue == "New conversation" { refreshConversationTitle() }
             refreshSessionPill()
         case .updated(let index):
-            if case .assistantText = runner?.entries[safe: index]?.kind {
-                pendingStreamIndices.insert(index)
+            if case .assistantText(let text) = runner?.entries[safe: index]?.kind {
                 activeStreamIndices.insert(index)
-                scheduleStreamFlush()
+                let onScreen = ((entryViews[safe: index] as? BubbleRowView)?.bubble.plainText) ?? ""
+                pacers[index, default: StreamPacer(showing: onScreen)].receive(text)
+                startRevealing()
             } else {
                 // Reasoning and tool output stream too: one update per flush tick, not per chunk.
                 pendingOtherUpdates.insert(index)
@@ -701,7 +710,13 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 currentWorkGroup = nil
                 if let open = blocks.last, open.isGroup { open.finished = true }
             }
-            finalizeStreamedBubbles()
+            if runner?.phase.isBusy != true, revealLink != nil {
+                // The last words arrived with the turn's end: they finish their reveal (and
+                // their fade) first.
+                settleWhenRevealed = true
+            } else {
+                finalizeStreamedBubbles()
+            }
             updateSendButton()
             refreshSessionPill()
             (sessionPopover?.contentViewController as? AgentSessionSettingsViewController)?.refresh()
@@ -1809,9 +1824,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         // track switch or a reset made the next flush call setBody(streaming:) against a
         // different conversation's entries — stripping markdown, code blocks, and file links
         // off an unrelated finished message.
-        pendingStreamIndices = []
         pendingOtherUpdates = []
         activeStreamIndices = []
+        stopRevealing()
         transcriptStack.arrangedSubviews.forEach {
             transcriptStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -1911,6 +1926,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             // snapped the scroll instantly on every token, so the view yanked downward against
             // its own growth animation — that fight was most of the jitter.
             guard let bubble = (entryViews[index] as? BubbleRowView)?.bubble else { return }
+            let text = pacers[index]?.visible ?? text
             let clip = transcriptScroll.contentView
             // Only follow the stream if the user is already at the bottom; never yank someone
             // who scrolled up to read.
@@ -2239,20 +2255,70 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             guard let self else { return }
             self.streamFlushScheduled = false
             guard self.runner === scheduledFor else { return }
-            let indices = self.pendingStreamIndices.union(self.pendingOtherUpdates)
-            self.pendingStreamIndices = []
+            let indices = self.pendingOtherUpdates
             self.pendingOtherUpdates = []
             for index in indices.sorted() { self.updateEntryView(at: index) }
         }
     }
 
-    /// One markdown render per streamed message, after it stops changing. Mid-stream the bubble
-    /// holds plain text so tokens can be *appended* to the text storage; this settles the final
-    /// form (bold, code runs, mention links) in a single pass.
+    private func startRevealing() {
+        guard revealLink == nil else { return }
+        let link = view.displayLink(target: self, selector: #selector(revealFrame(_:)))
+        link.add(to: .main, forMode: .common)
+        revealLink = link
+        lastRevealFrame = nil
+    }
+
+    private func stopRevealing() {
+        revealLink?.invalidate()
+        revealLink = nil
+        pacers = [:]
+        settleWhenRevealed = false
+    }
+
+    /// One frame: each reply behind its text shows a share of the rest; blocks fading in step.
+    @objc private func revealFrame(_ link: CADisplayLink) {
+        let elapsed = lastRevealFrame.map { min(link.timestamp - $0, 0.1) } ?? link.duration
+        lastRevealFrame = link.timestamp
+        var fading = false
+        for index in pacers.keys.sorted() {
+            guard var pacer = pacers[index] else { continue }
+            if pacer.advance(by: elapsed) {
+                pacers[index] = pacer
+                updateEntryView(at: index)
+            } else if let bubble = (entryViews[safe: index] as? BubbleRowView)?.bubble, bubble.isFading {
+                bubble.stepFade()
+            }
+            if let bubble = (entryViews[safe: index] as? BubbleRowView)?.bubble, bubble.isFading { fading = true }
+        }
+        guard pacers.allSatisfy({ $0.value.isCaughtUp }), !fading else { return }
+        revealLink?.invalidate()
+        revealLink = nil
+        if settleWhenRevealed {
+            settleWhenRevealed = false
+            finalizeStreamedBubbles()
+        }
+    }
+
+    /// Every reply's text shown now: something structural follows it.
+    private func revealAllStreamedText() {
+        for index in pacers.keys.sorted() where pacers[index]?.isCaughtUp == false {
+            pacers[index]?.revealAll()
+            updateEntryView(at: index)
+        }
+        if settleWhenRevealed {
+            settleWhenRevealed = false
+            finalizeStreamedBubbles()
+        }
+    }
+
+    /// Settles streamed messages once they stop changing: the whole message drawn as it was
+    /// streamed (block by block), and its rich blocks (diagrams, tables, images) drawn.
     private func finalizeStreamedBubbles() {
         let indices = activeStreamIndices
         activeStreamIndices = []
-        pendingStreamIndices = []
+        pacers = [:]
+        settleWhenRevealed = false
         guard let entries = runner?.entries else { return }
         var settled = indices
         // A message that arrived whole is never flushed: it's settled here too.
@@ -2515,10 +2581,10 @@ final class TextBlockView: NSView, NSTextViewDelegate {
     private static var renderCacheKeys: [String] = []
     private static let renderCacheLimit = 64
 
-    private static func renderedMarkdown(_ text: String, style: Style) -> NSAttributedString {
-        let key = "\(style)|\(DS.Text.Scale.current.rawValue)|\(text)"
+    private static func renderedMarkdown(_ text: String, style: Style, startsMessage: Bool = true) -> NSAttributedString {
+        let key = "\(style)|\(DS.Text.Scale.current.rawValue)|\(startsMessage)|\(text)"
         if let cached = renderCache[key] { return cached }
-        let rendered = MarkdownRenderer.render(text, baseFont: DS.Text.body(), textColor: style.textColor)
+        let rendered = MarkdownRenderer.render(text, baseFont: DS.Text.body(), textColor: style.textColor, startsMessage: startsMessage)
         renderCache[key] = rendered
         renderCacheKeys.append(key)
         if renderCacheKeys.count > renderCacheLimit, let oldest = renderCacheKeys.first {
@@ -2543,51 +2609,54 @@ final class TextBlockView: NSView, NSTextViewDelegate {
         return String(text.unicodeScalars[start...])
     }
 
-    /// True while the text storage holds the plain streaming form rather than rendered markdown.
-    private var isShowingStreamingPlainText = false
+    /// A streamed reply as it's drawn (SIDE_RFC_AGENT_STAGE_POLISH.md, step 2): its finished
+    /// blocks rendered once and left alone, the block still arriving rendered again each frame.
+    /// Nil once the message is settled.
+    private struct Streamed {
+        /// Where the finished blocks end in the text (UTF-8) and in the text storage (UTF-16).
+        var textEnd = 0
+        var storageEnd = 0
+        /// Blocks still fading in: where each starts in the storage, its own colors, and when it
+        /// began. The last one is the open block, whose range runs to the storage's end.
+        var fading: [(location: Int, rendered: NSAttributedString, start: CFTimeInterval)] = []
+    }
+    private var streamed: Streamed?
 
-    func setBody(_ text: String, streaming: Bool = false) {
-        // Mid-stream: plain text, appended. Replacing the whole attributed string per flush
-        // invalidates and repaints the entire message — which read as the message "refreshing"
-        // as it arrived. Appending only the delta leaves everything already on screen alone;
-        // the markdown pass happens once, when the stream finishes.
-        if streaming {
-            let previous = plainText
-            plainText = text
-            let attrs: [NSAttributedString.Key: Any] = [.font: DS.Text.body(), .foregroundColor: style.textColor]
-            let measure = streamingMeasure
-            if isShowingStreamingPlainText, let storage = bodyText.textStorage, let delta = Self.appended(to: previous, in: text) {
-                if !delta.isEmpty {
-                    storage.append(NSAttributedString(string: delta, attributes: attrs))
-                    measure.storage.append(NSAttributedString(string: delta, attributes: attrs))
-                }
-            } else {
-                bodyText.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attrs))
-                measure.storage.setAttributedString(NSAttributedString(string: text, attributes: attrs))
-                isShowingStreamingPlainText = true
-                streamingMeasuredFrom = 0
-                streamingWidest = 0
-            }
-            // Measured with trailing newlines trimmed: the model often ends a chunk on "\n\n",
-            // and sizing to it left a blank band at the bubble's bottom until the final render
-            // stripped it.
-            let full = text as NSString
-            var end = full.length
-            while end > 0, let scalar = Unicode.Scalar(full.character(at: end - 1)), CharacterSet.whitespacesAndNewlines.contains(scalar) { end -= 1 }
-            fitStreaming(measure, length: end)
-            return
+    /// A new block fades in once, as it starts: never replayed, none under Reduce Motion.
+    static let blockFade: CFTimeInterval = 0.3
+    /// True while a block is still fading in: the transcript keeps drawing frames for it.
+    var isFading: Bool { !(streamed?.fading.isEmpty ?? true) }
+    /// What the bubble draws, for tests.
+    var renderedBody: NSAttributedString { bodyText.attributedString() }
+
+    /// A message rendered block by block, exactly as `setBody(_:streaming:)` draws it while it
+    /// streams, so the settled message doesn't re-flow when the stream ends.
+    private func renderedInBlocks(_ text: String) -> NSMutableAttributedString {
+        let result = NSMutableAttributedString()
+        var from = 0
+        while true {
+            let end = MarkdownRenderer.finishedBlocksEnd(in: text, from: from)
+            guard end > from else { break }
+            result.append(renderedSpan(Self.slice(text, from, end), startsMessage: from == 0, cached: true))
+            from = end
         }
-        isShowingStreamingPlainText = false
-        streamingMeasureStorage = nil
-        streamingMeasuredFrom = 0
-        streamingWidest = 0
-        plainText = text
-        let rendered = NSMutableAttributedString(attributedString: Self.renderedMarkdown(text, style: style))
-        // The renderer terminates every block with "\n\n" — fine in a document preview, but in
-        // a bubble that trailing run becomes visible empty space below the last line.
-        while rendered.length > 0, let last = rendered.string.last, last.isNewline || last == " " {
-            rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1))
-        }
+        if from < text.utf8.count { result.append(renderedSpan(Self.slice(text, from, nil), startsMessage: from == 0, cached: true)) }
+        return result
+    }
+
+    private static func slice(_ text: String, _ from: Int, _ to: Int?) -> String {
+        let utf8 = text.utf8
+        let start = utf8.index(utf8.startIndex, offsetBy: from)
+        let end = to.map { utf8.index(utf8.startIndex, offsetBy: $0) } ?? utf8.endIndex
+        return String(decoding: utf8[start..<end], as: UTF8.self)
+    }
+
+    /// One span of a message, rendered with its mentions and quoted paths live. The block still
+    /// arriving changes every frame, so it isn't cached (it would push finished ones out).
+    private func renderedSpan(_ text: String, startsMessage: Bool, cached: Bool) -> NSMutableAttributedString {
+        let source = cached ? Self.renderedMarkdown(text, style: style, startsMessage: startsMessage)
+            : MarkdownRenderer.render(text, baseFont: DS.Text.body(), textColor: style.textColor, startsMessage: startsMessage)
+        let rendered = NSMutableAttributedString(attributedString: source)
         // Mentions read as references and act like them: tinted, underlined, and clickable
         // straight into Make — as real `.link` attributes, so the text view supplies the click
         // handling and cursor itself. Styling the *rendered* string keeps ranges aligned with
@@ -2607,8 +2676,132 @@ final class TextBlockView: NSView, NSTextViewDelegate {
             ], range: range)
         }
         linkBarePaths(in: rendered)
+        return rendered
+    }
+
+    func setBody(_ text: String, streaming: Bool = false) {
+        if streaming {
+            // Each frame's renders let go as it ends, not when the run loop next drains: a burst
+            // of updates in one pass kept every one of them alive, and AppKit's table of
+            // attribute sets grew with them.
+            autoreleasepool { streamBody(text) }
+            return
+        }
+        streamed = nil
+        streamingMeasureStorage = nil
+        streamingMeasuredFrom = 0
+        streamingWidest = 0
+        plainText = text
+        let rendered = renderedInBlocks(text)
+        // The renderer terminates every block with "\n\n" — fine in a document preview, but in
+        // a bubble that trailing run becomes visible empty space below the last line.
+        while rendered.length > 0, let last = rendered.string.last, last.isNewline || last == " " {
+            rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1))
+        }
         bodyText.textStorage?.setAttributedString(rendered)
         fitToContent(rendered, monotonicWidth: false)
+    }
+
+    /// Mid-stream: formatted as it arrives. Blocks that are finished (a blank line or a closed
+    /// fence after them) are rendered once and never touched again; only the open block is
+    /// rendered again and replaced, so the text storage and its layout change only at the end
+    /// (replacing the whole message per flush read as it "refreshing" as it arrived). An open
+    /// code fence draws as a code block from its first line.
+    private func streamBody(_ text: String) {
+        guard let storage = bodyText.textStorage else { return }
+        let text = Self.withoutPendingMarkup(text)
+        let measure = streamingMeasure
+        if streamed == nil || Self.appended(to: plainText, in: text) == nil {
+            storage.setAttributedString(NSAttributedString())
+            measure.storage.setAttributedString(NSAttributedString())
+            streamed = Streamed()
+            streamingMeasuredFrom = 0
+            streamingWidest = 0
+        }
+        plainText = text
+        guard var state = streamed else { return }
+        let now = CACurrentMediaTime()
+        let fades = !DS.Motion.reduceMotion
+        // Lines from the open block's first on may change; those before it are measured.
+        if state.storageEnd < measure.storage.length {
+            streamingMeasuredFrom = min(streamingMeasuredFrom, measure.layout.glyphIndexForCharacter(at: state.storageEnd))
+        }
+        let replaced = NSRange(location: state.storageEnd, length: storage.length - state.storageEnd)
+        let finishedEnd = MarkdownRenderer.finishedBlocksEnd(in: text, from: state.textEnd)
+        let content = NSMutableAttributedString()
+        if finishedEnd > state.textEnd {
+            // The open block finished, and maybe more after it: rendered once, from here on fixed.
+            var from = state.textEnd
+            while from < finishedEnd {
+                let end = MarkdownRenderer.finishedBlocksEnd(in: text, from: from)
+                let block = end > from && end <= finishedEnd ? end : finishedEnd
+                let rendered = renderedSpan(Self.slice(text, from, block), startsMessage: from == 0, cached: true)
+                let location = state.storageEnd + content.length
+                if let index = state.fading.firstIndex(where: { $0.location == location }) {
+                    state.fading[index].rendered = rendered
+                } else if fades {
+                    state.fading.append((location, rendered, now))
+                }
+                content.append(rendered)
+                from = block
+            }
+            state.textEnd = finishedEnd
+            state.storageEnd += content.length
+        }
+        let open = renderedSpan(Self.slice(text, state.textEnd, nil), startsMessage: state.textEnd == 0, cached: false)
+        if open.length > 0 {
+            if let index = state.fading.firstIndex(where: { $0.location == state.storageEnd }) {
+                state.fading[index].rendered = open
+            } else if fades {
+                state.fading.append((state.storageEnd, open, now))
+            }
+        }
+        content.append(open)
+        storage.replaceCharacters(in: replaced, with: content)
+        measure.storage.replaceCharacters(in: replaced, with: content)
+        streamed = state
+        applyFade(at: now)
+        // Measured with trailing newlines trimmed: every block ends in one, and sizing to it
+        // left a blank band at the bubble's bottom until the final render stripped it.
+        let full = measure.storage.string as NSString
+        var end = full.length
+        while end > 0, let scalar = Unicode.Scalar(full.character(at: end - 1)), CharacterSet.whitespacesAndNewlines.contains(scalar) { end -= 1 }
+        fitStreaming(measure, length: end)
+    }
+
+    /// A last line that is only markup so far (`-`, `##`, a fence's backticks, `1.`) waits for
+    /// the text after it. Shown, it drew as a line of plain text, then vanished when the next
+    /// character made it a list item, heading or fence: the bubble shrank a line and grew back,
+    /// and read as shaking.
+    static func withoutPendingMarkup(_ text: String) -> String {
+        let lineStart = text.lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+        let line = text[lineStart...]
+        guard !line.isEmpty, line.allSatisfy({ " \t#>*+-_=~`|:.)0123456789".contains($0) }) else { return text }
+        return String(text[..<lineStart])
+    }
+
+    /// Each block still fading in drawn at its share of its own colors. Colors only: the
+    /// layout, and so the bubble's size, never change for it.
+    func stepFade() { applyFade(at: CACurrentMediaTime()) }
+
+    private func applyFade(at now: CFTimeInterval) {
+        guard var state = streamed, !state.fading.isEmpty, let storage = bodyText.textStorage else { return }
+        storage.beginEditing()
+        state.fading.removeAll { block in
+            let range = NSRange(location: block.location, length: min(block.rendered.length, storage.length - block.location))
+            guard range.length > 0 else { return true }
+            let progress = min(1, (now - block.start) / Self.blockFade)
+            // Eased out: most of the way there early, then settling.
+            let alpha = 1 - pow(1 - progress, 3)
+            block.rendered.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: range.length)) { value, run, _ in
+                guard let color = value as? NSColor else { return }
+                let target = NSRange(location: range.location + run.location, length: run.length)
+                storage.addAttribute(.foregroundColor, value: progress >= 1 ? color : color.withAlphaComponent(color.alphaComponent * alpha), range: target)
+            }
+            return progress >= 1
+        }
+        storage.endEditing()
+        streamed = state
     }
 
     private static let barePathPattern = try? NSRegularExpression(

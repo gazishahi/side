@@ -110,6 +110,7 @@
 		A0000000000000000000AC02 /* side-mcp in Resources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000AC01 /* side-mcp */; };
 		A00000000000000000000625 /* SessionSwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000624 /* SessionSwitcher.swift */; };
 		A0000000000000000000061B /* RichBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000061A /* RichBlocks.swift */; };
+		A000000000000000000057A1 /* StreamPacer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A0 /* StreamPacer.swift */; };
 		A0000000000000000000061D /* mermaid.min.js in Resources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000061C /* mermaid.min.js */; };
 		A00000000000000000000611 /* ProjectSwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000610 /* ProjectSwitcher.swift */; };
 		A00000000000000000000418 /* CheckpointSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000417 /* CheckpointSheet.swift */; };
@@ -183,6 +184,7 @@
 		A00000000000000000000562 /* DebugLaunchFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000561 /* DebugLaunchFileTests.swift */; };
 		A00000000000000000000564 /* DebugBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000563 /* DebugBudgetTests.swift */; };
 		A00000000000000000000566 /* StreamingBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000565 /* StreamingBudgetTests.swift */; };
+		A000000000000000000057A3 /* StreamingRevealTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A2 /* StreamingRevealTests.swift */; };
 		A00000000000000000000568 /* LaTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000567 /* LaTeX.swift */; };
 		A00000000000000000000571 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000570 /* SwiftMath */; };
 		A00000000000000000000573 /* CrashReports.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000572 /* CrashReports.swift */; };
@@ -275,6 +277,7 @@
 		A0000000000000000000AC01 /* side-mcp */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "side-mcp"; sourceTree = "<group>"; };
 		A00000000000000000000624 /* SessionSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionSwitcher.swift; sourceTree = "<group>"; };
 		A0000000000000000000061A /* RichBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichBlocks.swift; sourceTree = "<group>"; };
+		A000000000000000000057A0 /* StreamPacer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamPacer.swift; sourceTree = "<group>"; };
 		A0000000000000000000061C /* mermaid.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = mermaid.min.js; sourceTree = "<group>"; };
 		A00000000000000000000610 /* ProjectSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectSwitcher.swift; sourceTree = "<group>"; };
 		A00000000000000000000195 /* SlidingSegmentedControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlidingSegmentedControl.swift; sourceTree = "<group>"; };
@@ -377,6 +380,7 @@
 		A00000000000000000000561 /* DebugLaunchFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugLaunchFileTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000563 /* DebugBudgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugBudgetTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000565 /* StreamingBudgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingBudgetTests.swift; sourceTree = "<group>"; };
+		A000000000000000000057A2 /* StreamingRevealTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingRevealTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000567 /* LaTeX.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaTeX.swift; sourceTree = "<group>"; };
 		A00000000000000000000572 /* CrashReports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashReports.swift; sourceTree = "<group>"; };
 		A00000000000000000000574 /* TabStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabStrip.swift; sourceTree = "<group>"; };
@@ -504,6 +508,7 @@
 				A0000000000000000000AC01 /* side-mcp */,
 				A00000000000000000000624 /* SessionSwitcher.swift */,
 				A0000000000000000000061A /* RichBlocks.swift */,
+				A000000000000000000057A0 /* StreamPacer.swift */,
 				A0000000000000000000061C /* mermaid.min.js */,
 				A00000000000000000000610 /* ProjectSwitcher.swift */,
 				A00000000000000000000195 /* SlidingSegmentedControl.swift */,
@@ -552,6 +557,7 @@
 			isa = PBXGroup;
 			children = (
 				A00000000000000000000565 /* StreamingBudgetTests.swift */,
+				A000000000000000000057A2 /* StreamingRevealTests.swift */,
 				A00000000000000000000563 /* DebugBudgetTests.swift */,
 				A00000000000000000000561 /* DebugLaunchFileTests.swift */,
 				A00000000000000000000555 /* DebugAdaptersTests.swift */,
@@ -863,6 +869,7 @@
 				A00000000000000000000B0F /* ReviewQueueRail.swift in Sources */,
 				A00000000000000000000625 /* SessionSwitcher.swift in Sources */,
 				A0000000000000000000061B /* RichBlocks.swift in Sources */,
+				A000000000000000000057A1 /* StreamPacer.swift in Sources */,
 				A00000000000000000000611 /* ProjectSwitcher.swift in Sources */,
 				A00000000000000000000196 /* SlidingSegmentedControl.swift in Sources */,
 				A00000000000000000000198 /* StagePins.swift in Sources */,
@@ -889,6 +896,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A00000000000000000000566 /* StreamingBudgetTests.swift in Sources */,
+				A000000000000000000057A3 /* StreamingRevealTests.swift in Sources */,
 				A00000000000000000000564 /* DebugBudgetTests.swift in Sources */,
 				A00000000000000000000562 /* DebugLaunchFileTests.swift in Sources */,
 				A00000000000000000000556 /* DebugAdaptersTests.swift in Sources */,

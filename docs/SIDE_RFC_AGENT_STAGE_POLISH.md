@@ -1,6 +1,6 @@
 # Agent stage polish: good enough to leave the Claude Code TUI
 
-Status: in progress (2026-12-04: the owner took decisions 1–3 below; step 1 built). Research in
+Status: in progress (2026-12-04: the owner took decisions 1–4 below; steps 1 and 2 built). Research in
 `SIDE_RESEARCH_AGENT_SURFACE_2026-12.md`; builds on `SIDE_RFC_SESSIONS.md` (Agent = the GUI of any
 session, "it must beat the TUI").
 
@@ -112,10 +112,7 @@ Taken by the owner, 2026-12-04:
 1. Order as above: commands, streaming, menus, tools, composer, scroll. Commands first.
 2. A picked agent command is inserted as `/name ` for the user to finish and send, not run.
 3. `/manual`, `/guarded`, `/full` (Heron's) are dropped.
-
-Open:
-
-4. Streaming: paced reveal plus per-block rendering (recommended), or paced reveal alone first?
+4. Streaming: paced reveal and per-block rendering together.
 
 ## Built
 
@@ -124,3 +121,16 @@ Open:
   the agent's, then Library prompts; picking an agent command inserts `/name ` with its hint as
   ghost text; an unknown `/name` isn't sent ("Claude Code has no /name"). Not yet: the
   "loading" row before the list arrives, grouping and fuzzy ranking (step 3).
+- **Step 2 (2026-12-04).** `StreamPacer` reveals a reply on a display link, `pending × frame /
+  200 ms` a frame (about 200 ms behind a steady stream); a new entry after the text shows the
+  rest at once, the turn's end lets it finish first. `TextBlockView` renders finished blocks
+  (`MarkdownRenderer.finishedBlocksEnd`: a blank line or a closed fence) once and the open block
+  each frame; the settled message is rendered the same way, so it doesn't re-flow. Each block
+  fades in once (0.3 s, none under Reduce Motion). Paragraph styles are interned: separate equal
+  style objects made AppKit's attribute table grow with the message. Cost, `stream.think`: 0.10
+  ms a flush before, 0.45–0.52 ms after (three runs, linear in the message); the budget was
+  raised from 0.25 to 1 ms (owner's call), since the open block is rendered as markdown each
+  frame instead of appended as plain text. A last line that is only markup (`-`, `##`, a fence's
+  backticks) waits for its text: drawn, it showed as plain text and then vanished, and the bubble
+  shrank and grew back (it "shook"). Not yet: rich blocks (diagrams, tables) still appear when the turn ends; token-to-glyph
+  latency and dropped frames not measured.

@@ -30,7 +30,24 @@ enum MarkdownRenderer {
         return slug.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
-    static func render(_ markdown: String, baseFont: NSFont, textColor: NSColor) -> NSAttributedString {
+    /// One object per distinct paragraph style. AppKit keeps each distinct set of attributes in
+    /// one table, and paragraph styles that are equal but separate objects all land in the same
+    /// slot of it: a streamed reply, rendered block by block, filled it with a style object per
+    /// block and every lookup walked them all (a flush cost 0.8–4.9 ms at 50,000 characters,
+    /// growing with the message, against 0.1 ms before; found with `sample`).
+    private static let internLock = NSLock()
+    nonisolated(unsafe) private static var internedStyles: [NSParagraphStyle: NSParagraphStyle] = [:]
+    private static func interned(_ style: NSParagraphStyle) -> NSParagraphStyle {
+        let fixed = style.copy() as! NSParagraphStyle
+        internLock.lock(); defer { internLock.unlock() }
+        if let existing = internedStyles[fixed] { return existing }
+        internedStyles[fixed] = fixed
+        return fixed
+    }
+
+    /// `startsMessage` false renders a block that follows others (a streamed reply's next
+    /// block): a header then keeps the space above it that it has inside the whole message.
+    static func render(_ markdown: String, baseFont: NSFont, textColor: NSColor, startsMessage: Bool = true) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let lines = markdown.components(separatedBy: "\n")
         var inCodeBlock = false
@@ -48,7 +65,7 @@ enum MarkdownRenderer {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineHeightMultiple = 1.08
             configure(paragraph)
-            return paragraph
+            return interned(paragraph)
         }
 
         func closeRun() {
@@ -57,7 +74,7 @@ enum MarkdownRenderer {
             let current = result.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle ?? NSParagraphStyle()
             let spaced = current.mutableCopy() as! NSMutableParagraphStyle
             spaced.paragraphSpacing = gap
-            result.addAttribute(.paragraphStyle, value: spaced, range: range)
+            result.addAttribute(.paragraphStyle, value: interned(spaced), range: range)
         }
 
         func flushParagraph() {
@@ -114,7 +131,7 @@ enum MarkdownRenderer {
                 header.append(NSAttributedString(string: "\n", attributes: [.font: font]))
                 header.addAttribute(anchorSlugKey, value: anchorSlug(for: text), range: NSRange(location: 0, length: header.length - 1))
                 header.addAttribute(.paragraphStyle, value: style {
-                    $0.paragraphSpacingBefore = result.length == 0 ? 0 : gap / 2
+                    $0.paragraphSpacingBefore = result.length == 0 && startsMessage ? 0 : gap / 2
                     $0.paragraphSpacing = gap * 0.6
                 }, range: NSRange(location: 0, length: header.length))
                 result.append(header)
@@ -164,7 +181,39 @@ enum MarkdownRenderer {
         }
         flushParagraph()
         flushCodeBlock()
+        // A list or quote that ends the text keeps its gap, so text rendered in blocks (a
+        // streamed reply) spaces them as the whole would.
+        closeRun()
         return result
+    }
+
+    /// Where the finished blocks of `markdown` end, as a UTF-8 offset at or after `from` (itself
+    /// such an end, or 0): just past the last blank line outside a code fence, or past a fence's
+    /// closing line. What lies before it can't change as more text arrives; a streamed reply
+    /// renders it once and re-renders only what follows (SIDE_RFC_AGENT_STAGE_POLISH.md, step 2).
+    static func finishedBlocksEnd(in markdown: String, from: Int = 0) -> Int {
+        let bytes = markdown.utf8
+        var end = from
+        var inFence = false
+        var lineStart = bytes.index(bytes.startIndex, offsetBy: from)
+        var offset = from
+        var index = lineStart
+        while index < bytes.endIndex {
+            let byte = bytes[index]
+            index = bytes.index(after: index)
+            offset += 1
+            guard byte == UInt8(ascii: "\n") else { continue }
+            // A whole line, newline included, from lineStart to index.
+            let line = bytes[lineStart..<index]
+            if line.starts(with: "```".utf8) {
+                if inFence { end = offset }
+                inFence.toggle()
+            } else if !inFence, line.allSatisfy({ $0 == UInt8(ascii: "\n") || $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }) {
+                end = offset
+            }
+            lineStart = index
+        }
+        return end
     }
 
     /// `- `/`* ` bullets and `1. `-style ordered items, returned as (rendered marker prefix,

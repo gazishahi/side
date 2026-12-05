@@ -1,0 +1,155 @@
+import XCTest
+@testable import Side
+
+/// SIDE_RFC_AGENT_STAGE_POLISH.md, step 2: a streamed reply revealed at an even pace, formatted
+/// as it arrives, and settled without re-flowing.
+@MainActor
+final class StreamingRevealTests: XCTestCase {
+    // MARK: Finished blocks
+
+    func testBlocksFinishAtABlankLine() {
+        let text = "First paragraph.\n\nSecond, still arriv"
+        XCTAssertEqual(MarkdownRenderer.finishedBlocksEnd(in: text), "First paragraph.\n\n".utf8.count)
+        XCTAssertEqual(MarkdownRenderer.finishedBlocksEnd(in: "No blank line yet\n"), 0)
+    }
+
+    func testABlankLineInsideAnOpenFenceFinishesNothing() {
+        let text = "Intro.\n\n```swift\nlet a = 1\n\nlet b = 2\n"
+        XCTAssertEqual(MarkdownRenderer.finishedBlocksEnd(in: text), "Intro.\n\n".utf8.count)
+        let closed = text + "```\nAfter"
+        XCTAssertEqual(MarkdownRenderer.finishedBlocksEnd(in: closed), (text + "```\n").utf8.count, "a closing fence finishes its block")
+    }
+
+    func testSearchingOnFromAFinishedEndFindsTheSame() {
+        let text = "One.\n\nTwo.\n\n```\ncode\n```\nThree"
+        let first = MarkdownRenderer.finishedBlocksEnd(in: "One.\n\nTw")
+        XCTAssertEqual(MarkdownRenderer.finishedBlocksEnd(in: text, from: first), MarkdownRenderer.finishedBlocksEnd(in: text))
+    }
+
+    // MARK: Pace
+
+    /// A burst shows over several frames, not at once, and is all shown within about a second.
+    func testABurstIsRevealedOverFramesAndCatchesUp() {
+        var pacer = StreamPacer()
+        pacer.receive(String(repeating: "word ", count: 400))  // 2,000 bytes at once
+        pacer.advance(by: 1.0 / 60)
+        XCTAssertLessThan(pacer.shown, 300, "the first frame shows a share, not the lump")
+        XCTAssertGreaterThan(pacer.shown, 0)
+        var frames = 1
+        while !pacer.isCaughtUp, frames < 600 { pacer.advance(by: 1.0 / 60); frames += 1 }
+        XCTAssertLessThanOrEqual(frames, 90, "caught up within 1.5 s")
+    }
+
+    /// A steady stream is shown about `horizon` behind, however fast it comes.
+    func testASteadyStreamLagsAboutTheHorizon() {
+        for bytesPerSecond in [300.0, 3_000.0] {
+            var pacer = StreamPacer()
+            var text = ""
+            let frame = 1.0 / 60
+            for tick in 0..<180 {  // 3 s, a chunk every 3 frames
+                if tick % 3 == 0 { text += String(repeating: "a", count: Int(bytesPerSecond * frame * 3)); pacer.receive(text) }
+                pacer.advance(by: frame)
+            }
+            let lag = Double(text.utf8.count - pacer.shown) / bytesPerSecond
+            XCTAssertEqual(lag, StreamPacer.horizon, accuracy: 0.08, "\(bytesPerSecond) B/s")
+        }
+    }
+
+    /// What's shown always ends on a whole character: no half of an emoji or accent.
+    func testTheShownTextEndsOnACharacter() {
+        let text = String(repeating: "👋🏽 café 🇯🇵 ", count: 40)
+        var pacer = StreamPacer()
+        pacer.receive(text)
+        while !pacer.isCaughtUp {
+            pacer.advance(by: 1.0 / 120)
+            XCTAssertTrue(text.hasPrefix(pacer.visible))
+            XCTAssertEqual(pacer.visible.utf8.count, pacer.shown)
+        }
+    }
+
+    // MARK: Drawn as it arrives
+
+    private let reply = """
+    Here's what changed:
+
+    - **TrackPill** measures its title once
+    - `ChromeHost` no longer asks twice
+
+    ## Why
+
+    The pill measured twice, see `TrackPill.swift`.
+
+    ```swift
+    let width = title.size()
+
+    return width
+    ```
+    That's all.
+    """
+
+    /// Streamed in small pieces, the bubble ends up drawing exactly what the settled message
+    /// draws: the end of the stream re-flows nothing.
+    func testAStreamedReplyEndsAsTheSettledOneDraws() {
+        let streamed = TextBlockView(style: .received, body: "", maxBubbleWidth: 620)
+        var text = ""
+        for character in reply {
+            text.append(character)
+            streamed.setBody(text, streaming: true)
+        }
+        // Fades over: the colors are the blocks' own.
+        let after = Date().addingTimeInterval(TextBlockView.blockFade + 0.05)
+        while Date() < after { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        streamed.stepFade()
+        XCTAssertFalse(streamed.isFading)
+        let settled = TextBlockView(style: .received, body: reply, maxBubbleWidth: 620)
+        let drawn = streamed.renderedBody, final = settled.renderedBody
+        XCTAssertEqual(drawn.string.trimmingCharacters(in: .whitespacesAndNewlines), final.string)
+        for location in stride(from: 0, to: final.length, by: 1) {
+            let a = drawn.attributes(at: location, effectiveRange: nil), b = final.attributes(at: location, effectiveRange: nil)
+            XCTAssertEqual(a[.font] as? NSFont, b[.font] as? NSFont, "font at \(location)")
+            XCTAssertEqual((a[.paragraphStyle] as? NSParagraphStyle)?.paragraphSpacing, (b[.paragraphStyle] as? NSParagraphStyle)?.paragraphSpacing, "spacing at \(location)")
+            XCTAssertEqual(a[MarkdownRenderer.codeBlockKey] as? Bool, b[MarkdownRenderer.codeBlockKey] as? Bool, "code block at \(location)")
+            XCTAssertEqual(a[.foregroundColor] as? NSColor, b[.foregroundColor] as? NSColor, "color at \(location)")
+        }
+        XCTAssertEqual(streamed.bodySize.height, settled.bodySize.height, accuracy: 1)
+    }
+
+    /// The bubble only grows while a reply streams. A line's opening markup drew as text and then
+    /// vanished when it became a list item, heading or fence: the bubble shrank and grew back,
+    /// which read as shaking.
+    func testTheBubbleNeverShrinksWhileStreaming() {
+        let bubble = TextBlockView(style: .received, body: "", maxBubbleWidth: 620)
+        var text = "", tallest: CGFloat = 0
+        for character in reply + "\n\n1. One\n2. Two\n\n> Quoted\n\n---\n\nEnd." {
+            text.append(character)
+            bubble.setBody(text, streaming: true)
+            XCTAssertGreaterThanOrEqual(bubble.bodySize.height, tallest, "shrank at \(text.suffix(20).debugDescription)")
+            tallest = max(tallest, bubble.bodySize.height)
+        }
+    }
+
+    /// Mid-stream the reply is already formatted: no raw `**` or fence on screen, and an open
+    /// fence is a code block from its first line.
+    func testMarkdownIsFormattedWhileItArrives() {
+        let bubble = TextBlockView(style: .received, body: "", maxBubbleWidth: 620)
+        bubble.setBody("Done:\n\n- **TrackPill** measures once\n\n```swift\nlet width = 1\n", streaming: true)
+        let drawn = bubble.renderedBody
+        XCTAssertFalse(drawn.string.contains("**"))
+        XCTAssertFalse(drawn.string.contains("```"))
+        let code = (drawn.string as NSString).range(of: "let width")
+        XCTAssertEqual(drawn.attribute(MarkdownRenderer.codeBlockKey, at: code.location, effectiveRange: nil) as? Bool, true)
+    }
+
+    /// A block that's finished isn't drawn again: the open block alone changes.
+    func testFinishedBlocksAreLeftAlone() {
+        let bubble = TextBlockView(style: .received, body: "", maxBubbleWidth: 620)
+        bubble.setBody("First block.\n\nSecond", streaming: true)
+        let storage = bubble.renderedBody
+        let firstEnd = (storage.string as NSString).range(of: "Second").location
+        bubble.setBody("First block.\n\nSecond block, longer now", streaming: true)
+        let after = bubble.renderedBody
+        XCTAssertEqual(after.attributedSubstring(from: NSRange(location: 0, length: firstEnd)).string,
+                       storage.attributedSubstring(from: NSRange(location: 0, length: firstEnd)).string)
+        XCTAssertTrue(after.string.hasSuffix("Second block, longer now\n"))
+    }
+}

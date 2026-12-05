@@ -69,6 +69,23 @@ for line in sys.stdin:
             text(sid, "agent_message_chunk", "Here is how the pill decides its width:\n\n```mermaid\n" + diagram + "\n```\n\nTimings, before and after:\n\n```csv\nsurface,before ms,after ms\nTrack pill,12,3\nStage bar,8,8\n\"Tabs, wide\",30,9\n```\n\n| File | Lines |\n|---|---:|\n| TrackPill.swift | 40 |\n| ChromeHost.swift | 12 |\n\n```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"40\"><circle cx=\"20\" cy=\"20\" r=\"16\" fill=\"teal\"/></svg>\n```\n\n![The chart](chart.svg)\n\nThat's all.")
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
+        if "STREAM" in said:
+            # A formatted reply arriving as a network delivers it: uneven lumps, uneven gaps.
+            reply = ("Here's what changed in the **track pill**:\n\n"
+                     "- `TrackPill` measures its title once\n- `ChromeHost` no longer asks it twice\n\n"
+                     "## Why it was wide\n\nThe pill measured its title with the bold font, then laid it out "
+                     "with the regular one, so it kept the wider of the two.\n\n"
+                     "```swift\nlet width = title.size(withAttributes: [.font: font]).width\n\nreturn ceil(width) + padding\n```\n\n"
+                     "That's all; the stage bar is unchanged.")
+            sizes = [3, 40, 7, 120, 12, 60, 2, 90, 30, 150, 25, 80]
+            at = 0
+            for i in range(1000):
+                if at >= len(reply): break
+                n = sizes[i % len(sizes)]
+                text(sid, "agent_message_chunk", reply[at:at + n]); at += n
+                time.sleep([0.02, 0.15, 0.05, 0.3][i % 4])
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if "LONG" in said:
             text(sid, "agent_message_chunk", "\n\n".join("Paragraph %d of a long answer, so the conversation scrolls." % i for i in range(40)))
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
