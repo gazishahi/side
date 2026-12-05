@@ -86,7 +86,8 @@ Sizes are rough: S ≈ a day, M ≈ 2–4 days, L ≈ a week, for one session wi
 - One line per read/search, merged runs ("Read 6 files"); edits as diff cards; commands as the
   existing cards; a permission prompt as an open card with Return = allow, Esc = deny.
 - Every file in a tool line opens in Editor at the range.
-- Thinking expands while it streams and folds when done, unless the user opened it.
+- Thinking stays folded in its group, open to whoever wants it (the owner, 2026-12-04: not
+  shown by default; this replaced "expands while it streams").
 
 ### 5. Composer: queue, steer, interrupt (S–M)
 
@@ -166,5 +167,10 @@ Taken by the owner, 2026-12-04:
   per edit (`GitDiffComputer.unifiedDiffText`). Claude Code's Edit sends the snippet it
   replaces, which a diff numbers from 1: the hunks are moved to the snippet's line (the line the
   agent gave, else where its new text sits in the file now, if it's there once). Diffs up to
-  64 KB are kept in the session log; a larger edit reads back as its line. Not yet: permission
-  keys, thinking.
+  64 KB are kept in the session log; a larger edit reads back as its line.
+- **Step 4, permission keys (2026-12-04).** While a prompt waits (phase `awaitingApproval`) the
+  composer is off, so its Return never fired; the stage now watches the window's keys then
+  (`refreshPermissionKeys`, a local key monitor from phase change to phase change): Return answers
+  allow once (else always), Escape reject once (else always), any modifier or other key passes.
+  The card says so ("↩ Allow   esc Reject") until it's answered. Thinking stays as it was:
+  folded in its group, its header saying "Thinking 3s" while it streams (the owner's call).

@@ -234,6 +234,10 @@ public struct PermissionPresentation {
         self.options = options
         self.chosenOptionName = chosenOptionName
     }
+    /// What Return chooses: allow once, else allow always.
+    public var keyAllow: Option? { options.first { $0.kind == .allowOnce } ?? options.first { $0.kind == .allowAlways } }
+    /// What Escape chooses: reject once, else reject always.
+    public var keyDeny: Option? { options.first { $0.kind == .rejectOnce } ?? options.first { $0.kind == .rejectAlways } }
 }
 
 /// What the transcript needs to render (and re-render) a `run_shell_command` proposal —

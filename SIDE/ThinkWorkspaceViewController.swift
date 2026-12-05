@@ -652,6 +652,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         refreshModelReadiness()
         refreshSubtracks()
+        // Opened on a conversation with a prompt already waiting: its keys work too.
+        refreshPermissionKeys()
         if isViewLoaded {
             renderFull()
             if view.window != nil { runner?.acknowledgeCompletion() }
@@ -710,6 +712,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     }
 
     private func detach() {
+        if let monitor = permissionKeys { NSEvent.removeMonitor(monitor); permissionKeys = nil }
         if let runner, let observerToken { runner.removeObserver(observerToken) }
         observerToken = nil
     }
@@ -745,6 +748,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         case .phaseChanged:
             announcePhase()
             refreshEditAffordances()
+            refreshPermissionKeys()
             if runner?.phase.isBusy != true {
                 currentWorkGroup?.finish()
                 currentWorkGroup = nil
@@ -1150,6 +1154,56 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         guard let runner, runner.phase == .streaming || runner.phase == .runningTools else { return false }
         runner.stop()
         return true
+    }
+
+    /// The newest permission prompt still waiting, with the options Return and Escape choose:
+    /// allow once (else always), reject once (else always).
+    private var waitingPermission: (entryId: UUID, allow: PermissionPresentation.Option?, deny: PermissionPresentation.Option?)? {
+        guard let entry = runner?.entries.last(where: { if case .permissionRequest(let p) = $0.kind { return p.chosenOptionName == nil } else { return false } }),
+              case .permissionRequest(let presentation) = entry.kind else { return nil }
+        return (entry.id, presentation.keyAllow, presentation.keyDeny)
+    }
+
+    /// While a prompt waits, Return and Escape in this window answer it (step 4). The composer
+    /// is off then, so its own Return never fired, and the card's buttons wanted the mouse.
+    private var permissionKeys: Any?
+
+    /// On each phase change: watching keys while a prompt waits, not otherwise.
+    private func refreshPermissionKeys() {
+        let waiting = runner?.phase == .awaitingApproval && waitingPermission != nil
+        if waiting, permissionKeys == nil {
+            permissionKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === self.view.window, self.answerPermission(withKey: event) else { return event }
+                return nil
+            }
+        } else if !waiting, let monitor = permissionKeys {
+            NSEvent.removeMonitor(monitor)
+            permissionKeys = nil
+        }
+    }
+
+    /// Return (allow) or Escape (reject), with no modifier: answered, and the key used up.
+    private func answerPermission(withKey event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+              let runner, let waiting = waitingPermission else { return false }
+        let option: PermissionPresentation.Option?
+        switch event.keyCode {
+        case 36, 76: option = waiting.allow
+        case 53: option = waiting.deny
+        default: return false
+        }
+        guard let option else { return false }
+        runner.answerPermission(proposalId: waiting.entryId, optionId: option.id)
+        return true
+    }
+
+    var permissionKeysActiveForTesting: Bool { permissionKeys != nil }
+    /// A key as the window would deliver it: "return" or "escape".
+    func permissionKeyForTesting(_ key: String) -> Bool {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0,
+                                           context: nil, characters: key == "return" ? "\r" : "\u{1b}", charactersIgnoringModifiers: key == "return" ? "\r" : "\u{1b}",
+                                           isARepeat: false, keyCode: key == "return" ? 36 : 53) else { return false }
+        return answerPermission(withKey: event)
     }
 
     private func updateSendButton() {
@@ -5480,6 +5534,7 @@ private final class PermissionRequestView: NSView {
     var onChoose: ((String) -> Void)?
     private let buttonRow = NSStackView()
     private let choiceLabel = NSTextField(labelWithString: "")
+    private let keyHint = NSTextField(labelWithString: "")
 
     init(presentation: PermissionPresentation) {
         super.init(frame: .zero)
@@ -5502,13 +5557,19 @@ private final class PermissionRequestView: NSView {
             button.bezelStyle = .rounded
             button.controlSize = .small
             button.identifier = NSUserInterfaceItemIdentifier(option.id)
-            if index == 0, option.kind == .allowOnce { button.keyEquivalent = "\r" }
             buttonRow.addArrangedSubview(button)
         }
         choiceLabel.font = DS.Text.caption(.medium)
         choiceLabel.textColor = .secondaryLabelColor
         choiceLabel.isHidden = true
         buttonRow.addArrangedSubview(choiceLabel)
+        // What the keys do, from the composer: Return and Escape answer the prompt waiting.
+        let hints = [presentation.keyAllow.map { "\u{21A9} \($0.name)" }, presentation.keyDeny.map { "esc \($0.name)" }].compactMap { $0 }
+        keyHint.stringValue = hints.joined(separator: "   ")
+        keyHint.font = DS.Text.caption()
+        keyHint.textColor = .tertiaryLabelColor
+        keyHint.isHidden = hints.isEmpty
+        buttonRow.addArrangedSubview(keyHint)
         let stack = NSStackView(views: [title, buttonRow])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -5531,6 +5592,7 @@ private final class PermissionRequestView: NSView {
 
     func showChoice(_ name: String) {
         for view in buttonRow.arrangedSubviews where view is NSButton { view.isHidden = true }
+        keyHint.isHidden = true
         choiceLabel.stringValue = name
         choiceLabel.isHidden = false
     }

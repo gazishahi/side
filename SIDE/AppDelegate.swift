@@ -261,6 +261,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command.hasPrefix("think-type ") { shell.thinkTypeForTesting(String(command.dropFirst(11))) }
                     if command.hasPrefix("menu-key ") { shell.menuKeyForTesting(String(command.dropFirst(9))) }
                     if command == "plus-menu" { shell.showPlusMenuForTesting() }
+                    // A key as the keyboard sends it, through the app's event queue (its monitors
+                    // included): "key return", "key escape".
+                    if command.hasPrefix("key ") {
+                        let key = String(command.dropFirst(4)), code: UInt16 = key == "return" ? 36 : 53, characters = key == "return" ? "\r" : "\u{1b}"
+                        for type in [NSEvent.EventType.keyDown, .keyUp] {
+                            if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) {
+                                NSApp.postEvent(event, atStart: false)
+                            }
+                        }
+                    }
                     if command == "groups-expand" { shell.expandWorkGroupsForTesting() }
                     if command == "tools-dump" { FileHandle.standardError.write(Data("[tools]\n\(shell.toolLinesForTesting)\n[tools-end]\n".utf8)) }
                     if command == "menu-dump" { FileHandle.standardError.write(Data("[menu]\n\(shell.suggestionsForTesting)\n[menu-end]\n".utf8)) }

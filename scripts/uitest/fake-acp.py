@@ -18,8 +18,14 @@ options = [{"id": "model", "name": "Model", "category": "model", "type": "select
             "options": [{"value": "standin", "name": "Stand-in"}]}]
 count = [0]
 folders = {}
+asking = [None]
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
+    if meth is None and m.get("id") == 9001 and asking[0]:
+        sid, prompt = asking[0]; asking[0] = None
+        text(sid, "agent_message_chunk", "told " + m.get("result", {}).get("outcome", {}).get("optionId", "-"))
+        send({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"}})
+        continue
     if "id" not in m or meth is None: continue
     if meth == "initialize":
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "close": {}}}}})
@@ -91,6 +97,13 @@ for line in sys.stdin:
                 text(sid, "agent_message_chunk", reply[at:at + n]); at += n
                 time.sleep([0.02, 0.15, 0.05, 0.3][i % 4])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
+        if "PERMIT" in said:
+            # Asks before an edit; the answer comes back as its reply (below), which ends the turn.
+            asking[0] = (sid, m["id"])
+            up(sid, {"sessionUpdate": "tool_call", "toolCallId": "p1", "title": "Edit NOTES.md", "kind": "edit", "status": "pending"})
+            send({"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "p1", "title": "Edit NOTES.md"},
+                  "options": [{"optionId": "always", "name": "Always Allow", "kind": "allow_always"}, {"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
             continue
         if "TOOLS" in said:
             # Reads in a row, searches in a row, an edit, and a read that fails.

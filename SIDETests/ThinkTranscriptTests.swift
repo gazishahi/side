@@ -29,6 +29,14 @@ for line in sys.stdin:
     m = json.loads(line); meth = m.get("method")
     if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}})
     elif meth == "session/new": send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "c"}})
+    elif meth == "session/prompt" and "PERMIT" in "".join(b.get("text", "") for b in m["params"].get("prompt", [])):
+        # Asks before an edit, and says what it was told.
+        asking = m["id"]
+        up({"sessionUpdate": "tool_call", "toolCallId": "p", "title": "Edit a.txt", "kind": "edit", "status": "pending"})
+        send({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "c", "toolCall": {"toolCallId": "p", "title": "Edit a.txt"}, "options": [{"optionId": "always", "name": "Always Allow", "kind": "allow_always"}, {"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+    elif meth is None and m.get("id") == 77:
+        up({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "told " + m.get("result", {}).get("outcome", {}).get("optionId", "-")}})
+        send({"jsonrpc": "2.0", "id": asking, "result": {"stopReason": "end_turn"}})
     elif meth == "session/prompt":
         turn += 1
         for i in range(0, 1600, 16): up({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": ("Considering the store and its cache. " * 50)[i:i+16]}})
@@ -95,6 +103,39 @@ for line in sys.stdin:
         XCTAssertEqual(card.commandLineForTesting, long, "open, the whole command")
         XCTAssertGreaterThan(card.frame.height, 150)
         XCTAssertEqual(card.outputToggleForTesting, "Hide Output")
+    }
+
+    /// Step 4: with a prompt waiting, Return answers it with its allow option and Escape with
+    /// its reject option; with none, the keys are left alone.
+    func testReturnAllowsAndEscapeRejectsAWaitingPrompt() throws {
+        DefaultAgent.chosenId = agent.id
+        defer { DefaultAgent.chosenId = nil }
+        let track = try makeTrack()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let think = ThinkWorkspaceViewController()
+        window.contentViewController = think
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        let harness = context.runnerManager.runner(forTrackKey: track.branchName)
+        let told = { harness.entries.compactMap { entry -> String? in if case .assistantText(let t) = entry.kind { return t }; return nil }.last }
+
+        XCTAssertFalse(think.permissionKeysActiveForTesting, "nothing waiting: Return and Escape are the composer's")
+        harness.send("PERMIT once")
+        waitUntil(30) { harness.phase == .awaitingApproval }
+        XCTAssertEqual(harness.phase, .awaitingApproval)
+        XCTAssertTrue(think.permissionKeysActiveForTesting)
+        XCTAssertTrue(think.permissionKeyForTesting("return"))
+        waitUntil(30) { harness.phase == .finishedTurn }
+        XCTAssertEqual(told(), "told yes", "Return: allow once, not always")
+        XCTAssertFalse(think.permissionKeysActiveForTesting, "answered: the keys are let go")
+        XCTAssertFalse(think.permissionKeyForTesting("return"), "nothing waiting: not used up")
+
+        harness.send("PERMIT again")
+        waitUntil(30) { harness.phase == .awaitingApproval }
+        XCTAssertTrue(think.permissionKeyForTesting("escape"))
+        waitUntil(30) { harness.phase == .finishedTurn }
+        XCTAssertEqual(told(), "told no")
     }
 
     func testHeronIsRetiredReadOnlyAndCarriedOnByTheDefaultAgent() throws {
