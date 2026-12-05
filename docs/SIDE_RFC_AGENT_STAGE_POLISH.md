@@ -153,3 +153,10 @@ Taken by the owner, 2026-12-04:
   Add, Conversation, Library: the row under the pointer is selected, arrows and Return work, a
   click elsewhere or Escape closes it; the popover and its row class are gone. Not yet: key hints
   for commands with shortcuts.
+- **Step 4, tool lines (2026-12-04, in progress).** ACP tool calls other than commands are an
+  `AgentToolPresentation` (kind, title, files with lines, status, result), kept in the session log
+  (a tool record from before still reads as the old line). `ToolLines`: a symbol per kind, the
+  files the title names made links that open in Editor at the line (an edit's file comes from its
+  diff: Claude Code doesn't list it in `locations`), the others after it; "…" while running, a
+  failure's message in orange; reads in a row are one line ("Read 4 files: A, B, C +1 · 1
+  failed"), searches likewise. Not yet: edits as diff cards, permission keys, thinking.

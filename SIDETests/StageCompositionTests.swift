@@ -184,12 +184,12 @@ final class StageCompositionTests: XCTestCase {
         let texts = harness.entries.compactMap { entry -> String? in
             switch entry.kind {
             case .assistantText(let text): return text
-            case .toolCall(let name, let summary): return name + summary
+            case .agentTool(let tool): return "\(tool.kind.rawValue) \(tool.title) \(tool.locations.map(\.path)) \(tool.status.rawValue): \(tool.result)"
             case .permissionRequest(let p): return "asked:" + (p.chosenOptionName ?? "")
             default: return nil
             }
         }
-        XCTAssertEqual(texts, ["Looking.", "Read README.md · ✓ # Fixture", "Edit NOTES.md · ✓ Changed NOTES.md", "asked:Allow", "Done."])
+        XCTAssertEqual(texts, ["Looking.", "read Read README.md [\"README.md\"] completed: # Fixture", "edit Edit NOTES.md [\"NOTES.md\"] completed: Changed NOTES.md", "asked:Allow", "Done."])
         XCTAssertEqual(harness.contextUsage().usedTokens, 1000)
 
         // Not installed: a failure that says how to install, and the track shows it failed.

@@ -22,6 +22,12 @@ enum OutsideSessionLog {
         /// On a command: how it ended ("finished", "failed", "stopped") and its exit code.
         var outcome: String?
         var exitCode: Int?
+        /// On a tool (step 4): its kind and status, and its files with their lines. A record
+        /// without them is a tool line from before, read as one.
+        var toolKind: String?
+        var toolStatus: String?
+        var paths: [String]?
+        var lines: [Int?]?
         var at = Date()
     }
 
@@ -156,6 +162,12 @@ enum OutsideSessionLog {
         case .assistantText(let text): record = Record(kind: .assistant, text: text)
         case .thinking(let text): record = Record(kind: .thinking, text: text)
         case .toolCall(let name, let summary): record = Record(kind: .tool, text: name, detail: redact(summary))
+        case .agentTool(let tool):
+            record = Record(kind: .tool, text: tool.title, detail: redact(tool.result))
+            record.toolKind = tool.kind.rawValue
+            record.toolStatus = tool.status.rawValue
+            record.paths = tool.locations.map(\.path)
+            record.lines = tool.locations.map(\.line)
         case .meta(let text): record = Record(kind: .meta, text: text)
         case .failure(let text): record = Record(kind: .failure, text: redact(text))
         case .checkpoint(let id, let text): record = Record(kind: .checkpoint, text: text, checkpointId: id)
@@ -190,7 +202,14 @@ enum OutsideSessionLog {
         case .user: return .userText(record.text)
         case .assistant: return .assistantText(record.text)
         case .thinking: return .thinking(record.text)
-        case .tool: return .toolCall(name: record.text, summary: record.detail ?? "")
+        case .tool:
+            guard let kind = record.toolKind else { return .toolCall(name: record.text, summary: record.detail ?? "") }
+            let paths = record.paths ?? [], lines = record.lines ?? []
+            return .agentTool(AgentToolPresentation(
+                kind: AgentToolPresentation.Kind(rawValue: kind) ?? .other, title: record.text,
+                locations: paths.indices.map { AgentToolPresentation.Location(path: paths[$0], line: lines.indices.contains($0) ? lines[$0] : nil) },
+                status: record.toolStatus.flatMap(AgentToolPresentation.Status.init(rawValue:)) ?? .completed,
+                result: record.detail ?? ""))
         case .meta: return .meta(record.text)
         case .failure: return .failure(record.text)
         case .checkpoint: return record.checkpointId.map { .checkpoint(id: $0, text: record.text) }

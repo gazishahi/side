@@ -189,6 +189,17 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
     }
     func showPlusMenuForTesting() { showPlusMenu() }
+    /// Every "Worked for…" group opened, and the tool lines they show, one a line.
+    func expandWorkGroupsForTesting() {
+        for block in blocks where block.isGroup {
+            if let group = block.slot.content as? WorkGroupView, !group.isExpanded { group.toggle() }
+        }
+    }
+    var toolLinesForTesting: String {
+        var seen = Set<ObjectIdentifier>()
+        return entryViews.compactMap { $0 as? ToolLineView }.filter { seen.insert(ObjectIdentifier($0)).inserted }
+            .map { $0.accessibilityLabel() ?? "" }.joined(separator: "\n")
+    }
     var sessionPillTitleForTesting: String { sessionPill.title.trimmingCharacters(in: .whitespaces) }
     private var observerToken: UUID?
     /// Parallel to `runner.entries` — the view currently rendering each entry, so a streamed
@@ -1706,6 +1717,30 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     }
 
     private func addLazyLine(_ entry: RunTranscriptEntry, index: Int, to group: WorkGroupView) {
+        if case .agentTool(let tool) = entry.kind {
+            // A read after a read (a search after a search) joins its line.
+            if ToolLines.merges(tool.kind), let run = group.trailingRun, run.kind == tool.kind {
+                run.indices.append(index)
+                group.countStep(at: entry.createdAt)
+                if let view = run.view { setEntryView(view, at: index); showTools(in: view) }
+                return
+            }
+            let run = ToolRun(kind: tool.kind, index: index)
+            group.addLine(building: { [weak self, run] in
+                let view = ToolLineView(run: run)
+                run.view = view
+                guard let self else { return view }
+                view.text.onPathClicked = { [weak self] path in self?.openMentionedFile(path) }
+                for index in run.indices { self.setEntryView(view, at: index) }
+                self.showTools(in: view)
+                return view
+            }, released: { [weak self, run] in
+                for index in run.indices { self?.setEntryView(nil, at: index) }
+                run.view = nil
+            }, isStep: true, at: entry.createdAt)
+            if ToolLines.merges(tool.kind) { group.trailingRun = run }
+            return
+        }
         var isStep = false, isThinking = false
         if case .toolCall = entry.kind { isStep = true }
         // Reasoning isn't a step: counting it would inflate "3 steps" into "4" for a turn that
@@ -1717,6 +1752,16 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             self.setEntryView(view, at: index)
             return view
         }, released: { [weak self] in self?.setEntryView(nil, at: index) }, isStep: isStep, isThinking: isThinking, at: entry.createdAt)
+    }
+
+    /// A tool line drawn from its entries as they stand.
+    private func showTools(in view: ToolLineView) {
+        guard let entries = runner?.entries else { return }
+        let tools = view.run.indices.compactMap { index -> AgentToolPresentation? in
+            guard entries.indices.contains(index), case .agentTool(let tool) = entries[index].kind else { return nil }
+            return tool
+        }
+        view.show(tools, exists: { [weak self] in self?.mentionedFileExists($0) ?? false })
     }
 
     private func setEntryView(_ view: NSView?, at index: Int) {
@@ -1930,7 +1975,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         switch entry.kind {
         // Reasoning belongs in the group for the same reason tool lines do: it is the underlying
         // work, and the group is what keeps it out of the way until asked for.
-        case .toolCall, .toolResult, .thinking: isToolLine = true
+        case .toolCall, .agentTool, .toolResult, .thinking: isToolLine = true
         default: isToolLine = false
         }
         setEntryView(nil, at: index)
@@ -2032,6 +2077,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             (entryViews[index] as? CheckpointLineButton)?.setText(text)
         case .permissionRequest(let presentation):
             if let chosen = presentation.chosenOptionName { (entryViews[index] as? PermissionRequestView)?.showChoice(chosen) }
+        case .agentTool:
+            // Its status, title or files changed (ACP tool_call_update): its line, which may be
+            // a run's, is drawn again.
+            if let view = entryViews[index] as? ToolLineView { showTools(in: view) }
         case .toolCall(let name, let summary):
             // An outside agent reports a tool's result on its own line (ACP tool_call_update).
             (entryViews[index] as? LinkedTextLine)?.configure(
@@ -2169,6 +2218,12 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             let label = makeLabel(Self.condensedThinking(text), font: DS.Text.caption(), color: .tertiaryLabelColor)
             label.font = NSFontManager.shared.convert(DS.Text.caption(), toHaveTrait: .italicFontMask)
             return label
+        case .agentTool(let tool):
+            // Built by its group (`addLazyLine`), which joins runs; this is a line on its own.
+            let view = ToolLineView(run: ToolRun(kind: tool.kind, index: runner?.entries.lastIndex { $0.id == entry.id } ?? 0))
+            view.text.onPathClicked = { [weak self] path in self?.openMentionedFile(path) }
+            view.show([tool], exists: { [weak self] in self?.mentionedFileExists($0) ?? false })
+            return view
         case .toolCall(let name, let summary):
             // System text, not terminal output — and its paths are live.
             return makeToolLine("→ \(name)\(summary)", color: .secondaryLabelColor)
@@ -2238,7 +2293,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private static func spacing(before kind: RunTranscriptEntry.Kind) -> CGFloat {
         switch kind {
         case .meta, .checkpoint, .compaction, .userText, .userImage, .assistantText, .proposal, .commandProposal, .permissionRequest, .agentCommand: return 8
-        case .toolCall, .toolResult, .failure, .thinking: return 4
+        case .toolCall, .agentTool, .toolResult, .failure, .thinking: return 4
         }
     }
 
@@ -2997,7 +3052,7 @@ final class TextBlockView: NSView, NSTextViewDelegate {
 /// An `NSTextView` rather than an `NSTextField` for the same reason the bubbles use one: it
 /// supports real `.link` attributes, so AppKit supplies the hit-testing and the cursor instead
 /// of this having to hand-roll glyph geometry.
-private final class LinkedTextLine: NSView, NSTextViewDelegate {
+final class LinkedTextLine: NSView, NSTextViewDelegate {
     var onPathClicked: ((String) -> Void)?
     private let textView = NSTextView()
     private var widthConstraint: NSLayoutConstraint!
@@ -3053,6 +3108,11 @@ private final class LinkedTextLine: NSView, NSTextViewDelegate {
                 ], range: match.range)
             }
         }
+        configure(attributed: rendered)
+    }
+
+    /// Text whose links are already set.
+    func configure(attributed rendered: NSAttributedString) {
         textView.textStorage?.setAttributedString(rendered)
         let cap: CGFloat = 620
         let bounding = rendered.boundingRect(
@@ -3250,7 +3310,15 @@ final class WorkGroupView: NSView {
         addCursorRect(headerRow.frame.insetBy(dx: 0, dy: -2), cursor: .pointingHand)
     }
 
+    /// The run of reads or searches the last line shows, which the next one of its kind joins;
+    /// any other line ends it.
+    var trailingRun: ToolRun?
+
+    /// A step that joined the last line (a read added to "Read 4 files").
+    func countStep(at date: Date) { count(isStep: true, isThinking: false, at: date) }
+
     func addLine(_ view: NSView, isStep: Bool, isThinking: Bool = false, at date: Date) {
+        trailingRun = nil
         content.addArrangedSubview(view)
         count(isStep: isStep, isThinking: isThinking, at: date)
     }
@@ -3259,6 +3327,7 @@ final class WorkGroupView: NSView {
     /// shows only its header, so building its lines (a file read can be 40 KB of text) was most
     /// of what a long conversation held in memory.
     func addLine(building build: @escaping () -> NSView, released release: @escaping () -> Void, isStep: Bool, isThinking: Bool = false, at date: Date) {
+        trailingRun = nil
         lazyLines.append((build, release))
         if expanded { content.addArrangedSubview(build()) }
         count(isStep: isStep, isThinking: isThinking, at: date)

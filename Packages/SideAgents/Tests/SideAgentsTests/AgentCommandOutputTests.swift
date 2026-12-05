@@ -64,4 +64,19 @@ final class AgentCommandOutputTests: XCTestCase {
         XCTAssertEqual(read.output, "error: x\n")
         XCTAssertEqual(read.state, .failed(exitCode: 2))
     }
+
+    /// Step 4: a tool's kind, files and lines survive the record; a tool line written before
+    /// them still reads as one.
+    func testAToolIsKeptWithItsFilesAndAnOldOneStillReads() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tool-log-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let tool = AgentToolPresentation(kind: .read, title: "Read Pill.swift", locations: [.init(path: "SIDE/Pill.swift", line: 12), .init(path: "README.md")], status: .failed, result: "No such file")
+        OutsideSessionLog.append([try XCTUnwrap(OutsideSessionLog.record(for: RunTranscriptEntry(kind: .agentTool(tool)))),
+                                  OutsideSessionLog.Record(kind: .tool, text: "Read README.md", detail: " · ✓ done")], to: url)
+        let entries = OutsideSessionLog.read(url).entries
+        guard case .agentTool(let read)? = entries.first?.kind else { return XCTFail("no tool") }
+        XCTAssertEqual(read, tool)
+        guard case .toolCall(let name, let summary)? = entries.last?.kind else { return XCTFail("no old tool line") }
+        XCTAssertEqual(name + summary, "Read README.md · ✓ done")
+    }
 }

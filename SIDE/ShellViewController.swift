@@ -1272,6 +1272,8 @@ final class ShellViewController: NSViewController {
     var suggestionsForTesting: String { thinkVC.suggestionsForTesting }
     func menuKeyForTesting(_ key: String) { thinkVC.menuKeyForTesting(key) }
     func showPlusMenuForTesting() { thinkVC.showPlusMenuForTesting() }
+    func expandWorkGroupsForTesting() { thinkVC.expandWorkGroupsForTesting() }
+    var toolLinesForTesting: String { thinkVC.toolLinesForTesting }
 
     /// UI testing: Find and Replace open with a query typed, as ⌥⌘F and typing would.
     var pdfStateForTesting: String { makeVC.pdfStateForTesting }

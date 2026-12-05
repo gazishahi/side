@@ -59,7 +59,54 @@ public struct RunTranscriptEntry: Identifiable {
         /// A command an outside agent runs in its own process (Claude Code's Bash, Codex's exec),
         /// its output streamed in as the agent reports it (`SIDE_RFC_LIVE_COMMAND_OUTPUT.md`).
         case agentCommand(AgentCommandPresentation)
+        /// Any other tool an outside agent calls (ACP `tool_call`): a read, a search, an edit…,
+        /// on which files, and how it went (SIDE_RFC_AGENT_STAGE_POLISH.md, step 4).
+        case agentTool(AgentToolPresentation)
     }
+}
+
+/// A tool an outside agent called, other than a command: what kind, on which files (relative to
+/// the project when inside it, with the line when the agent gave one), and how it went.
+public struct AgentToolPresentation: Equatable, Sendable {
+    /// ACP's `ToolKind`.
+    public enum Kind: String, Sendable {
+        case read, edit, delete, move, search, execute, think, fetch
+        case switchMode = "switch_mode"
+        case other
+    }
+
+    /// ACP's `ToolCallStatus`.
+    public enum Status: String, Sendable {
+        case pending
+        case inProgress = "in_progress"
+        case completed, failed
+    }
+
+    public struct Location: Equatable, Sendable {
+        public var path: String
+        public var line: Int?
+        public init(path: String, line: Int? = nil) {
+            self.path = path
+            self.line = line
+        }
+    }
+
+    public var kind: Kind
+    public var title: String
+    public var locations: [Location]
+    public var status: Status
+    /// One short line about what it produced: a failure's message, a result's first line.
+    public var result: String
+
+    public init(kind: Kind, title: String, locations: [Location] = [], status: Status = .pending, result: String = "") {
+        self.kind = kind
+        self.title = title
+        self.locations = locations
+        self.status = status
+        self.result = result
+    }
+
+    public var isFinished: Bool { status == .completed || status == .failed }
 }
 
 /// An outside agent's command: what it runs, what it has printed so far, and how it ended.

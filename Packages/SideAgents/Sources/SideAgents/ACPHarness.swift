@@ -769,7 +769,10 @@ public final class ACPHarness: Harness {
                 Self.apply(update, to: &command)
                 toolEntryIndex[id] = append(.agentCommand(command))
             } else {
-                toolEntryIndex[id] = append(.toolCall(name: title, summary: Self.locationSummary(update["locations"], besides: title)))
+                var tool = AgentToolPresentation(kind: Self.toolKind(update["kind"]), title: title, locations: toolLocations(update))
+                if let status = (update["status"] as? String).flatMap(AgentToolPresentation.Status.init(rawValue:)) { tool.status = status }
+                if tool.isFinished { tool.result = Self.resultSummary(update["content"]) }
+                toolEntryIndex[id] = append(.agentTool(tool))
             }
             if phase == .streaming { setPhase(.runningTools) }
         case "tool_call_update":
@@ -784,22 +787,21 @@ public final class ACPHarness: Harness {
                 if !command.isRunning, phase == .runningTools { setPhase(.streaming) }
                 return
             }
-            guard let index = toolEntryIndex[id], case .toolCall(let name, let summary) = entries[index].kind else { return }
-            let title = update["title"] as? String ?? name
-            let locations = update["locations"] != nil ? Self.locationSummary(update["locations"], besides: title) : summary
+            guard let index = toolEntryIndex[id], case .agentTool(let before) = entries[index].kind else { return }
             // The result folds into its own tool line — a permission card can sit between the
             // call and its completion, and a separate result line then landed in a new, empty
             // "Worked for…" group of its own.
-            switch update["status"] as? String {
-            case "completed":
-                replace(index, .toolCall(name: title, summary: locations + " · ✓ " + Self.resultSummary(update["content"])))
-                if phase == .runningTools { setPhase(.streaming) }
-            case "failed":
-                replace(index, .toolCall(name: title, summary: locations + " · ⚠︎ " + Self.resultSummary(update["content"])))
-                if phase == .runningTools { setPhase(.streaming) }
-            default:
-                if title != name || locations != summary { replace(index, .toolCall(name: title, summary: locations)) }
+            var tool = before
+            if let title = update["title"] as? String { tool.title = title }
+            if update["kind"] != nil { tool.kind = Self.toolKind(update["kind"]) }
+            if update["locations"] != nil || update["content"] != nil {
+                let locations = toolLocations(update)
+                if !locations.isEmpty || update["locations"] != nil { tool.locations = locations }
             }
+            if let status = (update["status"] as? String).flatMap(AgentToolPresentation.Status.init(rawValue:)) { tool.status = status }
+            if tool.isFinished, update["content"] != nil || tool.result.isEmpty { tool.result = Self.resultSummary(update["content"]) }
+            if tool != before { replace(index, .agentTool(tool)) }
+            if tool.isFinished, !before.isFinished, phase == .runningTools { setPhase(.streaming) }
         case "config_option_update":
             let (options, backing) = Self.options(from: ["configOptions": update["configOptions"] ?? []])
             guard !options.isEmpty else { return }
@@ -853,7 +855,7 @@ public final class ACPHarness: Harness {
         if let toolCall, let toolCallId { noteToolCall(id: toolCallId, toolCall) }
         let paths = toolCallId.flatMap { toolCalls[$0]?.paths } ?? []
         let title = (toolCall?["title"] as? String) ?? toolCall.flatMap { ($0["toolCallId"] as? String).flatMap { toolEntryIndex[$0] } }.flatMap { index -> String? in
-            if case .toolCall(let name, _) = entries[index].kind { return name }
+            if case .agentTool(let tool) = entries[index].kind { return tool.title }
             return nil
         } ?? "\(agent.displayName) wants to continue"
         let options = (params["options"] as? [[String: Any]] ?? []).compactMap { option -> PermissionPresentation.Option? in
@@ -1647,14 +1649,22 @@ public final class ACPHarness: Harness {
         return block["text"] as? String
     }
 
-    /// " path/one, path/two" from a tool call's `locations`, for the tool line's summary — minus
-    /// any the title already names ("Read README.md" needs no second "README.md").
-    private static func locationSummary(_ locations: Any?, besides title: String) -> String {
-        let paths = (locations as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
-            .filter { !title.contains(($0 as NSString).lastPathComponent) }
-        guard !paths.isEmpty else { return "" }
-        let names = paths.prefix(2).map { ($0 as NSString).lastPathComponent }
-        return " " + names.joined(separator: ", ") + (paths.count > 2 ? " +\(paths.count - 2)" : "")
+    private static func toolKind(_ raw: Any?) -> AgentToolPresentation.Kind {
+        (raw as? String).flatMap(AgentToolPresentation.Kind.init(rawValue:)) ?? .other
+    }
+
+    /// A tool call's files, each relative to the track when inside it: its `locations`, then
+    /// the files its diffs change (an edit names its file only in its diff).
+    private func toolLocations(_ update: [String: Any]) -> [AgentToolPresentation.Location] {
+        var raw = (update["locations"] as? [[String: Any]] ?? []).map { ($0["path"] as? String, $0["line"] as? Int) }
+        raw += (update["content"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "diff" }.map { ($0["path"] as? String, nil) }
+        var seen = Set<String>()
+        return raw.compactMap { path, line in
+            guard let path else { return nil }
+            let shown = contained(path).map { Self.relative($0, root: rootProvider()) } ?? path
+            guard seen.insert(shown).inserted else { return nil }
+            return AgentToolPresentation.Location(path: shown, line: line)
+        }
     }
 
     /// One short line about what a finished tool produced: the files it changed, or its text.

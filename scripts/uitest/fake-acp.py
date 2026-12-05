@@ -92,6 +92,26 @@ for line in sys.stdin:
                 time.sleep([0.02, 0.15, 0.05, 0.3][i % 4])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
+        if "TOOLS" in said:
+            # Reads in a row, searches in a row, an edit, and a read that fails.
+            folder = folders.get(sid) or "."
+            def tool(tid, kind, title, path=None, line=None, result="Done", status="completed"):
+                loc = [{"path": os.path.join(folder, path), **({"line": line} if line else {})}] if path else []
+                up(sid, {"sessionUpdate": "tool_call", "toolCallId": tid, "title": title, "kind": kind, "status": "in_progress", "locations": loc})
+                time.sleep(0.15)
+                up(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": status, "content": [{"type": "content", "content": {"type": "text", "text": result}}]})
+            text(sid, "agent_message_chunk", "Looking at the project first.")
+            tool("r1", "read", "Read README.md", "README.md", 1)
+            tool("r2", "read", "Read chart.svg", "chart.svg")
+            tool("r3", "read", "Read NOTES.md", "NOTES.md", 3)
+            tool("r4", "read", "Read Missing.swift", "Missing.swift", result="File does not exist.", status="failed")
+            tool("s1", "search", "grep \"pill\"", result="Found 2 files")
+            tool("s2", "search", "Find **/*.swift", result="No files found")
+            with open(os.path.join(folder, "NOTES.md"), "a") as f: f.write("A line.\n")
+            tool("e1", "edit", "Edit NOTES.md", "NOTES.md", result="")
+            text(sid, "agent_message_chunk", "\n\nDone looking.")
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if "LONG" in said:
             text(sid, "agent_message_chunk", "\n\n".join("Paragraph %d of a long answer, so the conversation scrolls." % i for i in range(40)))
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})

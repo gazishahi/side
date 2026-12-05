@@ -261,6 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command.hasPrefix("think-type ") { shell.thinkTypeForTesting(String(command.dropFirst(11))) }
                     if command.hasPrefix("menu-key ") { shell.menuKeyForTesting(String(command.dropFirst(9))) }
                     if command == "plus-menu" { shell.showPlusMenuForTesting() }
+                    if command == "groups-expand" { shell.expandWorkGroupsForTesting() }
+                    if command == "tools-dump" { FileHandle.standardError.write(Data("[tools]\n\(shell.toolLinesForTesting)\n[tools-end]\n".utf8)) }
                     if command == "menu-dump" { FileHandle.standardError.write(Data("[menu]\n\(shell.suggestionsForTesting)\n[menu-end]\n".utf8)) }
                     if command.hasPrefix("stage ") { shell.showStageForTesting(String(command.dropFirst(6))) }
                     if command == "toggle-preview" { shell.toggleMarkdownPreviewForTesting() }
