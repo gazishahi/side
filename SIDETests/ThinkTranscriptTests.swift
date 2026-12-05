@@ -224,7 +224,9 @@ for line in sys.stdin:
 
         think.sendAsTyped("Explain the store")
         waitUntil(30) { harness.phase == .finishedTurn }
-        waitUntil(1.5) { false }
+        // Its end comes into view as the reply settles: waited for, not timed (it failed under
+        // the full suite's load).
+        waitUntil(10) { state().contains("room 0 fromBottom 0") }
         XCTAssertTrue(state().contains("room 0 fromBottom 0"), "a reply longer than the view: followed to its end: \(state())")
 
         think.scrollTranscriptUpForTesting(300)

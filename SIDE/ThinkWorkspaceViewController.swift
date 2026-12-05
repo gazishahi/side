@@ -2063,8 +2063,15 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     }
 
     @objc private func transcriptResized() {
-        // A streaming reply's growth glides with its own animation; a snap here would cut it short.
-        guard isFollowing, CACurrentMediaTime() >= streamFollowUntil else { return refreshLatestPill() }
+        guard isFollowing else { return refreshLatestPill() }
+        // A streaming reply's growth glides with its own animation; a snap now would cut it
+        // short. Once it's done, look again: skipped and not retried, the last growth (a reply
+        // settling, a diff drawn) was never followed, and under load the end was left below.
+        let wait = streamFollowUntil - CACurrentMediaTime()
+        guard wait <= 0 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait + 0.02) { [weak self] in self?.transcriptResized() }
+            return
+        }
         scrollToBottom()
     }
 
@@ -2746,6 +2753,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.scrollToBottomScheduled = false
+            // Asked for before the user scrolled up, it runs after: still following?
+            guard self.isFollowing else { return self.refreshLatestPill() }
             self.transcriptContainer.layoutSubtreeIfNeeded()
             self.updatePinRoom()
             // `+ contentInsets.bottom` is load-bearing, and its absence was a shipping bug: the
