@@ -78,8 +78,8 @@ final class WorkGroupViewTests: XCTestCase {
     }
 
     func testElapsedTime() {
-        // The elapsed time is always stated — it used to be hidden below one second, which is
-        // most of them. The 676-minute bug: renderFull finished every group at the timestamp of
+        // The elapsed time is stated from one second (below it, none: "Worked for 0s" was the
+        // owner's complaint, 2026-12-05; an earlier version hid it below one second too). The 676-minute bug: renderFull finished every group at the timestamp of
         // the *conversation's* final entry, so a two-step group from last night reported the age
         // of the whole conversation. A group measures its own span or nothing — and with no lines
         // at all, it reports zero.
@@ -100,9 +100,22 @@ final class WorkGroupViewTests: XCTestCase {
         XCTAssertTrue(reported.contains("9s"), reported)
         XCTAssertFalse(reported.contains("m "), reported)
 
-        let empty = WorkGroupView(startedAt: Date())
-        empty.finish()
-        XCTAssertTrue((empty.accessibilityLabel() ?? "").contains("0s"), empty.accessibilityLabel() ?? "")
+        // Under a second, no time: "Worked for 0s" said nothing true (the owner, 2026-12-05).
+        let quick = WorkGroupView(startedAt: Date())
+        quick.addLine(NSTextField(labelWithString: "→ read_file"), isStep: true, at: Date())
+        quick.finish()
+        XCTAssertEqual(quick.accessibilityLabel(), "Worked · 1 step")
+        let thought = WorkGroupView(startedAt: Date())
+        thought.addLine(NSTextField(labelWithString: "Considering"), isStep: false, isThinking: true, at: Date())
+        thought.finish()
+        XCTAssertEqual(thought.accessibilityLabel(), "Thought briefly")
+
+        // A command's line is added as it starts: the group ends when what follows began.
+        let start = Date().addingTimeInterval(-60)
+        let command = WorkGroupView(startedAt: start)
+        command.addLine(NSTextField(labelWithString: "swift test"), isStep: true, at: start)
+        command.finish(endingAt: start.addingTimeInterval(12))
+        XCTAssertEqual(command.accessibilityLabel(), "Worked for 12s · 1 step")
     }
 
     func testALaterLineNeverMovesTheDurationBackwards() {

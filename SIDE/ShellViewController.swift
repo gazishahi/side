@@ -1274,6 +1274,7 @@ final class ShellViewController: NSViewController {
     var suggestionsForTesting: String { thinkVC.suggestionsForTesting }
     func menuKeyForTesting(_ key: String) { thinkVC.menuKeyForTesting(key) }
     func showPlusMenuForTesting() { thinkVC.showPlusMenuForTesting() }
+    var thinkBlocksForTesting: [String] { thinkVC.blocksForTesting }
     var thinkScrollStateForTesting: String { thinkVC.scrollStateForTesting }
     func thinkScrollUpForTesting(_ by: CGFloat) { thinkVC.scrollTranscriptUpForTesting(by) }
     func expandWorkGroupsForTesting() { thinkVC.expandWorkGroupsForTesting() }

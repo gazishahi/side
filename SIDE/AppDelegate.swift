@@ -263,6 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command == "agent-queue-dump" { FileHandle.standardError.write(Data("[queue]\n\(shell.queueForTesting)\n[queue-end]\n".utf8)) }
                     if command.hasPrefix("menu-key ") { shell.menuKeyForTesting(String(command.dropFirst(9))) }
                     if command == "plus-menu" { shell.showPlusMenuForTesting() }
+                    if command == "blocks-dump" { FileHandle.standardError.write(Data("[blocks] \(shell.thinkBlocksForTesting.joined(separator: ", "))\n".utf8)) }
                     // Streaming measured (StreamProbe): cleared before a reply, read after it.
                     if command == "stream-probe-reset" { StreamProbe.shared.reset() }
                     if command == "stream-probe-dump" { FileHandle.standardError.write(Data("[probe]\n\(StreamProbe.shared.summary)\n[probe-end]\n".utf8)) }

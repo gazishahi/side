@@ -33,9 +33,17 @@ for line in sys.stdin:
         # A turn that runs until it's steered (it answers, then ends) or cancelled.
         waiting = m["id"]
         up({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}})
+    elif meth == "session/prompt" and "CMD" in "".join(b.get("text", "") for b in m["params"].get("prompt", [])):
+        # A read, then a command left running until something is steered in.
+        waiting = m["id"]; command_running = True
+        up({"sessionUpdate": "tool_call", "toolCallId": "r", "title": "Read a.txt", "kind": "read", "status": "completed", "locations": [{"path": "a.txt"}]})
+        up({"sessionUpdate": "tool_call", "toolCallId": "x", "title": "make test", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make test"}})
     elif meth == "_session/steering":
         said = "".join(b.get("text", "") for b in m["params"].get("prompt", []))
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": "injected"}})
+        if globals().get("command_running"):
+            command_running = False
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "x", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]})
         up({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "heard " + said}})
         send({"jsonrpc": "2.0", "id": waiting, "result": {"stopReason": "end_turn"}})
     elif meth == "session/cancel":
@@ -239,6 +247,31 @@ for line in sys.stdin:
         waitUntil(1) { false }
         XCTAssertTrue(state().hasPrefix("following true pill false"), state())
         XCTAssertTrue(state().contains("fromBottom 0"), state())
+    }
+
+    /// A command shows on its own while it runs; once the turn is over it's folded into the
+    /// "Worked for…" group with the work around it.
+    func testACommandShowsWhileItRunsAndFoldsWhenTheTurnEnds() throws {
+        DefaultAgent.chosenId = agent.id
+        defer { DefaultAgent.chosenId = nil }
+        let track = try makeTrack()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let think = ThinkWorkspaceViewController()
+        window.contentViewController = think
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        let harness = context.runnerManager.runner(forTrackKey: track.branchName)
+
+        harness.send("CMD please")
+        waitUntil(30) { think.blocksForTesting.contains("command running") }
+        XCTAssertEqual(think.blocksForTesting, ["user", "group 1", "command running"], "running: on its own, after the group")
+        think.steerForTesting("go on")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        waitUntil(0.5) { false }
+        XCTAssertEqual(think.blocksForTesting, ["user", "group 2", "user", "text"], "the turn over: the command is in the group")
+        think.reloadForTrackSwitch(trackKey: track.branchName)
+        XCTAssertEqual(think.blocksForTesting, ["user", "group 2", "user", "text"], "opened again: the same")
     }
 
     func testHeronIsRetiredReadOnlyAndCarriedOnByTheDefaultAgent() throws {
@@ -617,13 +650,13 @@ for line in sys.stdin:
         XCTAssertEqual(running.command, "for i in 1 2 3; do echo $i; done", "the shell wrapper is dropped")
         XCTAssertEqual(running.state, .running)
         waitUntil(0.3) { false }
-        let card = try XCTUnwrap(think.view.firstDescendant(of: CommandProposalView.self))
-        XCTAssertEqual(card.liveOutputForTesting, "1")
-        XCTAssertTrue(card.agentStatusForTesting.hasPrefix("Running"), card.agentStatusForTesting)
+        let live = try XCTUnwrap(think.view.firstDescendant(of: CommandProposalView.self))
+        XCTAssertEqual(live.liveOutputForTesting, "1")
+        XCTAssertTrue(live.agentStatusForTesting.hasPrefix("Running"), live.agentStatusForTesting)
         // Folded by default (the owner, 2026-12-01): the latest line while it runs, the rest a click away.
-        XCTAssertFalse(card.outputShownForTesting)
-        XCTAssertEqual(card.latestLineForTesting, "1")
-        XCTAssertEqual(card.outputToggleForTesting, "Show Output (1 line)")
+        XCTAssertFalse(live.outputShownForTesting)
+        XCTAssertEqual(live.latestLineForTesting, "1")
+        XCTAssertEqual(live.outputToggleForTesting, "Show Output (1 line)")
 
         try "go".write(to: gate, atomically: true, encoding: .utf8)
         waitUntil(30) { harness.phase == .finishedTurn }
@@ -635,9 +668,16 @@ for line in sys.stdin:
         XCTAssertEqual(ended[1].command, "npm test")
         XCTAssertEqual(ended[1].output, "1 failing\n", "colour escapes stripped")
         XCTAssertEqual(ended[1].state, .failed(exitCode: 1))
-        XCTAssertEqual(card.liveOutputForTesting, "1\n2\n3", "the same card, grown")
-        XCTAssertEqual(card.agentStatusForTesting, "Ran")
+        // The turn over, the commands are folded into the "Worked for…" group (2026-12-05):
+        // none on show until it's opened, and then each says how it ended.
+        XCTAssertTrue(think.view.allDescendants(of: CommandProposalView.self).isEmpty, "folded away")
+        think.expandWorkGroupsForTesting()
+        waitUntil(0.3) { false }
         let cards = think.view.allDescendants(of: CommandProposalView.self)
+        XCTAssertEqual(cards.count, 2)
+        let card = try XCTUnwrap(cards.first)
+        XCTAssertEqual(card.liveOutputForTesting, "1\n2\n3")
+        XCTAssertEqual(card.agentStatusForTesting, "Ran")
         XCTAssertEqual(cards.last?.agentStatusForTesting, "Failed · exit 1")
         XCTAssertEqual(cards.last?.outputShownForTesting, true, "a failure opens its output")
         XCTAssertFalse(card.outputShownForTesting, "one that ran stays folded")

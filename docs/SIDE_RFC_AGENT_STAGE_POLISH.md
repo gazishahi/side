@@ -155,6 +155,14 @@ Taken by the owner, 2026-12-04:
   following. And the owner saw a flicker: each block was meant to fade in once, but the block
   still arriving started a new fade whenever its last ended (every 0.3 s) and again when it
   finished; `Streamed.faded` keeps each block's fade to one.
+  Pacing then moved to 100 ms, the owner's pick after trying both (steady stream first glyph p50
+  56 ms against 110 ms; bursts 15 ms against 65 ms; no jumps, frames as before).
+- **Commands fold (2026-12-05).** A command shows on its own card while it runs; when the turn
+  is over it goes into the "Worked for…" group with the work around it (`foldFinishedCommands`:
+  a run of groups and commands becomes one group in the first one's place), and a finished one is
+  a line in its group when a conversation opens. Such a group ends when what followed began, so
+  its time includes the command's running. Under a second, a group states no time ("Worked ·
+  2 steps", "Thought briefly"): "Worked for 0s" was the owner's complaint.
 - **Step 2, rich blocks (2026-12-04).** A diagram, table or picture is drawn as soon as its block
   is finished (its closing fence, or the blank line after a table or picture), not when the turn
   ends: from its first block the reply is a `RichMessageView` streaming the text after its last

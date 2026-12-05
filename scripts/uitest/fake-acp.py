@@ -96,6 +96,18 @@ for line in sys.stdin:
                 text(sid, "agent_message_chunk", reply)
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
+        if "CMD" in said:
+            # A read, a command printing for two seconds, then the answer.
+            folder = folders.get(sid) or "."
+            up(sid, {"sessionUpdate": "tool_call", "toolCallId": "r1", "title": "Read README.md", "kind": "read", "status": "completed", "locations": [{"path": os.path.join(folder, "README.md")}]})
+            up(sid, {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "swift test", "kind": "execute", "status": "in_progress", "rawInput": {"command": "swift test"}})
+            for i in range(8):
+                time.sleep(0.25)
+                up(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "_meta": {"terminal_output_delta": {"data": "Test Case %d passed\n" % i}}})
+            up(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "_meta": {"terminal_exit": {"exit_code": 0}}})
+            text(sid, "agent_message_chunk", "All eight tests pass.")
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if "STEADY" in said:
             # A steady stream at a Claude-like rate: 4 characters every 15 ms, for 6 s.
             words = "The pill measured its title with the bold font, then laid it out with the regular one. "

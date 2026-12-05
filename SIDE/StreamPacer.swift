@@ -9,8 +9,9 @@ import Foundation
 /// shown prefix always ends on a character boundary.
 struct StreamPacer {
     /// Each frame reveals `pending × frame / horizon` (at least a character): the screen runs
-    /// about this far behind a steady stream, whatever its speed.
-    static let horizon: TimeInterval = 0.2
+    /// about this far behind a steady stream, whatever its speed. 100 ms, the owner's pick over
+    /// 200 ms after trying both (StreamProbe, steady stream: first glyph p50 56 ms against 110 ms).
+    static let horizon: TimeInterval = 0.1
 
     /// Everything received so far.
     private(set) var received = ""

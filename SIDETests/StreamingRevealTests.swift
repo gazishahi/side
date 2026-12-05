@@ -55,7 +55,9 @@ final class StreamingRevealTests: XCTestCase {
         var pacer = StreamPacer()
         pacer.receive(String(repeating: "word ", count: 400))  // 2,000 bytes at once
         pacer.advance(by: 1.0 / 60)
-        XCTAssertLessThan(pacer.shown, 300, "the first frame shows a share, not the lump")
+        // A frame's share of the gap (frame ÷ horizon), not the lump.
+        XCTAssertEqual(Double(pacer.shown), 2000 * (1.0 / 60) / StreamPacer.horizon, accuracy: 2, "the first frame shows a share, not the lump")
+        XCTAssertLessThan(pacer.shown, 1000)
         XCTAssertGreaterThan(pacer.shown, 0)
         var frames = 1
         while !pacer.isCaughtUp, frames < 600 { pacer.advance(by: 1.0 / 60); frames += 1 }

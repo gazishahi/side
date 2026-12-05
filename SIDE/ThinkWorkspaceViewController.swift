@@ -797,6 +797,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 currentWorkGroup?.finish()
                 currentWorkGroup = nil
                 if let open = blocks.last, open.isGroup { open.finished = true }
+                foldFinishedCommands()
             }
             if runner?.phase.isBusy != true, revealLink != nil {
                 // The last words arrived with the turn's end: they finish their reveal (and
@@ -1827,9 +1828,13 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     @MainActor private final class TranscriptBlock {
         var entries: [Int]
-        let isGroup: Bool
+        /// `var`: a finished command's block becomes part of the group around it (`foldFinishedCommands`).
+        var isGroup: Bool
         var finished = false
         var expanded = false
+        /// When the work ended, for a group holding a command: a command's line is added as it
+        /// starts, so the group's last line would leave out its running time.
+        var endedAt: Date?
         let slot = TranscriptSlot()
         init(entries: [Int], isGroup: Bool) { self.entries = entries; self.isGroup = isGroup }
     }
@@ -1848,10 +1853,51 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         for index in block.entries where entries.indices.contains(index) {
             addLazyLine(entries[index], index: index, to: group)
         }
-        if block.finished { group.finish() } else { currentWorkGroup = group }
+        if block.finished { group.finish(endingAt: block.endedAt) } else { currentWorkGroup = group }
         group.setExpandedWithoutAnimation(block.expanded)
         group.onToggle = { [weak block] open in block?.expanded = open }
         return group
+    }
+
+    /// The turn is over: each command it ran, shown on its own while it ran, goes into the
+    /// "Worked for…" group with the work around it, folded like the rest. A run of groups and
+    /// commands becomes one group, in the first one's place.
+    private func foldFinishedCommands() {
+        guard let entries = runner?.entries else { return }
+        func isCommand(_ block: TranscriptBlock) -> Bool {
+            guard !block.isGroup, block.entries.count == 1, entries.indices.contains(block.entries[0]),
+                  case .agentCommand(let command) = entries[block.entries[0]].kind else { return false }
+            return !command.isRunning
+        }
+        func foldable(_ block: TranscriptBlock) -> Bool { block.isGroup || isCommand(block) }
+        // Every block, not just the turn's since the last message: one steered in mid-turn sits
+        // after the commands it followed. Only runs holding a command change.
+        var index = 0
+        var folded = false
+        while index < blocks.count {
+            guard foldable(blocks[index]) else { index += 1; continue }
+            var end = index
+            while end + 1 < blocks.count, foldable(blocks[end + 1]) { end += 1 }
+            let run = Array(blocks[index...end])
+            if run.contains(where: isCommand) {
+                let first = run[0]
+                first.entries = run.flatMap(\.entries)
+                first.isGroup = true
+                first.finished = true
+                // The work ran until what follows it began (the answer), commands included.
+                first.endedAt = end + 1 < blocks.count ? blocks[end + 1].entries.first.flatMap { entries.indices.contains($0) ? entries[$0].createdAt : nil } : Date()
+                for other in run.dropFirst() { other.slot.removeFromSuperview() }
+                blocks.removeSubrange((index + 1)...end)
+                for entry in first.entries { setEntryView(nil, at: entry) }
+                first.slot.fill(buildBlock(first))
+                folded = true
+            }
+            index += 1
+        }
+        if folded {
+            transcriptContainer.layoutSubtreeIfNeeded()
+            scheduleJumpRailRefresh()
+        }
     }
 
     private func addLazyLine(_ entry: RunTranscriptEntry, index: Int, to group: WorkGroupView) {
@@ -1881,6 +1927,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         var isStep = false, isThinking = false
         if case .toolCall = entry.kind { isStep = true }
+        if case .agentCommand = entry.kind { isStep = true }
         // Reasoning isn't a step: counting it would inflate "3 steps" into "4" for a turn that
         // called three tools, and the count is how someone judges how much the agent did.
         if case .thinking = entry.kind { isThinking = true }
@@ -2125,6 +2172,21 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         transcriptContainer.layoutSubtreeIfNeeded()
     }
 
+    /// The transcript's blocks, one a line: "group N" (its entries), or the one entry's kind.
+    var blocksForTesting: [String] {
+        guard let entries = runner?.entries else { return [] }
+        return blocks.map { block in
+            if block.isGroup { return "group \(block.entries.count)" }
+            guard let index = block.entries.first, entries.indices.contains(index) else { return "?" }
+            switch entries[index].kind {
+            case .userText: return "user"
+            case .assistantText: return "text"
+            case .agentCommand(let command): return command.isRunning ? "command running" : "command"
+            default: return "other"
+            }
+        }
+    }
+
     var scrollStateForTesting: String {
         "following \(isFollowing) pill \(!latestPill.isHidden) room \(Int(transcriptStack.edgeInsets.bottom - Self.transcriptBottomInset)) fromBottom \(Int(distanceFromBottom()))"
             + (pinnedEntry.flatMap { blockTop(ofEntry: $0) }.map { " pinnedAt \(Int($0 - transcriptScroll.contentView.bounds.origin.y - transcriptScroll.contentInsets.top))" } ?? "")
@@ -2222,6 +2284,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         // Reasoning belongs in the group for the same reason tool lines do: it is the underlying
         // work, and the group is what keeps it out of the way until asked for.
         case .toolCall, .toolResult, .thinking: isToolLine = true
+        // A command shows on its own while it runs; one that's finished (a conversation opened
+        // again, say) is a line in the work it was part of.
+        case .agentCommand(let command): isToolLine = !command.isRunning
         // An edit with its diff is a card of its own; any other tool is a line in the group.
         case .agentTool(let tool): isToolLine = tool.diffs.isEmpty
         default: isToolLine = false
@@ -2234,7 +2299,12 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         if let open = blocks.last, open.isGroup, !open.finished {
             open.finished = true
-            (open.slot.content as? WorkGroupView)?.finish()
+            // A group holding a command ran until this entry began (a command's line is added
+            // as it starts).
+            if let entries = runner?.entries, open.entries.contains(where: { entries.indices.contains($0) && { if case .agentCommand = entries[$0].kind { return true } else { return false } }($0) }) {
+                open.endedAt = entry.createdAt
+            }
+            (open.slot.content as? WorkGroupView)?.finish(endingAt: open.endedAt)
             currentWorkGroup = nil
         }
         let block = TranscriptBlock(entries: [index], isGroup: isToolLine)
@@ -3655,16 +3725,20 @@ final class WorkGroupView: NSView {
 
     /// Finishes at the group's own last line, which is what the header claims to measure: the
     /// span of the tool work, not the age of the conversation.
-    func finish() {
+    /// `endingAt`: when the work ended, if later than its last line (a command's running time).
+    func finish(endingAt end: Date? = nil) {
         guard !finished else { return }
+        if let end { lastLineAt = max(lastLineAt, end) }
         finishedAt = lastLineAt
         timer?.invalidate()
         timer = nil
         refreshHeader()
     }
 
-    private static func format(_ interval: TimeInterval) -> String {
+    /// Nil under a second: "Worked for 0s" said nothing true.
+    private static func format(_ interval: TimeInterval) -> String? {
         let seconds = max(0, Int(interval.rounded()))
+        guard seconds >= 1 else { return nil }
         if seconds < 60 { return "\(seconds)s" }
         return "\(seconds / 60)m \(seconds % 60)s"
     }
@@ -3677,13 +3751,16 @@ final class WorkGroupView: NSView {
         // A turn that reasoned and then answered without calling anything has a group with
         // content but no steps. "Worked for 3s · 0 steps" invites the question "doing what?" and
         // then refuses to answer it; thinking is what it was doing, so the header says so.
+        // Under a second there's no time to state: "Worked · 2 steps", "Thought briefly".
         if stepCount == 0, hasThinking {
-            titleLabel.stringValue = finished ? "Thought for \(elapsed)" : "Thinking \(elapsed)"
+            titleLabel.stringValue = finished
+                ? (elapsed.map { "Thought for \($0)" } ?? "Thought briefly")
+                : (elapsed.map { "Thinking \($0)" } ?? "Thinking")
         } else {
             let steps = "\(stepCount) step\(stepCount == 1 ? "" : "s")"
             titleLabel.stringValue = finished
-                ? "Worked for \(elapsed) · \(steps)"
-                : "Working \(elapsed) · \(steps)"
+                ? (elapsed.map { "Worked for \($0) · \(steps)" } ?? "Worked · \(steps)")
+                : (elapsed.map { "Working \($0) · \(steps)" } ?? "Working · \(steps)")
         }
         // On the header element — the disclosure VoiceOver lands on — and on the group too, which
         // stays a plain container (not an element) so its lines remain reachable underneath.
