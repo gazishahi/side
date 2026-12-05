@@ -28,8 +28,19 @@ enum OutsideSessionLog {
         var toolStatus: String?
         var paths: [String]?
         var lines: [Int?]?
+        /// An edit's diffs, kept while they're small (`toolDiffsKept`); a larger edit reads back
+        /// as its line.
+        var diffs: [ToolDiff]?
         var at = Date()
     }
+
+    struct ToolDiff: Codable, Equatable {
+        var path: String
+        var oldText: String?
+        var newText: String
+    }
+
+    static let toolDiffsKept = 64 * 1024
 
     struct Contents {
         var conversationId: UUID?
@@ -168,6 +179,10 @@ enum OutsideSessionLog {
             record.toolStatus = tool.status.rawValue
             record.paths = tool.locations.map(\.path)
             record.lines = tool.locations.map(\.line)
+            let size = tool.diffs.reduce(0) { $0 + ($1.oldText?.utf8.count ?? 0) + $1.newText.utf8.count }
+            if !tool.diffs.isEmpty, size <= toolDiffsKept {
+                record.diffs = tool.diffs.map { ToolDiff(path: $0.path, oldText: $0.oldText.map(redact), newText: redact($0.newText)) }
+            }
         case .meta(let text): record = Record(kind: .meta, text: text)
         case .failure(let text): record = Record(kind: .failure, text: redact(text))
         case .checkpoint(let id, let text): record = Record(kind: .checkpoint, text: text, checkpointId: id)
@@ -209,7 +224,8 @@ enum OutsideSessionLog {
                 kind: AgentToolPresentation.Kind(rawValue: kind) ?? .other, title: record.text,
                 locations: paths.indices.map { AgentToolPresentation.Location(path: paths[$0], line: lines.indices.contains($0) ? lines[$0] : nil) },
                 status: record.toolStatus.flatMap(AgentToolPresentation.Status.init(rawValue:)) ?? .completed,
-                result: record.detail ?? ""))
+                result: record.detail ?? "",
+                diffs: (record.diffs ?? []).map { AgentToolPresentation.Diff(path: $0.path, oldText: $0.oldText, newText: $0.newText) }))
         case .meta: return .meta(record.text)
         case .failure: return .failure(record.text)
         case .checkpoint: return record.checkpointId.map { .checkpoint(id: $0, text: record.text) }

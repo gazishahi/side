@@ -769,7 +769,7 @@ public final class ACPHarness: Harness {
                 Self.apply(update, to: &command)
                 toolEntryIndex[id] = append(.agentCommand(command))
             } else {
-                var tool = AgentToolPresentation(kind: Self.toolKind(update["kind"]), title: title, locations: toolLocations(update))
+                var tool = AgentToolPresentation(kind: Self.toolKind(update["kind"]), title: title, locations: toolLocations(update), diffs: toolDiffs(update))
                 if let status = (update["status"] as? String).flatMap(AgentToolPresentation.Status.init(rawValue:)) { tool.status = status }
                 if tool.isFinished { tool.result = Self.resultSummary(update["content"]) }
                 toolEntryIndex[id] = append(.agentTool(tool))
@@ -800,6 +800,8 @@ public final class ACPHarness: Harness {
             }
             if let status = (update["status"] as? String).flatMap(AgentToolPresentation.Status.init(rawValue:)) { tool.status = status }
             if tool.isFinished, update["content"] != nil || tool.result.isEmpty { tool.result = Self.resultSummary(update["content"]) }
+            let diffs = toolDiffs(update)
+            if !diffs.isEmpty { tool.diffs = diffs }
             if tool != before { replace(index, .agentTool(tool)) }
             if tool.isFinished, !before.isFinished, phase == .runningTools { setPhase(.streaming) }
         case "config_option_update":
@@ -1651,6 +1653,15 @@ public final class ACPHarness: Harness {
 
     private static func toolKind(_ raw: Any?) -> AgentToolPresentation.Kind {
         (raw as? String).flatMap(AgentToolPresentation.Kind.init(rawValue:)) ?? .other
+    }
+
+    /// A tool call's diffs (`content` items of type `diff`), each file relative to the track.
+    private func toolDiffs(_ update: [String: Any]) -> [AgentToolPresentation.Diff] {
+        (update["content"] as? [[String: Any]] ?? []).compactMap { item in
+            guard item["type"] as? String == "diff", let path = item["path"] as? String, let new = item["newText"] as? String else { return nil }
+            let shown = contained(path).map { Self.relative($0, root: rootProvider()) } ?? path
+            return AgentToolPresentation.Diff(path: shown, oldText: item["oldText"] as? String, newText: new)
+        }
     }
 
     /// A tool call's files, each relative to the track when inside it: its `locations`, then

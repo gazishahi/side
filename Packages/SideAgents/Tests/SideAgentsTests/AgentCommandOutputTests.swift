@@ -70,7 +70,8 @@ final class AgentCommandOutputTests: XCTestCase {
     func testAToolIsKeptWithItsFilesAndAnOldOneStillReads() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("tool-log-\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
-        let tool = AgentToolPresentation(kind: .read, title: "Read Pill.swift", locations: [.init(path: "SIDE/Pill.swift", line: 12), .init(path: "README.md")], status: .failed, result: "No such file")
+        let tool = AgentToolPresentation(kind: .read, title: "Read Pill.swift", locations: [.init(path: "SIDE/Pill.swift", line: 12), .init(path: "README.md")], status: .failed, result: "No such file",
+                                         diffs: [.init(path: "SIDE/Pill.swift", oldText: "a\n", newText: "b\n"), .init(path: "New.swift", oldText: nil, newText: "new\n")])
         OutsideSessionLog.append([try XCTUnwrap(OutsideSessionLog.record(for: RunTranscriptEntry(kind: .agentTool(tool)))),
                                   OutsideSessionLog.Record(kind: .tool, text: "Read README.md", detail: " · ✓ done")], to: url)
         let entries = OutsideSessionLog.read(url).entries

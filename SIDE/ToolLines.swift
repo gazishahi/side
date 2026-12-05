@@ -188,3 +188,134 @@ final class ToolLineView: NSStackView {
         setAccessibilityLabel(ToolLines.plainText(for: tools))
     }
 }
+
+// MARK: - Edits
+
+/// An agent's edit as a card in the transcript, not a line in its group: the file it changes (a
+/// link), how many lines it adds and removes, how it went, and the diff, drawn as Review draws one
+/// (step 4). Its own block, as a command's card is: an edit is what someone wants to read.
+final class AgentEditCard: NSView {
+    let header = LinkedTextLine()
+    private let symbol = NSImageView(image: NSImage(systemSymbolName: "pencil", accessibilityDescription: nil) ?? NSImage())
+    private let counts = NSTextField(labelWithString: "")
+    private let sections = NSStackView()
+    private static let cap: CGFloat = 240
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = DS.Radius.surface
+        layer?.cornerCurve = .continuous
+        bindLayerBackground(DS.Color.raised)
+        symbol.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        symbol.contentTintColor = .secondaryLabelColor
+        counts.font = DS.Text.code(11, weight: .medium)
+        let row = NSStackView(views: [symbol, header, NSView(), counts])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = DS.Spacing.s
+        sections.orientation = .vertical
+        sections.alignment = .leading
+        sections.spacing = DS.Spacing.s
+        for view in [row, sections] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor, constant: DS.Spacing.l),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Spacing.xl),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.xl),
+            sections.topAnchor.constraint(equalTo: row.bottomAnchor, constant: DS.Spacing.m),
+            sections.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Spacing.m),
+            sections.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.m),
+            sections.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -DS.Spacing.m),
+            widthAnchor.constraint(lessThanOrEqualToConstant: 620),
+        ])
+        let fill = widthAnchor.constraint(equalToConstant: 620)
+        fill.priority = .defaultHigh
+        fill.isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The title line, and the diff per file once it's computed (nil until then).
+    func show(_ tool: AgentToolPresentation, diffs: [(path: String, text: String)]?, exists: (String) -> Bool) {
+        header.configure(attributed: ToolLines.attributed(ToolLines.parts(for: [tool]), font: DS.Text.body(.medium), exists: exists))
+        setAccessibilityLabel(ToolLines.plainText(for: [tool]))
+        guard let diffs else { return }
+        sections.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var added = 0, removed = 0
+        for diff in diffs {
+            let hunks = UnifiedDiff.parseHunks(diff.text)
+            let lines = hunks.flatMap(\.lines)
+            added += lines.filter { $0.kind == .added }.count
+            removed += lines.filter { $0.kind == .removed }.count
+            if diffs.count > 1 {
+                let label = NSTextField(labelWithString: diff.path)
+                label.font = DS.Text.caption(.medium)
+                label.textColor = .secondaryLabelColor
+                sections.addArrangedSubview(label)
+            }
+            let body = DiffBody.makeBodyTextView()
+            DiffBody.fill(body, hunks: hunks)
+            let scroll = NSScrollView()
+            scroll.documentView = body
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.translatesAutoresizingMaskIntoConstraints = false
+            sections.addArrangedSubview(scroll)
+            // A diff's lines never wrap (they clip): its height is its lines' (a bounding rect
+            // counted the final newline's empty line and left a band under the diff).
+            let lineCount = body.string.trimmingCharacters(in: .newlines).components(separatedBy: "\n").count
+            let height = CGFloat(lineCount) * ceil(NSLayoutManager().defaultLineHeight(for: DS.Text.code(11, weight: .regular))) + body.textContainerInset.height * 2
+            NSLayoutConstraint.activate([
+                scroll.widthAnchor.constraint(equalTo: sections.widthAnchor),
+                scroll.heightAnchor.constraint(equalToConstant: min(height, Self.cap / CGFloat(max(1, min(diffs.count, 2))))),
+            ])
+        }
+        let text = NSMutableAttributedString()
+        if added > 0 { text.append(NSAttributedString(string: "+\(added)", attributes: [.foregroundColor: DiffBody.addedText])) }
+        if removed > 0 {
+            if added > 0 { text.append(NSAttributedString(string: " ")) }
+            text.append(NSAttributedString(string: "\u{2212}\(removed)", attributes: [.foregroundColor: DiffBody.removedText]))
+        }
+        text.addAttribute(.font, value: DS.Text.code(11, weight: .medium), range: NSRange(location: 0, length: text.length))
+        counts.attributedStringValue = text
+    }
+
+    /// The unified diff of one change, its line numbers moved to where the change sits in its
+    /// file: Claude Code's Edit sends the snippet it replaces, which a diff numbers from 1.
+    nonisolated static func diffText(_ diff: AgentToolPresentation.Diff, startingAt line: Int?, root: URL) -> String {
+        // Each side ends its last line: a snippet without one gave "\ No newline at end of file".
+        let ended = { (text: String) in text.isEmpty || text.hasSuffix("\n") ? text : text + "\n" }
+        let text = GitDiffComputer.unifiedDiffText(original: ended(diff.oldText ?? ""), proposed: ended(diff.newText), projectRoot: root)
+        guard let line, line > 1 else { return text }
+        return shifted(text, by: line - 1)
+    }
+
+    /// Every hunk header's starts moved down `offset` lines.
+    nonisolated static func shifted(_ text: String, by offset: Int) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"^@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@"#, options: .anchorsMatchLines) else { return text }
+        let ns = text as NSString
+        var result = ""
+        var last = 0
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            result += ns.substring(with: NSRange(location: last, length: match.range.location - last))
+            let old = (Int(ns.substring(with: match.range(at: 1))) ?? 0) + offset
+            let new = (Int(ns.substring(with: match.range(at: 3))) ?? 0) + offset
+            let oldCount = match.range(at: 2).location == NSNotFound ? "" : ns.substring(with: match.range(at: 2))
+            let newCount = match.range(at: 4).location == NSNotFound ? "" : ns.substring(with: match.range(at: 4))
+            result += "@@ -\(old)\(oldCount) +\(new)\(newCount) @@"
+            last = match.range.location + match.range.length
+        }
+        return result + ns.substring(from: last)
+    }
+
+    /// Where an edit's new text starts in the file as it is now (1-based), when it's there once.
+    nonisolated static func line(of newText: String, in file: String) -> Int? {
+        guard !newText.isEmpty, let range = file.range(of: newText), file.range(of: newText, range: range.upperBound..<file.endIndex) == nil else { return nil }
+        return file[..<range.lowerBound].reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+    }
+}

@@ -159,4 +159,12 @@ Taken by the owner, 2026-12-04:
   files the title names made links that open in Editor at the line (an edit's file comes from its
   diff: Claude Code doesn't list it in `locations`), the others after it; "…" while running, a
   failure's message in orange; reads in a row are one line ("Read 4 files: A, B, C +1 · 1
-  failed"), searches likewise. Not yet: edits as diff cards, permission keys, thinking.
+  failed"), searches likewise.
+- **Step 4, edits (2026-12-04).** An edit that carries its diff is an `AgentEditCard`, a block
+  of its own (as a command's card is), not a line in the collapsed group: the file as a link,
+  +added −removed, and the diff drawn by Review's `DiffBody`, computed off the main thread once
+  per edit (`GitDiffComputer.unifiedDiffText`). Claude Code's Edit sends the snippet it
+  replaces, which a diff numbers from 1: the hunks are moved to the snippet's line (the line the
+  agent gave, else where its new text sits in the file now, if it's there once). Diffs up to
+  64 KB are kept in the session log; a larger edit reads back as its line. Not yet: permission
+  keys, thinking.

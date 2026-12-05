@@ -1754,6 +1754,33 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }, released: { [weak self] in self?.setEntryView(nil, at: index) }, isStep: isStep, isThinking: isThinking, at: entry.createdAt)
     }
 
+    /// Each edit's diffs, computed once (a diff runs git): keyed by its entry, with the diffs
+    /// they were computed from.
+    private var editDiffs: [UUID: (diffs: [AgentToolPresentation.Diff], texts: [(path: String, text: String)])] = [:]
+
+    /// An edit card drawn from its tool; its diff computed off the main thread the first time.
+    private func showEdit(_ tool: AgentToolPresentation, entryId: UUID, in card: AgentEditCard) {
+        let exists: (String) -> Bool = { [weak self] in self?.mentionedFileExists($0) ?? false }
+        if let cached = editDiffs[entryId], cached.diffs == tool.diffs {
+            card.show(tool, diffs: cached.texts, exists: exists)
+            return
+        }
+        card.show(tool, diffs: nil, exists: exists)
+        guard let root = workingRootURL else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak card] in
+            let texts = tool.diffs.map { diff -> (path: String, text: String) in
+                let line = tool.locations.first { $0.path == diff.path }?.line
+                    ?? (try? String(contentsOf: root.appendingPathComponent(diff.path), encoding: .utf8)).flatMap { AgentEditCard.line(of: diff.newText, in: $0) }
+                return (diff.path, AgentEditCard.diffText(diff, startingAt: line, root: root))
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.editDiffs[entryId] = (tool.diffs, texts)
+                card?.show(tool, diffs: texts, exists: { [weak self] in self?.mentionedFileExists($0) ?? false })
+            }
+        }
+    }
+
     /// A tool line drawn from its entries as they stand.
     private func showTools(in view: ToolLineView) {
         guard let entries = runner?.entries else { return }
@@ -1975,7 +2002,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         switch entry.kind {
         // Reasoning belongs in the group for the same reason tool lines do: it is the underlying
         // work, and the group is what keeps it out of the way until asked for.
-        case .toolCall, .agentTool, .toolResult, .thinking: isToolLine = true
+        case .toolCall, .toolResult, .thinking: isToolLine = true
+        // An edit with its diff is a card of its own; any other tool is a line in the group.
+        case .agentTool(let tool): isToolLine = tool.diffs.isEmpty
         default: isToolLine = false
         }
         setEntryView(nil, at: index)
@@ -2077,10 +2106,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             (entryViews[index] as? CheckpointLineButton)?.setText(text)
         case .permissionRequest(let presentation):
             if let chosen = presentation.chosenOptionName { (entryViews[index] as? PermissionRequestView)?.showChoice(chosen) }
-        case .agentTool:
+        case .agentTool(let tool):
             // Its status, title or files changed (ACP tool_call_update): its line, which may be
-            // a run's, is drawn again.
+            // a run's, or its card is drawn again.
             if let view = entryViews[index] as? ToolLineView { showTools(in: view) }
+            if let card = entryViews[index] as? AgentEditCard { showEdit(tool, entryId: entry.id, in: card) }
         case .toolCall(let name, let summary):
             // An outside agent reports a tool's result on its own line (ACP tool_call_update).
             (entryViews[index] as? LinkedTextLine)?.configure(
@@ -2218,6 +2248,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             let label = makeLabel(Self.condensedThinking(text), font: DS.Text.caption(), color: .tertiaryLabelColor)
             label.font = NSFontManager.shared.convert(DS.Text.caption(), toHaveTrait: .italicFontMask)
             return label
+        case .agentTool(let tool) where !tool.diffs.isEmpty:
+            let card = AgentEditCard()
+            card.header.onPathClicked = { [weak self] path in self?.openMentionedFile(path) }
+            showEdit(tool, entryId: entry.id, in: card)
+            return card
         case .agentTool(let tool):
             // Built by its group (`addLazyLine`), which joins runs; this is a line on its own.
             let view = ToolLineView(run: ToolRun(kind: tool.kind, index: runner?.entries.lastIndex { $0.id == entry.id } ?? 0))

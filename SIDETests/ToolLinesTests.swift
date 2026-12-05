@@ -46,6 +46,24 @@ final class ToolLinesTests: XCTestCase {
         XCTAssertTrue(ToolLines.parts(for: [failed]).contains(.text(" — File does not exist.", .problem)))
     }
 
+    // MARK: Edits
+
+    func testAnEditsSnippetIsNumberedWhereItSitsInItsFile() throws {
+        let file = "one\ntwo\nlet width = 1\nfour\n"
+        XCTAssertEqual(AgentEditCard.line(of: "let width = 1", in: file), 3)
+        XCTAssertNil(AgentEditCard.line(of: "o", in: file), "found twice: nowhere for sure")
+        let root = FileManager.default.temporaryDirectory
+        let diff = AgentEditCard.diffText(.init(path: "a.swift", oldText: "let width = 2", newText: "let width = 1"), startingAt: 3, root: root)
+        XCTAssertTrue(diff.hasPrefix("@@ -3 +3 @@"), diff)
+        XCTAssertFalse(diff.contains("No newline"), diff)
+        let hunks = UnifiedDiff.parseHunks(diff)
+        XCTAssertEqual(hunks.flatMap(\.lines).filter { $0.kind == .added }.first?.newNumber, 3)
+    }
+
+    func testShiftingKeepsCountsAndText() {
+        XCTAssertEqual(AgentEditCard.shifted("@@ -1,2 +1,3 @@ func x\n a\n-b\n+c\n+d", by: 9), "@@ -10,2 +10,3 @@ func x\n a\n-b\n+c\n+d")
+    }
+
     func testOnlyAFileThatsThereIsALink() {
         let text = ToolLines.attributed(ToolLines.parts(for: [read("A.swift"), read("Gone.swift")]), font: .systemFont(ofSize: 11), exists: { $0 == "A.swift" })
         let a = (text.string as NSString).range(of: "A.swift"), gone = (text.string as NSString).range(of: "Gone.swift")

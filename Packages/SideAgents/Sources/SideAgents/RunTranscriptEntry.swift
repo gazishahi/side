@@ -91,19 +91,34 @@ public struct AgentToolPresentation: Equatable, Sendable {
         }
     }
 
+    /// What an edit changes in one file: the text it replaces (nil for a new file) and the
+    /// text it puts there. Claude Code's Edit sends the changed snippet, its Write the whole file.
+    public struct Diff: Equatable, Sendable {
+        public var path: String
+        public var oldText: String?
+        public var newText: String
+        public init(path: String, oldText: String?, newText: String) {
+            self.path = path
+            self.oldText = oldText
+            self.newText = newText
+        }
+    }
+
     public var kind: Kind
     public var title: String
     public var locations: [Location]
     public var status: Status
     /// One short line about what it produced: a failure's message, a result's first line.
     public var result: String
+    public var diffs: [Diff]
 
-    public init(kind: Kind, title: String, locations: [Location] = [], status: Status = .pending, result: String = "") {
+    public init(kind: Kind, title: String, locations: [Location] = [], status: Status = .pending, result: String = "", diffs: [Diff] = []) {
         self.kind = kind
         self.title = title
         self.locations = locations
         self.status = status
         self.result = result
+        self.diffs = diffs
     }
 
     public var isFinished: Bool { status == .completed || status == .failed }

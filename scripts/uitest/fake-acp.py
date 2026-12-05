@@ -95,9 +95,10 @@ for line in sys.stdin:
         if "TOOLS" in said:
             # Reads in a row, searches in a row, an edit, and a read that fails.
             folder = folders.get(sid) or "."
-            def tool(tid, kind, title, path=None, line=None, result="Done", status="completed"):
+            def tool(tid, kind, title, path=None, line=None, result="Done", status="completed", diff=None):
                 loc = [{"path": os.path.join(folder, path), **({"line": line} if line else {})}] if path else []
-                up(sid, {"sessionUpdate": "tool_call", "toolCallId": tid, "title": title, "kind": kind, "status": "in_progress", "locations": loc})
+                content = [{"type": "diff", "path": os.path.join(folder, path), "oldText": diff[0], "newText": diff[1]}] if diff else []
+                up(sid, {"sessionUpdate": "tool_call", "toolCallId": tid, "title": title, "kind": kind, "status": "in_progress", "locations": [] if diff else loc, "content": content})
                 time.sleep(0.15)
                 up(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": status, "content": [{"type": "content", "content": {"type": "text", "text": result}}]})
             text(sid, "agent_message_chunk", "Looking at the project first.")
@@ -107,8 +108,8 @@ for line in sys.stdin:
             tool("r4", "read", "Read Missing.swift", "Missing.swift", result="File does not exist.", status="failed")
             tool("s1", "search", "grep \"pill\"", result="Found 2 files")
             tool("s2", "search", "Find **/*.swift", result="No files found")
-            with open(os.path.join(folder, "NOTES.md"), "a") as f: f.write("A line.\n")
-            tool("e1", "edit", "Edit NOTES.md", "NOTES.md", result="")
+            with open(os.path.join(folder, "NOTES.md"), "w") as f: f.write("# Notes\n\nThe pill measures once.\nIts width is the title's, at the bold weight.\n")
+            tool("e1", "edit", "Edit NOTES.md", "NOTES.md", result="", diff=("The pill measures twice.\n", "The pill measures once.\nIts width is the title's, at the bold weight.\n"))
             text(sid, "agent_message_chunk", "\n\nDone looking.")
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
