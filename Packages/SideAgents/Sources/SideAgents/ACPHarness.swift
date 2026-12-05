@@ -345,6 +345,39 @@ public final class ACPHarness: Harness {
         }
     }
 
+    /// The agent takes a message into its running turn (`_session/steering`): it reads it at
+    /// once, cutting short what it's writing; a command it's running moves to the background.
+    public private(set) var canSteer = false
+
+    /// A message into the running turn (SIDE_RFC_AGENT_STAGE_POLISH.md, step 5). With no turn
+    /// running it's sent as a message of its own. Only for an agent that `canSteer`: one that
+    /// can't has nothing to take it, and the caller stops the turn first.
+    public func steer(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard canSteer, phase.isBusy || phase == .awaitingApproval, let sessionId else { return send(trimmed, attachments: []) }
+        connection?.request("_session/steering", params: [
+            "sessionId": sessionId,
+            "prompt": [["type": "text", "text": trimmed]],
+            // Nothing running after all: say so, and it's sent as a prompt, whose turn Side follows.
+            "_meta": ["steering": ["idleBehavior": "promptRequired"]],
+        ]) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let value) where (value as? [String: Any])?["outcome"] as? String == "injected":
+                // What the agent says next answers this: a bubble of its own, under it.
+                self.streamingIndex = nil
+                self.thinkingIndex = nil
+                self.append(.userText(trimmed))
+                self.persistNewEntries()
+            case .success:
+                self.send(trimmed, attachments: [])
+            case .failure(let error):
+                self.append(.failure("Couldn't add that to the running turn: \(error.localizedDescription)"))
+            }
+        }
+    }
+
     private func prompt(_ text: String, sessionId: String) {
         armStallTimer()
         connection?.request("session/prompt", params: [
@@ -532,6 +565,8 @@ public final class ACPHarness: Harness {
                 self.agentCanLoadSession = (capabilities?["loadSession"] as? Bool) ?? false
                 self.agentCanListSessions = (capabilities?["sessionCapabilities"] as? [String: Any])?["list"] != nil
                 self.agentTakesHTTPTools = ((capabilities?["mcpCapabilities"] as? [String: Any])?["http"] as? Bool) ?? false
+                // The ACP steering extension, advertised in the top-level `_meta`.
+                self.canSteer = (((value as? [String: Any])?["_meta"] as? [String: Any])?["steering"] as? [String: Any])?["supported"] as? Bool ?? false
                 self.signInIfAsked(methods: methods, on: connection) { [weak self] in self?.openSession(on: connection) }
             }
         }

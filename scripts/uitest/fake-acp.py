@@ -19,6 +19,7 @@ options = [{"id": "model", "name": "Model", "category": "model", "type": "select
 count = [0]
 folders = {}
 asking = [None]
+waiting = [None]
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
     if meth is None and m.get("id") == 9001 and asking[0]:
@@ -26,9 +27,23 @@ for line in sys.stdin:
         text(sid, "agent_message_chunk", "told " + m.get("result", {}).get("outcome", {}).get("optionId", "-"))
         send({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"}})
         continue
+    # A WAIT turn ends when it's cancelled (Stop) or steered (it answers, then ends).
+    if meth == "session/cancel" and waiting[0]:
+        send({"jsonrpc": "2.0", "id": waiting[0][1], "result": {"stopReason": "cancelled"}}); waiting[0] = None
+        continue
+    if meth == "_session/steering":
+        said = "".join(block.get("text", "") for block in p.get("prompt", []))
+        if not waiting[0]:
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": "promptRequired"}})
+            continue
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": "injected"}})
+        sid, prompt = waiting[0]; waiting[0] = None
+        text(sid, "agent_message_chunk", "Heard: " + said)
+        send({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"}})
+        continue
     if "id" not in m or meth is None: continue
     if meth == "initialize":
-        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "close": {}}}}})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "close": {}}}, "_meta": {"steering": {"supported": True}}}})
     elif meth == "session/new":
         count[0] += 1
         sid = "agent-%d-%d" % (os.getpid(), count[0])
@@ -97,6 +112,10 @@ for line in sys.stdin:
                 text(sid, "agent_message_chunk", reply[at:at + n]); at += n
                 time.sleep([0.02, 0.15, 0.05, 0.3][i % 4])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
+        if "WAIT" in said:
+            waiting[0] = (sid, m["id"])
+            text(sid, "agent_message_chunk", "Working on it…")
             continue
         if "PERMIT" in said:
             # Asks before an edit; the answer comes back as its reply (below), which ends the turn.

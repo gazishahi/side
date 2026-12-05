@@ -99,8 +99,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private let changesPill = ChipButton(symbolName: nil, accessibilityLabel: "Files changed in this conversation")
     private let changesPillGlass = DS.makeGlass(cornerRadius: 14)
     /// The pending queued message, shown above the composer while a turn is running.
-    private let queuedChip = ChipButton(symbolName: "clock", accessibilityLabel: "Queued message. Click to edit")
-    private let queuedChipGlass = DS.makeGlass(cornerRadius: 14)
+    /// Messages typed while the agent works, above the composer (step 5).
+    private let queueStrip = MessageQueueStrip()
     private let editingChip = ChipButton(symbolName: "pencil", accessibilityLabel: "Editing a sent message. Click to cancel")
     private let editingChipGlass = DS.makeGlass(cornerRadius: 14)
     /// A soft wash rising from the pill's bottom edge in the current scope's color.
@@ -311,6 +311,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         composer.slashHint = { [weak self] name in self?.agentCommands.first { $0.name == name }?.hint }
         composer.onSlashCommand = { [weak self] name in self?.performSlashCommand(name) }
         composer.onAction = { [weak self] in self?.composerActionTapped() }
+        composer.onSteer = { [weak self] in self?.steerTapped() }
         composer.onSendReplacementTapped = { [weak self] in self?.continueAfterHeron() }
         composer.onEscape = { [weak self] in self?.escapePressed() ?? false }
         composer.onEngagedChanged = { [weak self] engaged in self?.onComposerEngagedChanged?(engaged) }
@@ -376,12 +377,15 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         changesGroup.addSubview(changesPillGlass)
         changesGroup.addSubview(changesPill)
         changesGroup.isHidden = true
-        queuedChip.glassBackdrop = queuedChipGlass
-        queuedChip.onPress = { [weak self] in self?.editQueuedMessage() }
-        queuedChip.isHidden = true
-        queuedChipGlass.isHidden = true
-        view.addSubview(queuedChipGlass)
-        view.addSubview(queuedChip)
+        queueStrip.isHidden = true
+        queueStrip.onSendNow = { [weak self] id in self?.sendQueuedNow(id) }
+        queueStrip.onEdit = { [weak self] id in self?.editQueued(id) }
+        queueStrip.onRemove = { [weak self] id in
+            self?.queue.take(id)
+            self?.refreshQueue()
+        }
+        queueStrip.onResume = { [weak self] in self?.resumeQueue() }
+        view.addSubview(queueStrip)
         editingChip.glassBackdrop = editingChipGlass
         editingChip.onPress = { [weak self] in
             guard let self else { return }
@@ -487,13 +491,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             changesPillGlass.leadingAnchor.constraint(equalTo: changesPill.leadingAnchor, constant: -DS.Spacing.s),
             changesPillGlass.trailingAnchor.constraint(equalTo: changesPill.trailingAnchor, constant: DS.Spacing.s),
             // Above the pills, so it reads as "next" rather than as part of the session chrome.
-            queuedChip.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: DS.Spacing.xs),
-            queuedChip.trailingAnchor.constraint(lessThanOrEqualTo: composer.trailingAnchor, constant: -DS.Spacing.xs),
-            queuedChip.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -(DS.Spacing.s + 30)),
-            queuedChipGlass.topAnchor.constraint(equalTo: queuedChip.topAnchor, constant: -2),
-            queuedChipGlass.bottomAnchor.constraint(equalTo: queuedChip.bottomAnchor, constant: 2),
-            queuedChipGlass.leadingAnchor.constraint(equalTo: queuedChip.leadingAnchor, constant: -DS.Spacing.s),
-            queuedChipGlass.trailingAnchor.constraint(equalTo: queuedChip.trailingAnchor, constant: DS.Spacing.s),
+            queueStrip.leadingAnchor.constraint(equalTo: composer.leadingAnchor),
+            queueStrip.trailingAnchor.constraint(equalTo: composer.trailingAnchor),
+            queueStrip.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -(DS.Spacing.s + 30)),
             // Beside the changes pill rather than on a row of its own: they're both one-line
             // status capsules on the same band above the composer, and stacking them pushed the
             // transcript up by a whole row for a state that lasts a few seconds.
@@ -551,6 +551,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         layoutBranchPanel()
         transcriptScroll.automaticallyAdjustsContentInsets = false
         let overlap = composer.frame.height + (pillsDocked ? 0 : 26) /* pill row */ + composerGap + DS.Spacing.l
+            + (queueStrip.isHidden ? 0 : queueStrip.frame.height + DS.Spacing.s)
         // The subtracks strip, when there is one, sits under the top row: the transcript starts
         // below it too.
         let top = ChromeHost.rowHeight + DS.Spacing.m + (subtracksGroup.isHidden ? 0 : 30 + DS.Spacing.s)
@@ -628,6 +629,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     }
 
     private func attach(trackKey: String?) {
+        let previousRunner = runner.map { ObjectIdentifier($0 as AnyObject) }
         detach()
         attachedTrackKey = trackKey
         refreshFileIndex()
@@ -652,6 +654,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         refreshModelReadiness()
         refreshSubtracks()
+        // Messages queued for a conversation that's been left have nowhere to go; attaching again
+        // to the same runner keeps them.
+        if previousRunner != runner.map({ ObjectIdentifier($0 as AnyObject) }) { clearQueue() }
         // Opened on a conversation with a prompt already waiting: its keys work too.
         refreshPermissionKeys()
         if isViewLoaded {
@@ -724,6 +729,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         scheduleJumpRailRefresh()
         switch event {
         case .reset:
+            clearQueue()
             scheduleBranchPanelRefresh()
             renderFull()
             refreshConversationTitle()
@@ -1117,7 +1123,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// refused while a turn is running and queuing only happens while one is).
     private func refreshEditingBanner() {
         guard editingTurnId != nil else {
-            refreshQueuedMessageChip()
+            refreshQueue()
             refreshReplyChip()
             return
         }
@@ -1127,8 +1133,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         editingChip.toolTip = "Escape to cancel. The replaced turns are kept as a separate conversation."
         editingChip.isHidden = false
         editingChipGlass.isHidden = false
-        queuedChip.isHidden = true
-        queuedChipGlass.isHidden = true
+        queueStrip.isHidden = true
         DS.Motion.appear(editingChip)
     }
 
@@ -1144,11 +1149,6 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         if replyQuote != nil {
             cancelReply()
-            return true
-        }
-        if queuedMessage != nil {
-            queuedMessage = nil
-            refreshQueuedMessageChip()
             return true
         }
         guard let runner, runner.phase == .streaming || runner.phase == .runningTools else { return false }
@@ -1218,64 +1218,110 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             ? "Heron is retired. This conversation is kept to read."
             : awaitingApproval
             ? "Apply or reject the proposed change above to continue…"
-            : (busy ? "Working. Your next message will be sent when it finishes…" : "Ask about this project…")
-        // A turn just ended: send whatever was typed while it was running.
-        if !busy, !awaitingApproval { flushQueuedMessage() }
+            : (busy ? "Working. \u{21A9} queues a message, \u{2318}\u{21A9} sends it now…" : "Ask about this project…")
+        // A turn just ended: the next queued message goes, or the queue pauses.
+        turnMayHaveEnded()
     }
 
-    /// One queued message, not a queue.
-    ///
-    /// Deliberately: a backlog of messages fired blind at an agent whose earlier answers the
-    /// user hasn't read is worse than losing the surplus. Typing a second message replaces the
-    /// first, which is what "I've thought about it more" almost always means.
-    private var queuedMessage: (text: String, attachments: [AgentImageAttachment])?
+    // MARK: - Queue (step 5)
+
+    /// Messages typed while the agent works: one goes as each turn finishes; a Stop or an error
+    /// pauses them (MessageQueue).
+    private var queue = MessageQueue()
+    /// A message to send once the turn stops: steered at an agent that can't take it mid-turn.
+    private var sendAfterStop: MessageQueue.Item?
+    /// The phase last looked at, so a turn's end is acted on once.
+    private var queuePhase: AgentRunPhase = .idle
+
+    private func clearQueue() {
+        queue = MessageQueue()
+        sendAfterStop = nil
+        queuePhase = runner?.phase ?? .idle
+        if isViewLoaded { refreshQueue() }
+    }
 
     private func enqueue(_ text: String, attachments: [AgentImageAttachment]) {
-        queuedMessage = (text, attachments)
-        refreshQueuedMessageChip()
+        queue.add(text, attachments: attachments)
+        refreshQueue()
     }
 
-    private func flushQueuedMessage() {
-        guard let queued = queuedMessage, let runner, runner.isReadyToSend else { return }
-        queuedMessage = nil
-        refreshQueuedMessageChip()
-        runner.send(queued.text, attachments: queued.attachments)
-    }
-
-    /// Shows the queued message where the user can see and undo it.
-    ///
-    /// The first version only printed a transcript notice, which is the wrong shape twice over:
-    /// a queued message is *pending state*, not a historical event, and a notice can't be
-    /// edited or cancelled. Clicking the chip puts the text back in the composer — the only
-    /// honest way to offer editing, since the queue holds one message and editing it is
-    /// indistinguishable from re-queuing it.
-    private func refreshQueuedMessageChip() {
-        guard let queued = queuedMessage else {
-            queuedChip.isHidden = true
-            queuedChipGlass.isHidden = true
-            return
+    /// On every phase change: a turn that just ended sends what was waiting for it.
+    private func turnMayHaveEnded() {
+        guard let runner else { return }
+        let phase = runner.phase
+        let wasRunning = queuePhase.isBusy || queuePhase == .awaitingApproval
+        queuePhase = phase
+        guard wasRunning, !phase.isBusy, phase != .awaitingApproval else { return }
+        if let pending = sendAfterStop {
+            sendAfterStop = nil
+            runner.send(pending.text, attachments: pending.attachments)
+        } else if let next = queue.next(afterTurnEndedIn: phase) {
+            runner.send(next.text, attachments: next.attachments)
         }
-        let oneLine = queued.text
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespaces)
-        let preview = oneLine.count > 60 ? String(oneLine.prefix(60)) + "…" : oneLine
-        let attachmentNote = queued.attachments.isEmpty
-            ? ""
-            : " (+\(queued.attachments.count) image\(queued.attachments.count == 1 ? "" : "s"))"
-        queuedChip.setLabel("Queued: \(preview)\(attachmentNote)", tint: .secondaryLabelColor)
-        queuedChip.toolTip = "Click to edit. Puts this back in the composer"
-        queuedChip.isHidden = false
-        queuedChipGlass.isHidden = false
-        DS.Motion.appear(queuedChip)
+        refreshQueue()
     }
 
-    /// Returns the queued message to the composer for editing, which also cancels the send.
-    private func editQueuedMessage() {
-        guard let queued = queuedMessage else { return }
-        queuedMessage = nil
-        refreshQueuedMessageChip()
+    /// ⌘Return: into the running turn, when the agent takes that (Claude Code does); else the
+    /// turn stops and it's sent then. Idle, it's an ordinary send.
+    private func steerTapped() {
+        guard let runner else { return }
+        let text = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard runner.phase.isBusy || runner.phase == .awaitingApproval else { return composerActionTapped() }
+        guard !text.isEmpty else { return }
+        composer.clear()
+        steer(MessageQueue.Item(text: takingReplyQuote(text), attachments: composer.attachmentPayloads()))
+    }
+
+    private func steer(_ item: MessageQueue.Item) {
+        guard let runner else { return }
+        if let acp = runner as? ACPHarness, acp.canSteer, item.attachments.isEmpty {
+            acp.steer(item.text)
+        } else {
+            sendAfterStop = item
+            runner.stop()
+        }
+    }
+
+    private func sendQueuedNow(_ id: UUID) {
+        guard let runner, let item = queue.take(id) else { return }
+        if runner.phase.isBusy || runner.phase == .awaitingApproval { steer(item) } else { runner.send(item.text, attachments: item.attachments) }
+        refreshQueue()
+    }
+
+    /// Back in the composer, out of the queue.
+    private func editQueued(_ id: UUID) {
+        guard let item = queue.take(id) else { return }
+        refreshQueue()
         composer.focus()
-        composer.insertText(queued.text)
+        composer.insertText(item.text)
+    }
+
+    private func resumeQueue() {
+        guard let runner else { return }
+        if runner.phase.isBusy || runner.phase == .awaitingApproval {
+            // Another turn is running: the queue goes on when it finishes.
+            queue.unpause()
+        } else if let next = queue.resume() {
+            runner.send(next.text, attachments: next.attachments)
+        }
+        refreshQueue()
+    }
+
+    private func refreshQueue() {
+        guard editingTurnId == nil else { return }
+        let wasHidden = queueStrip.isHidden
+        queueStrip.show(queue)
+        if wasHidden, !queueStrip.isHidden { DS.Motion.appear(queueStrip) }
+        view.needsLayout = true
+    }
+
+    /// The queue as shown, for UI tests: "paused" first when it is, then each message.
+    var queueForTesting: String { (queue.isPaused ? ["paused"] : []) .joined() + queue.items.map { "\n" + $0.text }.joined() }
+    func resumeQueueForTesting() { resumeQueue() }
+    func steerForTesting(_ text: String) {
+        composer.clear()
+        composer.insertText(text)
+        steerTapped()
     }
 
     @objc private func textScaleChanged() {
@@ -1984,9 +2030,6 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     var transcriptScrollView: NSScrollView { transcriptScroll }
 
     private func renderFull() {
-        // A message queued against the conversation being replaced has nowhere to go.
-        queuedMessage = nil
-        refreshQueuedMessageChip()
         // Pending flushes index into the entry list being replaced. Carrying them across a
         // track switch or a reset made the next flush call setBody(streaming:) against a
         // different conversation's entries — stripping markdown, code blocks, and file links
@@ -4238,6 +4281,17 @@ private final class ComposerTextView: NSTextView {
     /// Handles images pasted or dropped into the field; returns true when consumed. Set by
     /// ComposerView, which owns the attachment strip.
     var onImagesDropped: (([NSImage]) -> Bool)?
+    /// ⌘Return, while this field has the keyboard (step 5: steer).
+    var onCommandReturn: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, [36, 76].contains(event.keyCode),
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, let onCommandReturn {
+            onCommandReturn()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     private static func imageURLs(on pasteboard: NSPasteboard) -> [URL] {
         let options: [NSPasteboard.ReadingOptionKey: Any] = [
@@ -4474,6 +4528,8 @@ private final class ComposerView: NSView, NSTextViewDelegate {
     /// by the owner, which knows what the commands mean.
     var slashCandidates: ((String) -> [SuggestionItem])?
     var onSlashCommand: ((String) -> Void)?
+    /// ⌘Return: into the running turn (step 5).
+    var onSteer: (() -> Void)? { didSet { textView.onCommandReturn = onSteer } }
     /// What a command's arguments are, shown after `/name ` until something is typed.
     var slashHint: ((String) -> String?)?
 
@@ -5441,7 +5497,7 @@ extension ThinkWorkspaceViewController: StageChromeProviding {
         if !docked {
             for group in [changesGroup, sessionGroup] where group.superview !== view {
                 group.removeFromSuperview()
-                view.addSubview(group, positioned: .below, relativeTo: queuedChipGlass)
+                view.addSubview(group, positioned: .below, relativeTo: queueStrip)
             }
         }
         NSLayoutConstraint.deactivate(undockedPillConstraints + [editingChipLeading])

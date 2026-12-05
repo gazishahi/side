@@ -27,8 +27,22 @@ source = "".join("let value%d = compute(%d)\n" % (i, i) for i in range(40))
 turn = 0
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method")
-    if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}})
+    if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "_meta": {"steering": {"supported": True}}}})
     elif meth == "session/new": send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "c"}})
+    elif meth == "session/prompt" and "WAIT" in "".join(b.get("text", "") for b in m["params"].get("prompt", [])):
+        # A turn that runs until it's steered (it answers, then ends) or cancelled.
+        waiting = m["id"]
+        up({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}})
+    elif meth == "_session/steering":
+        said = "".join(b.get("text", "") for b in m["params"].get("prompt", []))
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": "injected"}})
+        up({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "heard " + said}})
+        send({"jsonrpc": "2.0", "id": waiting, "result": {"stopReason": "end_turn"}})
+    elif meth == "session/cancel":
+        send({"jsonrpc": "2.0", "id": waiting, "result": {"stopReason": "cancelled"}})
+    elif meth == "session/prompt" and "QUICK" in "".join(b.get("text", "") for b in m["params"].get("prompt", [])):
+        up({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "quick: " + "".join(b.get("text", "") for b in m["params"]["prompt"])}})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
     elif meth == "session/prompt" and "PERMIT" in "".join(b.get("text", "") for b in m["params"].get("prompt", [])):
         # Asks before an edit, and says what it was told.
         asking = m["id"]
@@ -136,6 +150,50 @@ for line in sys.stdin:
         XCTAssertTrue(think.permissionKeyForTesting("escape"))
         waitUntil(30) { harness.phase == .finishedTurn }
         XCTAssertEqual(told(), "told no")
+    }
+
+    /// Step 5: ⌘Return puts a message into the running turn, which answers it under it; Return
+    /// queues; a Stop pauses the queue, and Resume sends it.
+    func testSteeringQueueingAndAStoppedQueue() throws {
+        DefaultAgent.chosenId = agent.id
+        defer { DefaultAgent.chosenId = nil }
+        let track = try makeTrack()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let think = ThinkWorkspaceViewController()
+        window.contentViewController = think
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        let harness = context.runnerManager.runner(forTrackKey: track.branchName)
+        let said = { harness.entries.compactMap { entry -> String? in
+            switch entry.kind {
+            case .userText(let t): return "you: " + t
+            case .assistantText(let t): return t
+            default: return nil
+            }
+        } }
+
+        harness.send("WAIT one")
+        waitUntil(30) { said().last == "working" }
+        think.steerForTesting("also this QUICK")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        XCTAssertEqual(said(), ["you: WAIT one", "working", "you: also this QUICK", "heard also this QUICK"], "steered into the turn, answered under it")
+
+        harness.send("WAIT two")
+        waitUntil(30) { said().last == "working" }
+        think.sendAsTyped("first QUICK")
+        think.sendAsTyped("second QUICK")
+        XCTAssertEqual(think.queueForTesting, "\nfirst QUICK\nsecond QUICK")
+        think.reloadForTrackSwitch(trackKey: track.branchName)
+        XCTAssertEqual(think.queueForTesting, "\nfirst QUICK\nsecond QUICK", "reattached to the same conversation: the queue stays")
+        harness.stop()
+        waitUntil(30) { harness.phase == .idle }
+        waitUntil(0.5) { false }
+        XCTAssertEqual(think.queueForTesting, "paused\nfirst QUICK\nsecond QUICK", "a Stop sends nothing")
+        think.resumeQueueForTesting()
+        waitUntil(30) { said().last == "quick: second QUICK" }
+        XCTAssertEqual(said().suffix(4), ["you: first QUICK", "quick: first QUICK", "you: second QUICK", "quick: second QUICK"], "resumed: one a turn, in order")
+        XCTAssertEqual(think.queueForTesting, "")
     }
 
     func testHeronIsRetiredReadOnlyAndCarriedOnByTheDefaultAgent() throws {

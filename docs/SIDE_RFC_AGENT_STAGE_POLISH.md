@@ -174,3 +174,12 @@ Taken by the owner, 2026-12-04:
   allow once (else always), Escape reject once (else always), any modifier or other key passes.
   The card says so ("↩ Allow   esc Reject") until it's answered. Thinking stays as it was:
   folded in its group, its header saying "Thinking 3s" while it streams (the owner's call).
+- **Step 5, queue and steer (2026-12-04).** The owner chose a real queue over the single
+  queued message, and steering for ⌘Return. Claude Code's adapter (claude-agent-acp 0.114)
+  supports steering: it advertises `_meta.steering.supported` and takes `_session/steering`
+  (`idleBehavior: promptRequired`), injecting the message into the running turn; the turn ends
+  once it's answered. `ACPHarness.steer`; an agent without it is stopped and the message sent
+  then. `MessageQueue`: Return while the agent works adds a message; each clean turn end sends
+  the next; a Stop or an error pauses it ("Paused after the turn stopped", Resume). The strip
+  above the composer has Send Now (steers), Edit (back to the composer) and Remove per message,
+  three shown. Moving to another conversation empties it; reattaching to the same one doesn't.
