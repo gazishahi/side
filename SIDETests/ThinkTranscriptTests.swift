@@ -899,3 +899,28 @@ final class ReplyTypographyTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(style?.paragraphSpacing ?? 0, 6, "a list keeps its distance from what follows")
     }
 }
+
+/// The agent picker's model list. OpenCode offers every model of every provider it knows, and the
+/// list grew the popover past the top of the screen, taking the header's Change out of reach
+/// (the owner, 2026-12-07).
+@MainActor
+final class AgentPickerModelListTests: XCTestCase {
+    private func tiles(_ count: Int) -> [ModelTile] {
+        (0..<count).map { ModelTile(mark: NSImage(), name: "provider/model-\($0)", detail: "A model", chosen: $0 == count - 1) }
+    }
+
+    func testALongModelListScrollsWithinACappedHeight() throws {
+        let list = AgentSessionSettingsViewController.modelList(tiles(80), width: 300)
+        list.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(list.fittingSize.height, AgentSessionSettingsViewController.modelListMaxHeight)
+        let scroll = try XCTUnwrap(list.subviews.compactMap { $0 as? NSScrollView }.first)
+        XCTAssertGreaterThan(scroll.documentView?.fittingSize.height ?? 0, scroll.frame.height, "the rest of the models are a scroll away")
+    }
+
+    func testAShortModelListIsItsFullHeight() {
+        let three = tiles(3)
+        let list = AgentSessionSettingsViewController.modelList(three, width: 300)
+        list.layoutSubtreeIfNeeded()
+        XCTAssertEqual(list.fittingSize.height, three.reduce(0) { $0 + $1.fittingSize.height } + 2 * DS.Spacing.xxs, accuracy: 1)
+    }
+}

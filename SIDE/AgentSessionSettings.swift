@@ -283,26 +283,16 @@ final class AgentSessionSettingsViewController: NSViewController {
         // Models: a tile each, the current one chosen.
         for (index, option) in options.enumerated() where option.category == .model {
             add(label(option.name, font: DS.Text.caption(.semibold), color: .secondaryLabelColor), after: DS.Spacing.xs)
-            let tiles = NSStackView()
-            tiles.orientation = .vertical
-            tiles.spacing = DS.Spacing.xxs
-            for choice in option.choices {
+            let tiles = option.choices.map { choice -> ModelTile in
                 let tile = ModelTile(mark: AgentLogo.glyph(for: agent?.id, size: 16) ?? AgentLogo.tile(for: agent?.id, name: name, size: 16), name: choice.name, detail: choice.detail, chosen: choice.value == option.current)
                 tile.onPress = { [weak self] in self?.choose(optionAt: index, value: choice.value) }
-                tiles.addArrangedSubview(tile)
-                tile.widthAnchor.constraint(equalTo: tiles.widthAnchor).isActive = true
+                return tile
             }
-            // The tiles' tint reaches past the column so their marks line up with the text.
-            let holder = NSView()
-            holder.translatesAutoresizingMaskIntoConstraints = false
-            tiles.translatesAutoresizingMaskIntoConstraints = false
-            holder.addSubview(tiles)
-            NSLayoutConstraint.activate([
-                tiles.topAnchor.constraint(equalTo: holder.topAnchor), tiles.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
-                tiles.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: -DS.Spacing.l),
-                tiles.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: DS.Spacing.l),
-            ])
-            add(holder, after: DS.Spacing.xl)
+            add(Self.modelList(tiles, width: inner), after: DS.Spacing.xl)
+            // A long list opens at the chosen model, once it's laid out.
+            if let chosen = zip(option.choices, tiles).first(where: { $0.0.value == option.current })?.1 {
+                DispatchQueue.main.async { chosen.scrollToVisible(chosen.bounds) }
+            }
         }
 
         // The other settings: a segmented row when the choices are few and short, else a menu.
@@ -386,6 +376,12 @@ final class AgentSessionSettingsViewController: NSViewController {
                 line.spacing = DS.Spacing.xs
                 facts.append(("Session", line))
             }
+            // Claude Code's Remote Control, said as the session opened (not as a reply).
+            if (harness as? ACPHarness)?.remoteControl == true {
+                let on = label("On", font: DS.Text.caption(), color: .secondaryLabelColor)
+                on.toolTip = "Continue this session from claude.ai/code or the Claude app."
+                facts.append(("Remote Control", on))
+            }
         }
         if let folder {
             let value = label((folder as NSString).abbreviatingWithTildeInPath, font: DS.Text.caption(), color: .secondaryLabelColor)
@@ -410,6 +406,48 @@ final class AgentSessionSettingsViewController: NSViewController {
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .leading
         add(grid)
+    }
+
+    /// The tallest the model list grows: about seven models. OpenCode offers every model of every
+    /// provider it knows, and an uncapped list grew the popover past the top of the screen, the
+    /// header's Change out of reach (the owner, 2026-12-07). A longer list scrolls.
+    static let modelListMaxHeight: CGFloat = 300
+
+    /// The model tiles in a column `width` wide, scrolling past `modelListMaxHeight`. Their tint
+    /// reaches past the column so their marks line up with the text.
+    static func modelList(_ tiles: [NSView], width: CGFloat) -> NSView {
+        let stack = NSStackView(views: tiles)
+        stack.orientation = .vertical
+        stack.spacing = DS.Spacing.xxs
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        for tile in tiles { tile.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.verticalScrollElasticity = .none
+        scroll.documentView = stack
+        let clip = scroll.contentView
+        let holder = NSView()
+        holder.translatesAutoresizingMaskIntoConstraints = false
+        holder.addSubview(scroll)
+        // Its own height up to the cap (the cap wins).
+        let natural = scroll.heightAnchor.constraint(equalTo: stack.heightAnchor)
+        natural.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            holder.widthAnchor.constraint(equalToConstant: width),
+            scroll.topAnchor.constraint(equalTo: holder.topAnchor), scroll.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: -DS.Spacing.l),
+            scroll.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: DS.Spacing.l),
+            stack.topAnchor.constraint(equalTo: clip.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+            scroll.heightAnchor.constraint(lessThanOrEqualToConstant: modelListMaxHeight),
+            natural,
+        ])
+        return holder
     }
 
     /// Change: every agent, its mark beside its name.

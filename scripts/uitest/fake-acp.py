@@ -26,6 +26,9 @@ options = [{"id": "model", "name": "Model", "category": "model", "type": "select
                         {"value": "auto", "name": "Auto", "description": "Edits and runs without asking"}]},
            {"id": "effort", "name": "Effort", "category": "effort", "type": "select", "currentValue": "medium",
             "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]}]
+# FAKE_ACP_MODELS=n: n more models, as OpenCode lists every provider's (the picker's list scrolls).
+for n in range(int(os.environ.get("FAKE_ACP_MODELS", "0"))):
+    options[0]["options"].append({"value": f"provider-{n // 8}/model-{n}", "name": f"provider-{n // 8}/model-{n}", "description": "A provider's model"})
 count = [0]
 folders = {}
 asking = [None]
@@ -73,6 +76,9 @@ for line in sys.stdin:
         sid = "agent-%d-%d" % (os.getpid(), count[0])
         folders[sid] = p.get("cwd")
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": sid, "configOptions": options}})
+        # FAKE_ACP_REMOTE_CONTROL=1: as Claude Code with Remote Control on, outside any turn.
+        if os.environ.get("FAKE_ACP_REMOTE_CONTROL"):
+            text(sid, "agent_message_chunk", "Remote Control connected: Continue this session from claude.ai/code or the Claude mobile app")
         # Claude Code's own commands, as claude-agent-acp lists them once a session is open.
         up(sid, {"sessionUpdate": "available_commands_update", "availableCommands": [
             {"name": "compact", "description": "Clear conversation history but keep a summary in context", "input": {"hint": "<optional custom summarization instructions>"}},
