@@ -43,7 +43,7 @@ for line in sys.stdin:
         continue
     if "id" not in m or meth is None: continue
     if meth == "initialize":
-        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "close": {}}}, "_meta": {"steering": {"supported": True}}}})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "close": {}}, "promptCapabilities": {"image": True}}, "_meta": {"steering": {"supported": True}}}})
     elif meth == "session/new":
         count[0] += 1
         sid = "agent-%d-%d" % (os.getpid(), count[0])
@@ -79,6 +79,11 @@ for line in sys.stdin:
     elif meth == "session/prompt":
         sid = p["sessionId"]
         said = "".join(block.get("text", "") for block in p.get("prompt", []))
+        images = [b for b in p.get("prompt", []) if b.get("type") == "image"]
+        if images:
+            text(sid, "agent_message_chunk", "Saw %d image%s: %s." % (len(images), "" if len(images) == 1 else "s", ", ".join(b["mimeType"] for b in images)))
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if "FAIL" in said:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "The stand-in failed on purpose."}})
             continue
@@ -104,8 +109,10 @@ for line in sys.stdin:
             for i in range(8):
                 time.sleep(0.25)
                 up(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "_meta": {"terminal_output_delta": {"data": "Test Case %d passed\n" % i}}})
-            up(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "_meta": {"terminal_exit": {"exit_code": 0}}})
-            text(sid, "agent_message_chunk", "All eight tests pass.")
+            # BADCMD: the command exits 1.
+            bad = "BADCMD" in said
+            up(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed" if bad else "completed", "_meta": {"terminal_exit": {"exit_code": 1 if bad else 0}}})
+            text(sid, "agent_message_chunk", "One test fails." if bad else "All eight tests pass.")
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         if "STEADY" in said:

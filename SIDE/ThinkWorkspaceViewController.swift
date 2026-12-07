@@ -188,6 +188,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     var sendReplacementForTesting: String? { composer.sendReplacementForTesting }
     var suggestionsForTesting: String { plusMenu.isVisible ? plusMenu.rowsForTesting : composer.suggestionsForTesting }
     func composerTypeForTesting(_ text: String) { composer.typeForTesting(text) }
+    func composerAttachForTesting(_ path: String) { NSImage(contentsOfFile: path).map(composer.addImageAttachment) }
     func menuKeyForTesting(_ key: String) {
         guard plusMenu.isVisible else { return composer.menuKeyForTesting(key) }
         switch key {
@@ -1850,6 +1851,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         let first = block.entries.first.flatMap { entries.indices.contains($0) ? entries[$0] : nil }
         let group = WorkGroupView(startedAt: first?.createdAt ?? Date())
+        group.failures = { [weak self, weak block] in
+            guard let entries = self?.runner?.entries, let block else { return 0 }
+            return block.entries.filter { entries.indices.contains($0) && Self.isFailedStep(entries[$0].kind) }.count
+        }
         for index in block.entries where entries.indices.contains(index) {
             addLazyLine(entries[index], index: index, to: group)
         }
@@ -1857,6 +1862,17 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         group.setExpandedWithoutAnimation(block.expanded)
         group.onToggle = { [weak block] open in block?.expanded = open }
         return group
+    }
+
+    /// A line that went wrong: a command that failed, a tool the agent reported failed, a tool
+    /// result that's an error. A stopped command didn't fail; the turn ended under it.
+    private static func isFailedStep(_ kind: RunTranscriptEntry.Kind) -> Bool {
+        switch kind {
+        case .agentCommand(let command): if case .failed = command.state { return true } else { return false }
+        case .agentTool(let tool): return tool.status == .failed
+        case .toolResult(_, let isError): return isError
+        default: return false
+        }
     }
 
     /// The turn is over: each command it ran, shown on its own while it ran, goes into the
@@ -2180,6 +2196,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             guard let index = block.entries.first, entries.indices.contains(index) else { return "?" }
             switch entries[index].kind {
             case .userText: return "user"
+            case .userImage: return "image"
+            case .meta: return "meta"
             case .assistantText: return "text"
             case .agentCommand(let command): return command.isRunning ? "command running" : "command"
             default: return "other"
@@ -3743,6 +3761,17 @@ final class WorkGroupView: NSView {
         return "\(seconds / 60)m \(seconds % 60)s"
     }
 
+    /// How many of its lines failed, asked each time the header is drawn: a line's status
+    /// changes after it's added (a read fails, a command exits 1).
+    var failures: () -> Int = { 0 } { didSet { refreshHeader() } }
+
+    /// The failure count's color, if one is shown.
+    var failureColorForTesting: NSColor? {
+        let title = titleLabel.attributedStringValue
+        guard title.length > 0 else { return nil }
+        return title.attribute(.foregroundColor, at: title.length - 1, effectiveRange: nil) as? NSColor == .systemRed ? .systemRed : nil
+    }
+
     private func refreshHeader() {
         // Always stated: an earlier version hid the elapsed time whenever the work took under a
         // second, which is most of them, so in practice it never appeared.
@@ -3762,6 +3791,13 @@ final class WorkGroupView: NSView {
                 ? (elapsed.map { "Worked for \($0) · \(steps)" } ?? "Worked · \(steps)")
                 : (elapsed.map { "Working \($0) · \(steps)" } ?? "Working · \(steps)")
         }
+        // Folded, a failure still shows, in red, as Claude Code does (the owner, 2026-12-06).
+        let failed = failures()
+        let title = NSMutableAttributedString(string: titleLabel.stringValue, attributes: [.font: DS.Text.caption(.medium), .foregroundColor: NSColor.secondaryLabelColor])
+        if failed > 0 {
+            title.append(NSAttributedString(string: " · \(failed) failed", attributes: [.font: DS.Text.caption(.medium), .foregroundColor: NSColor.systemRed]))
+        }
+        titleLabel.attributedStringValue = title
         // On the header element — the disclosure VoiceOver lands on — and on the group too, which
         // stays a plain container (not an element) so its lines remain reachable underneath.
         headerRow.setAccessibilityLabel(titleLabel.stringValue)

@@ -259,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command.hasPrefix("think-track ") { shell.thinkTrackForTesting(agentId: String(command.dropFirst(12))) }
                     if command.hasPrefix("think-send ") { shell.thinkSendForTesting(String(command.dropFirst(11))) }
                     if command.hasPrefix("think-type ") { shell.thinkTypeForTesting(String(command.dropFirst(11))) }
+                    if command.hasPrefix("think-attach ") { shell.thinkAttachForTesting(String(command.dropFirst(13))) }
                     if command.hasPrefix("think-steer ") { shell.thinkSteerForTesting(String(command.dropFirst(12))) }
                     if command == "agent-queue-dump" { FileHandle.standardError.write(Data("[queue]\n\(shell.queueForTesting)\n[queue-end]\n".utf8)) }
                     if command.hasPrefix("menu-key ") { shell.menuKeyForTesting(String(command.dropFirst(9))) }

@@ -119,7 +119,7 @@ enum ToolLines {
         for part in parts {
             switch part {
             case .text(let text, let role):
-                let color: NSColor = role == .problem ? .systemOrange : role == .quiet ? .tertiaryLabelColor : .secondaryLabelColor
+                let color: NSColor = role == .problem ? .systemRed : role == .quiet ? .tertiaryLabelColor : .secondaryLabelColor
                 result.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
             case .file(let shown, let target):
                 var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor]

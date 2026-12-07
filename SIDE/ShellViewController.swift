@@ -1269,6 +1269,7 @@ final class ShellViewController: NSViewController {
     func thinkSendForTesting(_ text: String) { thinkVC.sendAsTyped(text) }
     /// UI testing: typed into the Agent composer, and its suggestion menu's rows and keys.
     func thinkTypeForTesting(_ text: String) { thinkVC.composerTypeForTesting(text) }
+    func thinkAttachForTesting(_ path: String) { thinkVC.composerAttachForTesting(path) }
     func thinkSteerForTesting(_ text: String) { thinkVC.steerForTesting(text) }
     var queueForTesting: String { thinkVC.queueForTesting }
     var suggestionsForTesting: String { thinkVC.suggestionsForTesting }

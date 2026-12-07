@@ -671,6 +671,10 @@ for line in sys.stdin:
         // The turn over, the commands are folded into the "Worked for…" group (2026-12-05):
         // none on show until it's opened, and then each says how it ended.
         XCTAssertTrue(think.view.allDescendants(of: CommandProposalView.self).isEmpty, "folded away")
+        // Folded, a failure still shows: the header says so, in red (the owner, 2026-12-06).
+        let header = try XCTUnwrap(think.view.firstDescendant(of: WorkGroupView.self))
+        XCTAssertTrue(header.accessibilityLabel()?.hasSuffix("· 1 failed") == true, header.accessibilityLabel() ?? "")
+        XCTAssertEqual(header.failureColorForTesting, .systemRed)
         think.expandWorkGroupsForTesting()
         waitUntil(0.3) { false }
         let cards = think.view.allDescendants(of: CommandProposalView.self)

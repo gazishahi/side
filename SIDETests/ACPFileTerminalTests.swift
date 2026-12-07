@@ -44,7 +44,7 @@ final class ACPFileTerminalTests: XCTestCase {
 
     private var remembered: [String: String] = [:]
 
-    private func harness(autonomy: AgentAutonomy = .manual) throws -> ACPHarness {
+    private func harness(autonomy: AgentAutonomy = .manual, takesImages: Bool = true) throws -> ACPHarness {
         let python = URL(fileURLWithPath: "/usr/bin/python3")
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: python.path), "needs python3 for the mock agent")
         let script = FileManager.default.temporaryDirectory.appendingPathComponent("mock-acp3-\(UUID().uuidString).py")
@@ -57,7 +57,7 @@ final class ACPFileTerminalTests: XCTestCase {
         var mode = AgentMode.default
         mode.autonomy = autonomy
         return ACPHarness(trackKey: "t", agent: agent,
-                          launchProvider: { ACPLaunch(executable: python, arguments: [script.path], environment: ProcessInfo.processInfo.environment) },
+                          launchProvider: { ACPLaunch(executable: python, arguments: [script.path], environment: ProcessInfo.processInfo.environment.merging(takesImages ? [:] : ["MOCK_NO_IMAGES": "1"]) { $1 }) },
                           rootProvider: { root }, bridgeProvider: { bridge }, modeProvider: { mode },
                           sessionStore: store, terminalHost: { [unowned self] in self.broker },
                           preferredOptions: { [unowned self] in self.remembered },
@@ -192,6 +192,59 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertTrue(said.contains("R2:bravoR3"), "one line via line/limit: \(said)")
         XCTAssertTrue(said.contains("R3:ERR Refused: that path is outside"), said)
         XCTAssertTrue(said.contains("R4:ERR Refused: Side's own state"), said)
+    }
+
+    /// A picture attached in the composer reaches the agent as an ACP image block, ahead of the
+    /// text, and shows in the transcript; one sent alone is a message too. An agent that can't
+    /// take pictures gets the text, and the transcript says what was left out.
+    func testAttachedImagesReachTheAgent() throws {
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4])
+        let image = AgentImageAttachment(mediaType: "image/png", base64: png.base64EncodedString())
+        func turn(_ h: ACPHarness, _ text: String, _ images: [AgentImageAttachment]) -> [RunTranscriptEntry.Kind] {
+            let before = h.entries.count
+            let done = expectation(description: "turn")
+            done.assertForOverFulfill = false
+            // Finished once it has started: the last turn's end still stands as this one's message goes in.
+            var started = false
+            h.addObserver { _ in
+                if h.phase.isBusy { started = true }
+                if started, h.phase == .finishedTurn || h.phase == .blocked(.failed) { done.fulfill() }
+            }
+            h.send(text, attachments: images)
+            wait(for: [done], timeout: 30)
+            return h.entries.dropFirst(before).map(\.kind)
+        }
+        func said(_ kinds: [RunTranscriptEntry.Kind]) -> String { kinds.compactMap { if case .assistantText(let t) = $0 { return t } else { return nil } }.joined() }
+        func images(_ kinds: [RunTranscriptEntry.Kind]) -> [Data] { kinds.compactMap { if case .userImage(let d) = $0 { return d } else { return nil } } }
+
+        let h = try harness()
+        let both = turn(h, "images \(root.path)", [image, image])
+        XCTAssertEqual(said(both), "image:image/png:12,image:image/png:12,text")
+        XCTAssertEqual(images(both), [png, png], "shown in the transcript")
+        let alone = turn(h, "", [image])
+        XCTAssertEqual(said(alone), "image:image/png:12", "a picture alone is sent")
+        h.teardown()
+
+        // Kept in Side's record: reopened, each picture is back after its message.
+        let reopened = try harness()
+        let kinds = reopened.entries.map(\.kind)
+        XCTAssertEqual(images(kinds), [png, png, png], "the pictures come back")
+        let order = kinds.compactMap { kind -> String? in
+            switch kind {
+            case .userText: return "user"
+            case .userImage: return "image"
+            case .assistantText: return "text"
+            default: return nil
+            }
+        }
+        XCTAssertEqual(order, ["user", "image", "image", "text", "image", "text"])
+        reopened.teardown()
+
+        let blind = try harness(takesImages: false)
+        defer { blind.teardown() }
+        let dropped = turn(blind, "images \(root.path)", [image])
+        XCTAssertEqual(said(dropped), "text")
+        XCTAssertTrue(dropped.contains { if case .meta(let t) = $0 { return t == "Mock doesn't take images: sent without the image." } else { return false } }, "\(dropped)")
     }
 
     /// D9: allowed on the agent's own card → no second card. The turn's checkpoint holds the
@@ -658,7 +711,8 @@ def res(m, key):
     return ("ERR " + m["error"]["message"]) if "error" in m else m["result"].get(key, "ok")
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
-    if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}}}}})
+    if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}},
+                                       "promptCapabilities": {"image": "MOCK_NO_IMAGES" not in os.environ}}}})
     elif meth == "session/new":
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s", "configOptions": options()}})
         # Claude Code with Remote Control on says so as a message as each session opens, outside any turn.
@@ -703,9 +757,13 @@ for line in sys.stdin:
         state[p["configId"]] = p["value"]
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": options()}})
     elif meth == "session/prompt":
-        scenario, root = p["prompt"][0]["text"].split(" ", 1)
+        texts = [b["text"] for b in p["prompt"] if b["type"] == "text"]
+        scenario, root = (texts[0].split(" ", 1) if texts else ("images", ""))
         f = lambda n: os.path.join(root, n)
-        if scenario == "read":
+        if scenario == "images":
+            # What came: each block's type (an image's with its type and size), in order.
+            say(",".join(b["type"] + (":" + b["mimeType"] + ":" + str(len(b["data"])) if b["type"] == "image" else "") for b in p["prompt"]))
+        elif scenario == "read":
             say("R1:" + res(call("fs/read_text_file", {"sessionId": "s", "path": f("a.txt")}), "content"))
             say("R2:" + res(call("fs/read_text_file", {"sessionId": "s", "path": f("b.txt"), "line": 1, "limit": 1}), "content"))
             say("R3:" + res(call("fs/read_text_file", {"sessionId": "s", "path": "/etc/hosts"}), "content"))

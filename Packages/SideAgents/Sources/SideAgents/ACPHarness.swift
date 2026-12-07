@@ -306,7 +306,8 @@ public final class ACPHarness: Harness {
 
     public func send(_ text: String, attachments: [AgentImageAttachment]) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !phase.isBusy else { return }
+        // A picture on its own is a message too.
+        guard !trimmed.isEmpty || !attachments.isEmpty, !phase.isBusy else { return }
         // The monthly budget stops outside agents too (2026-09-30 audit, H11: they kept spending
         // after Heron stopped). Their own spend can't be priced, which the message says.
         if case .exceeded(let spent, let limit) = UsageBudget.status() {
@@ -316,13 +317,14 @@ public final class ACPHarness: Harness {
             setPhase(.blocked(.budgetReached))
             return
         }
-        append(.userText(trimmed))
+        if !trimmed.isEmpty { append(.userText(trimmed)) }
+        for image in attachments { if let data = Data(base64Encoded: image.base64) { append(.userImage(data)) } }
         retryIndex = nil
         persistNewEntries()
         streamingIndex = nil
         thinkingIndex = nil
         setPhase(.streaming)
-        turnPrompt = trimmed
+        turnPrompt = trimmed.isEmpty ? "Image" : trimmed
         turnTouched = []
         turnCommands = []
         turnStartedAt = Date()
@@ -338,7 +340,7 @@ public final class ACPHarness: Harness {
                     self.turnBaseline = baseline ?? []
                     self.turnBaselineUnknown = baseline == nil
                     self.withSession { [weak self] sessionId in
-                        self?.prompt(trimmed, sessionId: sessionId)
+                        self?.prompt(trimmed, images: attachments, sessionId: sessionId)
                     }
                 }
             }
@@ -378,11 +380,27 @@ public final class ACPHarness: Harness {
         }
     }
 
-    private func prompt(_ text: String, sessionId: String) {
+    /// The agent takes pictures in a prompt (`agentCapabilities.promptCapabilities.image`).
+    public private(set) var takesImages = false
+
+    /// The prompt's content blocks: ACP image blocks (base64 and its type), then the text.
+    static func promptBlocks(_ text: String, images: [AgentImageAttachment]) -> [[String: Any]] {
+        images.map { ["type": "image", "data": $0.base64, "mimeType": $0.mediaType] }
+            + (text.isEmpty ? [] : [["type": "text", "text": text]])
+    }
+
+    private func prompt(_ text: String, images: [AgentImageAttachment] = [], sessionId: String) {
+        // An agent that can't take pictures gets the text, and the transcript says what was left out.
+        var images = images
+        if !images.isEmpty, !takesImages {
+            append(.meta("\(agent.displayName) doesn't take images: sent without \(images.count == 1 ? "the image" : "the \(images.count) images")."))
+            images = []
+            guard !text.isEmpty else { return finishTurn(stopReason: "end_turn") }
+        }
         armStallTimer()
         connection?.request("session/prompt", params: [
             "sessionId": sessionId,
-            "prompt": [["type": "text", "text": text]],
+            "prompt": Self.promptBlocks(text, images: images),
         ]) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -565,6 +583,7 @@ public final class ACPHarness: Harness {
                 self.agentCanLoadSession = (capabilities?["loadSession"] as? Bool) ?? false
                 self.agentCanListSessions = (capabilities?["sessionCapabilities"] as? [String: Any])?["list"] != nil
                 self.agentTakesHTTPTools = ((capabilities?["mcpCapabilities"] as? [String: Any])?["http"] as? Bool) ?? false
+                self.takesImages = ((capabilities?["promptCapabilities"] as? [String: Any])?["image"] as? Bool) ?? false
                 // The ACP steering extension, advertised in the top-level `_meta`.
                 self.canSteer = (((value as? [String: Any])?["_meta"] as? [String: Any])?["steering"] as? [String: Any])?["supported"] as? Bool ?? false
                 self.signInIfAsked(methods: methods, on: connection) { [weak self] in self?.openSession(on: connection) }

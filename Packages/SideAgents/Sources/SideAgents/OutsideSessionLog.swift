@@ -7,10 +7,11 @@ import Foundation
 /// It is a record of what Side rendered, not the agent's transcript: the agent keeps that
 /// itself. Resolved cards are stored as their outcome (an approval card becomes "Allowed"), since
 /// nothing is left to decide once a turn has ended. Tool and failure text passes through
-/// `SecretRedactor`, as Heron's tool results do.
+/// `SecretRedactor`, as Heron's tool results do. A picture the user sent is kept in its record,
+/// base64, so it goes wherever the record goes (ADR 0003).
 enum OutsideSessionLog {
     struct Record: Codable, Equatable {
-        enum Kind: String, Codable { case header, user, assistant, thinking, tool, meta, failure, checkpoint, command }
+        enum Kind: String, Codable { case header, user, image, assistant, thinking, tool, meta, failure, checkpoint, command }
         var kind: Kind
         var text: String = ""
         var detail: String?
@@ -170,6 +171,7 @@ enum OutsideSessionLog {
         var record: Record
         switch entry.kind {
         case .userText(let text): record = Record(kind: .user, text: text)
+        case .userImage(let data): record = Record(kind: .image, text: data.base64EncodedString())
         case .assistantText(let text): record = Record(kind: .assistant, text: text)
         case .thinking(let text): record = Record(kind: .thinking, text: text)
         case .toolCall(let name, let summary): record = Record(kind: .tool, text: name, detail: redact(summary))
@@ -215,6 +217,7 @@ enum OutsideSessionLog {
         switch record.kind {
         case .header: return nil
         case .user: return .userText(record.text)
+        case .image: return Data(base64Encoded: record.text).map { .userImage($0) }
         case .assistant: return .assistantText(record.text)
         case .thinking: return .thinking(record.text)
         case .tool:

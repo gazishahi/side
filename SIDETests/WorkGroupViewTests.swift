@@ -118,6 +118,22 @@ final class WorkGroupViewTests: XCTestCase {
         XCTAssertEqual(command.accessibilityLabel(), "Worked for 12s · 1 step")
     }
 
+    /// A folded group still says something failed, in red; nothing failed, nothing said. Asked
+    /// each time the header is drawn, since a line's status changes after it's added.
+    func testFailuresShowOnTheHeader() {
+        var failed = 0
+        let group = WorkGroupView(startedAt: Date())
+        group.failures = { failed }
+        group.addLine(NSTextField(labelWithString: "npm test"), isStep: true, at: Date())
+        group.addLine(NSTextField(labelWithString: "Read Missing.swift"), isStep: true, at: Date())
+        XCTAssertEqual(group.accessibilityLabel(), "Working · 2 steps")
+        XCTAssertNil(group.failureColorForTesting)
+        failed = 2
+        group.finish()
+        XCTAssertEqual(group.accessibilityLabel(), "Worked · 2 steps · 2 failed")
+        XCTAssertEqual(group.failureColorForTesting, .systemRed)
+    }
+
     func testALaterLineNeverMovesTheDurationBackwards() {
         let started = Date()
         let group = WorkGroupView(startedAt: started)
