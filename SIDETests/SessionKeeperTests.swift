@@ -189,6 +189,8 @@ class SessionKeeperTests: XCTestCase {
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["nvim", "My Notes.md"], agentSession: nil), .run("nvim 'My Notes.md'"))
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["tail", "-f", "log.txt"], agentSession: nil), .run("tail -f log.txt"))
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["npm", "run", "dev"], agentSession: nil), .offer("npm run dev"))
+        // A record from a keeper that read npm's arguments after npm retitled itself (0.9.0).
+        XCTAssertEqual(SessionKeepers.recovery(foreground: ["npm run dev", "", "", ""], agentSession: nil), .offer("npm run dev"))
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["lazygit"], agentSession: nil), .run("lazygit"))
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["/opt/homebrew/bin/opencode"], agentSession: nil), .run("opencode --continue"))
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["codex", "--model", "o4"], agentSession: nil), .run("codex resume --last"))

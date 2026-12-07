@@ -226,6 +226,7 @@ enum SessionKeepers {
     static func recovery(foreground: [String], agentSession: String?, resume: [ProgramResumeRecord] = [],
                          hasTranscript: (String) -> Bool = claudeTranscriptExists) -> Recovery {
         if let reported = ProgramResumeRecord.chosen(resume) { return .resume(reported) }
+        let foreground = ForegroundProgram.untitled(foreground) // as a 0.9.0 keeper recorded a retitled npm
         guard let program = ForegroundProgram.name(arguments: foreground) else { return .nothing }
         if ["zsh", "-zsh", "bash", "-bash", "sh", "fish", "login"].contains(program) { return .nothing }
         if program == "claude" {

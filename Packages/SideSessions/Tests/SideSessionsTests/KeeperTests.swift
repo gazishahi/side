@@ -570,6 +570,27 @@ final class KeeperTests: XCTestCase {
         XCTAssertNil(ForegroundProgram.directory(of: -1))
     }
 
+    func testAProgramThatRetitledItselfIsReadByItsTitle() throws {
+        // npm sets its process title to "npm run dev", which overwrites its arguments: the kernel
+        // then has ["npm run dev", "", "", ""] (macOS), and the restored tab offered
+        // `'npm run dev' '' '' ''`. Perl's `$0` does the same, padding into the environment.
+        let perl = Process()
+        perl.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        perl.arguments = ["-e", "$0 = 'npm run dev'; sleep 20", "one", "two"]
+        try perl.run()
+        defer { perl.terminate() }
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, ForegroundProgram.arguments(of: perl.processIdentifier).first?.hasPrefix("npm") != true { usleep(50_000) }
+        XCTAssertEqual(ForegroundProgram.arguments(of: perl.processIdentifier), ["npm", "run", "dev"])
+        XCTAssertEqual(ForegroundProgram.untitled(["npm run dev", "", "", ""]), ["npm", "run", "dev"])
+        // Arguments with spaces in them, and a program at a path with one, are left alone.
+        XCTAssertEqual(ForegroundProgram.untitled(["nvim", "My Notes.md"]), ["nvim", "My Notes.md"])
+        let spaced = FileManager.default.temporaryDirectory.appendingPathComponent("Side Test \(getpid())").path
+        try FileManager.default.createDirectory(atPath: spaced, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: spaced) }
+        XCTAssertEqual(ForegroundProgram.untitled([spaced, "-v"]), [spaced, "-v"])
+    }
+
     func testRepliesToQueriesOnlyWhileDetached() throws {
         // A cursor-position query: detached, the keeper answers it; attached, the client does.
         let id = try launch("stty -echo raw; printf '\\033[6n'; dd bs=1 count=6 2>/dev/null | od -c | head -1; sleep 30")

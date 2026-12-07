@@ -29,7 +29,7 @@ public enum ForegroundProgram {
     /// `/proc/<pid>/cmdline`: the arguments, each ended by a NUL.
     public static func arguments(of pid: pid_t) -> [String] {
         guard let data = FileManager.default.contents(atPath: "/proc/\(pid)/cmdline") else { return [] }
-        return data.split(separator: 0, omittingEmptySubsequences: false).dropLast().map { String(decoding: $0, as: UTF8.self) }
+        return untitled(data.split(separator: 0, omittingEmptySubsequences: false).dropLast().map { String(decoding: $0, as: UTF8.self) })
     }
 
     public static func directory(of pid: pid_t) -> String? {
@@ -65,10 +65,19 @@ public enum ForegroundProgram {
             arguments.append(String(decoding: buffer[start..<index], as: UTF8.self))
             index += 1
         }
-        return arguments
+        return untitled(arguments)
     }
 
     #endif
+
+    /// A process that set its own title (npm's "npm run dev", Perl's `$0`) wrote it over its
+    /// arguments: the kernel then has the title first, then blanks, padding, or the environment
+    /// strings that followed (macOS). A first argument with a space that isn't a path to anything is
+    /// such a title, and its words are all that's left of the command.
+    public static func untitled(_ arguments: [String]) -> [String] {
+        guard let first = arguments.first, first.contains(" "), access(first, F_OK) != 0 else { return arguments }
+        return first.split(separator: " ").map(String.init)
+    }
 
     /// The name people know a program by: `claude` for `/opt/homebrew/bin/claude`, and for
     /// one run by an interpreter (an npm-installed Claude Code is `node …/bin/claude`) its
