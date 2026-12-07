@@ -1276,6 +1276,7 @@ final class ShellViewController: NSViewController {
     func thinkEditForTesting(_ n: Int) { thinkVC.editMessageForTesting(n) }
     func thinkReportDetailsForTesting() { thinkVC.toggleReportDetailsForTesting() }
     func thinkStatusForTesting() { thinkVC.showStatusForTesting() }
+    func thinkTraceReportToggleForTesting(log: @escaping @MainActor (String) -> Void) { thinkVC.traceReportToggleForTesting(log: log) }
     func questionTypeForTesting(_ text: String) { thinkVC.questionTypeForTesting(text) }
     func thinkSteerForTesting(_ text: String) { thinkVC.steerForTesting(text) }
     var queueForTesting: String { thinkVC.queueForTesting }

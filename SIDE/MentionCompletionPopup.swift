@@ -84,7 +84,9 @@ final class MentionCompletionPopup: NSObject {
     private let scrollView = NSScrollView()
     private var rows: [Row] = []
 
-    var isVisible: Bool { panel.isVisible }
+    /// Closed from the moment it starts to fade out.
+    var isVisible: Bool { panel.isVisible && !closing }
+    private var closing = false
     var selectedItem: SuggestionItem? {
         let row = tableView.selectedRow
         guard rows.indices.contains(row), case .item(let item) = rows[row], !item.isPlaceholder else { return nil }
@@ -182,6 +184,7 @@ final class MentionCompletionPopup: NSObject {
         let anchorRect = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let height = listHeight()
         present(NSRect(x: anchorRect.minX, y: anchorRect.maxY + 6, width: width(for: items), height: height), parent: parent)
+        growIn()
         Spoken.announce("Menu, \(items.count) items. \(items[0].title)")
         isMenu = true
         tableView.addTrackingArea(pointerTracking)
@@ -240,18 +243,52 @@ final class MentionCompletionPopup: NSObject {
 
     private func present(_ frame: NSRect, parent: NSWindow) {
         panel.setFrame(frame, display: false)
+        closing = false
         if !panel.isVisible { parent.addChildWindow(panel, ordered: .above) }
         panel.orderFront(nil)
+    }
+
+    /// A menu opened from a button comes out of it, as the popover it replaced did (the owner
+    /// missed it, 2026-12-07): the whole window fades in as it rises a few points into place.
+    /// The window, not its content: scaling the content left the window's shadow at full size,
+    /// a second rectangle the menu grew into (the owner saw both). The `/` and `@` lists, which
+    /// come as you type, appear at once.
+    private func growIn() {
+        guard !DS.Motion.reduceMotion else { return }
+        let final = panel.frame
+        panel.setFrame(final.offsetBy(dx: 0, dy: -DS.Spacing.m), display: false)
+        panel.alphaValue = 0
+        let panel = self.panel
+        DS.Motion.fade(duration: DS.Motion.presentDuration) {
+            panel.animator().setFrame(final, display: true)
+            panel.animator().alphaValue = 1
+        }
     }
 
     func hide() {
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
+        let wasMenu = isMenu
         if isMenu { tableView.removeTrackingArea(pointerTracking); isMenu = false }
-        guard panel.isVisible else { return }
-        panel.parent?.removeChildWindow(panel)
-        panel.orderOut(nil)
+        guard panel.isVisible, !closing else { return }
         rows = []
+        // A menu fades out, quicker than it came; a typing list goes at once.
+        guard wasMenu, !DS.Motion.reduceMotion else {
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            panel.alphaValue = 1
+            return
+        }
+        let panel = self.panel
+        closing = true
+        DS.Motion.fade(duration: DS.Motion.dismissDuration) { panel.animator().alphaValue = 0 } completion: { [weak self] in
+            // Shown again meanwhile: it stays.
+            guard let self, self.closing else { return }
+            self.closing = false
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            panel.alphaValue = 1
+        }
     }
 
     /// Arrow-key navigation, driven by the composer's key handling since the panel never takes

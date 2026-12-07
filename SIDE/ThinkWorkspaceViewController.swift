@@ -2343,6 +2343,32 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         cards(in: view).last?.toggleDetails()
     }
     func showStatusForTesting() { performSlashCommand("status") }
+    /// Toggles the newest report card's details and logs, each 8 ms for half a second, the card's
+    /// top on screen and the scroll position: what moves when it opens.
+    func traceReportToggleForTesting(log: @escaping @MainActor (String) -> Void) {
+        func cards(in view: NSView) -> [AgentReportCard] { ((view as? AgentReportCard).map { [$0] } ?? []) + view.subviews.flatMap(cards) }
+        guard let card = cards(in: view).last else { return log("no card") }
+        let start = Date()
+        final class Lines { var all: [String] = [] }
+        let lines = Lines()
+        let sample = { [weak self, weak card] in
+            guard let self, let card else { return }
+            let top = card.convert(NSPoint(x: 0, y: card.isFlipped ? 0 : card.bounds.height), to: nil).y
+            lines.all.append(String(format: "%3.0fms top %.1f scroll %.1f height %.1f room %.0f", Date().timeIntervalSince(start) * 1000, top, self.transcriptScroll.contentView.bounds.origin.y, card.frame.height, self.transcriptStack.edgeInsets.bottom))
+        }
+        sample()
+        card.toggleDetails()
+        sample()
+        func next() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) {
+                MainActor.assumeIsolated {
+                    sample()
+                    if Date().timeIntervalSince(start) > 0.5 { log(lines.all.joined(separator: "\n")) } else { next() }
+                }
+            }
+        }
+        next()
+    }
 
     /// The transcript column's width and the container's: a card must never narrow the column.
     var columnWidthForTesting: String {

@@ -134,7 +134,14 @@ Direction 03 (2026-10-30) holds the reasoning; these are the rules.
   wide, padded `xxl`; a `heading` with its source trailing in caption, the one number that
   matters, a capsule bar (`SegmentedBar`, parts in `DS.Color.series`, the rest the `scrimSoft`
   track; a limit's bar the accent, amber from 80%, red from 95%), a short legend, and the long
-  lists folded under a "Show details" text action, values at the trailing edge.
+  lists folded above a "Show details" text action that stays the last row, values at the trailing edge.
+- **Agent picker** (the session pill's popover, and /status, `AgentSessionSettings.swift`): the
+  agent as a header (its mark on a tile, `AgentLogo`; its name as a `heading`; its account, else
+  its maker, in caption; Change, a text action, for a menu of agents with their marks), its
+  models as choice-list tiles with the maker's bare logo, its other settings as a label and a
+  small segmented control (four or fewer short choices) or a borderless menu, and the session's
+  facts in caption under a hairline. Makers' logos are their trademarks (NOTICE); an agent
+  without one shipped gets its initial on a `series` tile.
 - **Transient surfaces:** popovers, sheets and in-place expansions only — scoped to the current
   track, dismissed by Escape and by any stage change, never persisted, never a second canvas.
 

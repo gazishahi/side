@@ -126,48 +126,72 @@ enum DefaultAgent {
     static var harnessIdForNewTrack: String { agent?.id ?? Track.heronId }
 }
 
-/// The "AGENT" row of the session popover: an outside agent, or Heron (retired), offered only
-/// where it has conversations to read (SIDE_RFC_HERON_RETIREMENT.md, step 3).
+/// An agent's mark in the picker: its maker's logo (`ProgramMarks`, the one its Terminal tab
+/// shows; NOTICE: their owners' trademarks) on a light tile, else its initial on a tile in a
+/// series colour (a custom agent).
 @MainActor
-enum AgentPicker {
-    /// `representedObject` is the agent id, "" for Heron.
-    static func makePopup(currentId: String?, offersHeron: Bool, target: AnyObject, action: Selector) -> NSPopUpButton {
-        let popup = NSPopUpButton()
-        fill(popup, currentId: currentId, offersHeron: offersHeron)
-        popup.target = target
-        popup.action = action
-        popup.setAccessibilityLabel("Agent")
-        return popup
+enum AgentLogo {
+    /// Who makes an agent, said under its name when its account isn't known.
+    static func maker(of agentId: String) -> String? {
+        ["claude-code": "Anthropic", "codex": "OpenAI", "gemini": "Google", "antigravity": "Google"][agentId]
     }
 
-    /// (Re)fills the list — again once detection has found which agents are installed.
-    static func fill(_ popup: NSPopUpButton, currentId: String?, offersHeron: Bool) {
-        popup.removeAllItems()
-        popup.menu?.autoenablesItems = false
-        for agent in ACPAgent.known {
-            let installed = AgentAvailability.isInstalled(agent)
-            let label = agent.isVerified ? agent.displayName : "\(agent.displayName) (experimental)"
-            popup.addItem(withTitle: installed == false ? "\(label), not installed" : label)
-            popup.lastItem?.representedObject = agent.id
-            if installed == false { popup.lastItem?.toolTip = "Install with: \(agent.installHint)" }
+    /// The bare mark, `size` points square, for a model's row; nil for an agent without one.
+    static func glyph(for agentId: String?, size: CGFloat) -> NSImage? {
+        guard let mark = ProgramMarks.mark(forAgent: agentId) else { return nil }
+        return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            draw(mark, in: rect)
+            return true
         }
-        let onHeron = ACPAgent.agent(id: currentId) == nil
-        if offersHeron || onHeron {
-            popup.menu?.addItem(.separator())
-            popup.addItem(withTitle: "Heron (retired), to read")
-            popup.lastItem?.representedObject = ""
+    }
+
+    /// A tile `size` points square.
+    static func tile(for agentId: String?, name: String, size: CGFloat) -> NSImage {
+        let mark = ProgramMarks.mark(forAgent: agentId)
+        return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let radius = size * 0.24
+            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+            if let mark {
+                // A light tile under the mark, so a dark one still reads in dark mode.
+                DS.Color.raised.setFill()
+                path.fill()
+                DS.Color.hairlineStrong.setStroke()
+                path.lineWidth = 1
+                path.stroke()
+                draw(mark, in: rect.insetBy(dx: size * 0.2, dy: size * 0.2))
+            } else {
+                // No mark: the name's initial on a series colour.
+                let colors = DS.Color.series
+                let color = colors[abs(name.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }) % colors.count]
+                color.setFill()
+                path.fill()
+                let initial = String(name.prefix(1)).uppercased() as NSString
+                // The caption's face, at half the tile: an initial scales with its tile.
+                let face = DS.Text.caption(.semibold)
+                let attributes: [NSAttributedString.Key: Any] = [.font: NSFont(descriptor: face.fontDescriptor, size: size * 0.5) ?? face, .foregroundColor: NSColor.white]
+                let textSize = initial.size(withAttributes: attributes)
+                initial.draw(at: NSPoint(x: rect.midX - textSize.width / 2, y: rect.midY - textSize.height / 2), withAttributes: attributes)
+            }
+            return true
         }
-        let index = (0..<popup.numberOfItems).first {
-            let id = popup.item(at: $0)?.representedObject as? String
-            return onHeron ? id == "" : id == currentId
-        }
-        popup.selectItem(at: index ?? 0)
+    }
+
+    /// A template mark (OpenAI's, OpenCode's) in the label colour, a coloured one as it is.
+    private static func draw(_ mark: NSImage, in rect: NSRect) {
+        guard mark.isTemplate else { return mark.draw(in: rect) }
+        NSImage(size: rect.size, flipped: false) { inner in
+            mark.draw(in: inner)
+            NSColor.labelColor.set()
+            inner.fill(using: .sourceAtop)
+            return true
+        }.draw(in: rect)
     }
 }
 
-/// The session pill's popover for a track on an outside agent: which agent, then the agent's own
-/// settings as it reports them — model, effort, mode… — plus context and account (RFC D6).
-/// Side's Heron-only controls (scope, effort, Side's model list) don't apply and aren't shown.
+/// The session pill's popover, and what /status opens (`docs/SIDE_DESIGN.md`, agent picker): the
+/// agent as a header (its mark, name and account, Change to pick another), its models as a list
+/// of tiles to choose from, its other settings (mode, effort…) as compact controls, and the
+/// session's facts at the foot. Side's Heron-only controls don't apply and aren't shown.
 final class AgentSessionSettingsViewController: NSViewController {
     weak var harness: (any Harness)?
     var harnessId: String?
@@ -175,8 +199,12 @@ final class AgentSessionSettingsViewController: NSViewController {
     var offersHeron = false
     /// The agent id picked, "" for Heron.
     var onAgentChosen: ((String) -> Void)?
+    /// The folder the agent works in, shown last.
+    var folder: String?
 
+    static let width: CGFloat = 360
     private let stack = NSStackView()
+    private lazy var inner = Self.width - 2 * DS.Spacing.xxl
 
     override func loadView() { view = NSView() }
 
@@ -185,7 +213,8 @@ final class AgentSessionSettingsViewController: NSViewController {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = DS.Spacing.s
-        stack.edgeInsets = NSEdgeInsets(top: DS.Spacing.xxl, left: DS.Spacing.xxl, bottom: DS.Spacing.xxl, right: DS.Spacing.xxl)
+        let inset = DS.Spacing.xxl
+        stack.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -193,10 +222,25 @@ final class AgentSessionSettingsViewController: NSViewController {
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            view.widthAnchor.constraint(equalToConstant: 340),
+            view.widthAnchor.constraint(equalToConstant: Self.width),
         ])
         refresh()
         AgentAvailability.refresh { [weak self] in self?.refresh() }
+    }
+
+    private func add(_ view: NSView, after spacing: CGFloat = DS.Spacing.s, full: Bool = true) {
+        stack.addArrangedSubview(view)
+        if full { view.widthAnchor.constraint(equalToConstant: inner).isActive = true }
+        stack.setCustomSpacing(spacing, after: view)
+    }
+
+    private func label(_ text: String, font: NSFont, color: NSColor, wraps: Bool = false) -> NSTextField {
+        let label = wraps ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
+        label.font = font
+        label.textColor = color
+        if wraps { label.preferredMaxLayoutWidth = inner } else { label.lineBreakMode = .byTruncatingTail }
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
     }
 
     /// Rebuilt from the harness each time something changes — options arrive when the session
@@ -204,103 +248,294 @@ final class AgentSessionSettingsViewController: NSViewController {
     func refresh() {
         guard isViewLoaded else { return }
         for view in stack.arrangedSubviews { stack.removeArrangedSubview(view); view.removeFromSuperview() }
-        let width: CGFloat = 312
+        let agent = ACPAgent.agent(id: harnessId)
+        let name = agent?.displayName ?? (harnessId == nil || harnessId == "" ? "Heron" : "Agent")
 
-        func caption(_ text: String) -> NSTextField {
-            let label = NSTextField(labelWithString: text.uppercased())
-            label.font = DS.Text.caption()
-            label.textColor = .tertiaryLabelColor
-            return label
-        }
-        func note(_ text: String, color: NSColor = .tertiaryLabelColor) -> NSTextField {
-            let label = NSTextField(wrappingLabelWithString: text)
-            label.font = DS.Text.caption()
-            label.textColor = color
-            label.preferredMaxLayoutWidth = width
-            return label
-        }
-
-        let picker = AgentPicker.makePopup(currentId: harnessId, offersHeron: offersHeron, target: self, action: #selector(agentChanged(_:)))
-        stack.addArrangedSubview(caption("Agent"))
-        stack.addArrangedSubview(picker)
-        picker.widthAnchor.constraint(equalToConstant: width).isActive = true
-        stack.setCustomSpacing(DS.Spacing.xl, after: picker)
+        // The agent: its mark, name and account; Change for another.
+        let mark = NSImageView(image: AgentLogo.tile(for: agent?.id, name: name, size: 32))
+        mark.translatesAutoresizingMaskIntoConstraints = false
+        mark.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        mark.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let title = label(name, font: DS.Text.heading(), color: .labelColor)
+        // Who it signs in as when it's said, else who makes it.
+        let subtitle = label(harness?.accountLabel ?? (agent.map { AgentAvailability.isInstalled($0) == false ? "Not installed" : AgentLogo.maker(of: $0.id) ?? "Agent" } ?? "Retired, to read"), font: DS.Text.caption(), color: .secondaryLabelColor)
+        let names = NSStackView(views: [title, subtitle])
+        names.orientation = .vertical
+        names.alignment = .leading
+        names.spacing = DS.Spacing.xxs
+        let change = TextActionButton(title: "Change")
+        change.onPress = { [weak self, weak change] in if let change { self?.showAgents(from: change) } }
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let header = NSStackView(views: [mark, names, spacer, change])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = DS.Spacing.l
+        add(header, after: DS.Spacing.xl)
 
         let options = harness?.agentOptions ?? []
         if harness != nil, harness?.harnessName == nil {
-            stack.addArrangedSubview(note("Heron is retired. Its conversations on this track are kept to read; pick an agent above to carry on.", color: .secondaryLabelColor))
+            add(label("Heron is retired. Its conversations on this track are kept to read; Change to carry on with an agent.", font: DS.Text.caption(), color: .secondaryLabelColor, wraps: true), after: DS.Spacing.xl)
         } else if options.isEmpty {
-            stack.addArrangedSubview(note("Opening a session… The agent's model and mode appear here once it answers."))
-        }
-        for (index, option) in options.enumerated() {
-            stack.addArrangedSubview(caption(option.name))
-            let popup = NSPopUpButton()
-            for choice in option.choices {
-                popup.addItem(withTitle: choice.name)
-                popup.lastItem?.representedObject = choice.value
-                popup.lastItem?.toolTip = choice.detail
-            }
-            popup.selectItem(at: option.choices.firstIndex { $0.value == option.current } ?? -1)
-            popup.tag = index
-            popup.target = self
-            popup.action = #selector(optionChanged(_:))
-            popup.setAccessibilityLabel(option.name)
-            popup.widthAnchor.constraint(equalToConstant: width).isActive = true
-            stack.addArrangedSubview(popup)
-            var last: NSView = popup
-            if option.category == .mode, let detail = option.currentChoice?.detail {
-                let line = note(detail)
-                stack.addArrangedSubview(line)
-                last = line
-            }
-            if option.actsWithoutAsking {
-                // RFC D1: the product says plainly when an agent's edits aren't pre-approved.
-                let line = note("Edits land directly. Each turn is checkpointed, so you can review and undo it in Changes.", color: .secondaryLabelColor)
-                stack.addArrangedSubview(line)
-                last = line
-            }
-            stack.setCustomSpacing(DS.Spacing.xl, after: last)
+            add(label("Opening a session\u{2026} The agent's models and modes appear here once it answers.", font: DS.Text.caption(), color: .tertiaryLabelColor, wraps: true), after: DS.Spacing.xl)
         }
 
-        let separator = NSBox()
-        separator.boxType = .separator
-        stack.addArrangedSubview(separator)
-        separator.widthAnchor.constraint(equalToConstant: width).isActive = true
+        // Models: a tile each, the current one chosen.
+        for (index, option) in options.enumerated() where option.category == .model {
+            add(label(option.name, font: DS.Text.caption(.semibold), color: .secondaryLabelColor), after: DS.Spacing.xs)
+            let tiles = NSStackView()
+            tiles.orientation = .vertical
+            tiles.spacing = DS.Spacing.xxs
+            for choice in option.choices {
+                let tile = ModelTile(mark: AgentLogo.glyph(for: agent?.id, size: 16) ?? AgentLogo.tile(for: agent?.id, name: name, size: 16), name: choice.name, detail: choice.detail, chosen: choice.value == option.current)
+                tile.onPress = { [weak self] in self?.choose(optionAt: index, value: choice.value) }
+                tiles.addArrangedSubview(tile)
+                tile.widthAnchor.constraint(equalTo: tiles.widthAnchor).isActive = true
+            }
+            // The tiles' tint reaches past the column so their marks line up with the text.
+            let holder = NSView()
+            holder.translatesAutoresizingMaskIntoConstraints = false
+            tiles.translatesAutoresizingMaskIntoConstraints = false
+            holder.addSubview(tiles)
+            NSLayoutConstraint.activate([
+                tiles.topAnchor.constraint(equalTo: holder.topAnchor), tiles.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
+                tiles.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: -DS.Spacing.l),
+                tiles.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: DS.Spacing.l),
+            ])
+            add(holder, after: DS.Spacing.xl)
+        }
+
+        // The other settings: a segmented row when the choices are few and short, else a menu.
+        for (index, option) in options.enumerated() where option.category != .model {
+            let name = label(option.name, font: DS.Text.body(), color: .labelColor)
+            name.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let control: NSView
+            let short = option.choices.count <= 4 && option.choices.allSatisfy { $0.name.count <= 10 }
+            if short {
+                // Side's sliding control (the owner, 2026-12-07): the choice slides, and the thumb
+                // can be dragged to another. Its capsule thumb on a track, not a glass one: glass
+                // inside a popover turned the popover dark.
+                let segments = SlidingSegmentedControl(titles: option.choices.map(\.name), style: .capsule, height: 28)
+                segments.draggable = true
+                segments.showsTrack = true
+                // One width for every such row, so their segments line up down the popover.
+                segments.widthAnchor.constraint(equalToConstant: 200).isActive = true
+                segments.select(option.choices.firstIndex { $0.value == option.current } ?? 0, animated: false)
+                segments.setAccessibilityLabel(option.name)
+                let values = option.choices.map(\.value)
+                segments.onChange = { [weak self] picked in if values.indices.contains(picked) { self?.choose(optionAt: index, value: values[picked]) } }
+                control = segments
+            } else {
+                let popup = NSPopUpButton()
+                for choice in option.choices {
+                    popup.addItem(withTitle: choice.name)
+                    popup.lastItem?.representedObject = choice.value
+                    popup.lastItem?.toolTip = choice.detail
+                }
+                popup.selectItem(at: option.choices.firstIndex { $0.value == option.current } ?? -1)
+                popup.tag = index
+                popup.target = self
+                popup.action = #selector(optionChanged(_:))
+                popup.isBordered = false
+                popup.font = DS.Text.body()
+                popup.contentTintColor = .secondaryLabelColor
+                popup.setAccessibilityLabel(option.name)
+                control = popup
+            }
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            let row = NSStackView(views: [name, spacer, control])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            var notes: [String] = []
+            if option.category == .mode, let detail = option.currentChoice?.detail { notes.append(detail) }
+            // RFC D1: the product says plainly when an agent's edits aren't pre-approved.
+            if option.actsWithoutAsking { notes.append("Edits land directly. Each turn is checkpointed, so you can review and undo it in Changes.") }
+            add(row, after: notes.isEmpty ? DS.Spacing.l : DS.Spacing.xs)
+            for (n, note) in notes.enumerated() { add(label(note, font: DS.Text.caption(), color: .tertiaryLabelColor, wraps: true), after: n == notes.count - 1 ? DS.Spacing.l : DS.Spacing.xxs) }
+        }
+
+        // The session's facts, at the foot.
+        var facts: [(String, NSView)] = []
         if let harness {
             let usage = harness.contextUsage()
             if usage.windowTokens > 0 {
-                stack.addArrangedSubview(note("Context: \(UsageFormatting.tokens(usage.usedTokens)) of \(UsageFormatting.tokens(usage.windowTokens)) tokens (\(Int((usage.fraction * 100).rounded()))%)", color: .secondaryLabelColor))
+                let percent = usage.fraction * 100
+                let color: NSColor = percent >= 90 ? DS.Color.statusFailed : percent >= 70 ? DS.Color.statusNeedsYou : DS.Color.accent
+                let bar = SegmentedBar(segments: [(percent, color)])
+                bar.widthAnchor.constraint(equalToConstant: 56).isActive = true
+                let value = label("\(UsageFormatting.tokens(usage.usedTokens)) of \(UsageFormatting.tokens(usage.windowTokens))", font: DS.Text.caption(), color: .secondaryLabelColor)
+                let line = NSStackView(views: [bar, value])
+                line.orientation = .horizontal
+                line.alignment = .centerY
+                line.spacing = DS.Spacing.s
+                facts.append(("Context", line))
             }
-            if let account = harness.accountLabel {
-                stack.addArrangedSubview(note("Account: \(account)", color: .secondaryLabelColor))
-            }
-            // The agent's session (`claude --resume` takes it), to copy: /status's last facts.
-            if let session = (harness as? ACPHarness)?.agentSessionId {
-                let copy = TextActionButton(title: "Copy")
-                copy.onPress = { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(session, forType: .string) }
-                let line = NSStackView(views: [note("Session: \(session)", color: .secondaryLabelColor), copy])
+            // The agent's session (`claude --resume` takes it), to copy.
+            if let id = (harness as? ACPHarness)?.agentSessionId {
+                let value = label(id, font: .monospacedSystemFont(ofSize: DS.Text.caption().pointSize, weight: .regular), color: .secondaryLabelColor)
+                value.lineBreakMode = .byTruncatingMiddle
+                let copy = NSButton(image: NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy the session id") ?? NSImage(), target: self, action: #selector(copySession(_:)))
+                copy.isBordered = false
+                copy.contentTintColor = .tertiaryLabelColor
+                copy.toolTip = "Copy the session id"
+                copy.identifier = NSUserInterfaceItemIdentifier(id)
+                let line = NSStackView(views: [value, copy])
                 line.orientation = .horizontal
                 line.alignment = .centerY
                 line.spacing = DS.Spacing.xs
-                stack.addArrangedSubview(line)
+                facts.append(("Session", line))
             }
         }
         if let folder {
-            stack.addArrangedSubview(note("Folder: \((folder as NSString).abbreviatingWithTildeInPath)", color: .secondaryLabelColor))
+            let value = label((folder as NSString).abbreviatingWithTildeInPath, font: DS.Text.caption(), color: .secondaryLabelColor)
+            value.lineBreakMode = .byTruncatingHead
+            value.toolTip = folder
+            facts.append(("Folder", value))
         }
+        guard !facts.isEmpty else { return }
+        let rule = NSView()
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        rule.bindLayerBackground(DS.Color.hairline)
+        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        add(rule, after: DS.Spacing.l)
+        let grid = NSGridView(views: facts.map { fact -> [NSView] in
+            let name = label(fact.0, font: DS.Text.caption(), color: .tertiaryLabelColor)
+            // The name whole; the value gives way (a folder cut at its start).
+            name.setContentCompressionResistancePriority(.required, for: .horizontal)
+            return [name, fact.1]
+        })
+        grid.rowSpacing = DS.Spacing.s
+        grid.columnSpacing = DS.Spacing.l
+        grid.rowAlignment = .firstBaseline
+        grid.column(at: 0).xPlacement = .leading
+        add(grid)
     }
 
-    /// The folder the agent works in, shown last.
-    var folder: String?
+    /// Change: every agent, its mark beside its name.
+    private func showAgents(from anchor: NSView) {
+        let menu = NSMenu()
+        for agent in ACPAgent.known {
+            let installed = AgentAvailability.isInstalled(agent)
+            let item = NSMenuItem(title: installed == false ? "\(agent.displayName), not installed" : agent.displayName, action: #selector(agentPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = agent.id
+            item.image = AgentLogo.tile(for: agent.id, name: agent.displayName, size: 18)
+            item.state = agent.id == harnessId ? .on : .off
+            if installed == false { item.toolTip = "Install with: \(agent.installHint)" }
+            menu.addItem(item)
+        }
+        if offersHeron || ACPAgent.agent(id: harnessId) == nil {
+            menu.addItem(.separator())
+            let item = NSMenuItem(title: "Heron (retired), to read", action: #selector(agentPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = ""
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.maxY + DS.Spacing.xs), in: anchor)
+    }
 
-    @objc private func agentChanged(_ sender: NSPopUpButton) {
-        guard let id = sender.selectedItem?.representedObject as? String else { return }
+    @objc private func agentPicked(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
         onAgentChosen?(id)
     }
 
-    @objc private func optionChanged(_ sender: NSPopUpButton) {
-        guard let harness, harness.agentOptions.indices.contains(sender.tag),
-              let value = sender.selectedItem?.representedObject as? String else { return }
-        harness.setAgentOption(id: harness.agentOptions[sender.tag].id, value: value)
+    private func choose(optionAt index: Int, value: String) {
+        guard let harness, harness.agentOptions.indices.contains(index) else { return }
+        harness.setAgentOption(id: harness.agentOptions[index].id, value: value)
     }
+
+    @objc private func optionChanged(_ sender: NSPopUpButton) {
+        guard let value = sender.selectedItem?.representedObject as? String else { return }
+        choose(optionAt: sender.tag, value: value)
+    }
+
+    @objc private func copySession(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(id, forType: .string)
+    }
+}
+
+/// A model to choose: its maker's mark, its name with a line of description, a check when it's
+/// the one in use. No tone at rest, a tint under the pointer, the accent's wash when chosen
+/// (the choice list's rules).
+final class ModelTile: NSView {
+    var onPress: (() -> Void)?
+    private let chosen: Bool
+    private var hovering = false { didSet { refresh() } }
+
+    init(mark: NSImage, name: String, detail: String?, chosen: Bool) {
+        self.chosen = chosen
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = DS.Radius.control
+        let markView = NSImageView(image: mark)
+        markView.translatesAutoresizingMaskIntoConstraints = false
+        markView.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        markView.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        let title = NSTextField(labelWithString: name)
+        title.font = DS.Text.body(.medium)
+        title.textColor = .labelColor
+        var lines: [NSView] = [title]
+        if let detail, !detail.isEmpty {
+            let more = NSTextField(labelWithString: detail)
+            more.font = DS.Text.caption()
+            more.textColor = .secondaryLabelColor
+            more.lineBreakMode = .byTruncatingTail
+            more.toolTip = detail
+            more.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            lines.append(more)
+        }
+        let text = NSStackView(views: lines)
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 1
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let check = NSImageView(image: NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) ?? NSImage())
+        check.contentTintColor = DS.Color.accent
+        check.isHidden = !chosen
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = NSStackView(views: [markView, text, spacer, check])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = DS.Spacing.l
+        row.edgeInsets = NSEdgeInsets(top: DS.Spacing.s, left: DS.Spacing.l, bottom: DS.Spacing.s, right: DS.Spacing.l)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: DS.Menu.choiceTileHeight),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioButton)
+        setAccessibilityLabel(detail.map { "\(name), \($0)" } ?? name)
+        setAccessibilityValue(chosen)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func refresh() {
+        if chosen { bindLayerBackground(DS.Color.accentWash) } else if hovering { bindLayerBackground(DS.Color.scrimMedium) } else { unbindLayerBackground() }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseUp(with event: NSEvent) {
+        guard bounds.contains(convert(event.locationInWindow, from: nil)), !chosen else { return }
+        onPress?()
+    }
+    override func resetCursorRects() { if !chosen { addCursorRect(bounds, cursor: .pointingHand) } }
+    override func accessibilityPerformPress() -> Bool { onPress?(); return true }
 }

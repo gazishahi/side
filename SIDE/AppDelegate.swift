@@ -263,6 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command.hasPrefix("question-pick ") { shell.questionPickForTesting(String(command.dropFirst(14))) }
                     if command == "report-details" { shell.thinkReportDetailsForTesting() }
                     if command == "think-status" { shell.thinkStatusForTesting() }
+                    if command == "report-toggle-trace" { shell.thinkTraceReportToggleForTesting { FileHandle.standardError.write(Data("[trace]\n\($0)\n[trace-end]\n".utf8)) } }
                     if command.hasPrefix("think-edit "), let n = Int(command.dropFirst(11)) { shell.thinkEditForTesting(n) }
                     if command.hasPrefix("question-hover ") { shell.questionHoverForTesting(String(command.dropFirst(15))) }
                     if command.hasPrefix("question-type ") { shell.questionTypeForTesting(String(command.dropFirst(14))) }

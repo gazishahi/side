@@ -5,3 +5,9 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Side includes third-party components under their own licenses; see
 docs/legal/THIRD_PARTY_NOTICES.md and the Licenses folders in this repository.
+
+The agents' logos (SIDE/ProgramMarks.swift, and the ProgramMarkAntigravity image in
+SIDE/Assets.xcassets) are trademarks of their respective owners (Anthropic, OpenAI, Google,
+the makers of Pi and OpenCode), used unaltered and only to identify the agent each one names.
+They come from their owners' own sites and from Wikimedia Commons and Simple Icons (CC0 1.0).
+They are not covered by Side's license, and nothing here grants any right to the marks.

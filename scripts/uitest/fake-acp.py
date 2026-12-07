@@ -14,8 +14,18 @@ def plan(sid, done):
         {"content": "Read the pill", "status": "completed", "priority": "high"},
         {"content": "Fix its width", "status": "completed" if done else "in_progress", "priority": "high"},
         {"content": "Check it on screen", "status": "pending", "priority": "medium"}]})
+# As Claude Code reports them: models with a line each, a mode, an effort.
 options = [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "standin",
-            "options": [{"value": "standin", "name": "Stand-in"}]}]
+            "options": [{"value": "standin", "name": "Stand-in", "description": "The stand-in agent's default"},
+                        {"value": "opus", "name": "Opus", "description": "Most capable, for complex work"},
+                        {"value": "sonnet", "name": "Sonnet", "description": "Fast and capable, for everyday tasks"},
+                        {"value": "haiku", "name": "Haiku", "description": "Fastest, for quick answers"}]},
+           {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+            "options": [{"value": "default", "name": "Ask", "description": "Asks before each edit and command"},
+                        {"value": "plan", "name": "Plan", "description": "Plans first, changes nothing"},
+                        {"value": "auto", "name": "Auto", "description": "Edits and runs without asking"}]},
+           {"id": "effort", "name": "Effort", "category": "effort", "type": "select", "currentValue": "medium",
+            "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]}]
 count = [0]
 folders = {}
 asking = [None]
@@ -90,6 +100,10 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": options}})
     elif meth == "session/close":
         send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
+    elif meth == "session/set_config_option":
+        for option in options:
+            if option["id"] == p.get("configId"): option["currentValue"] = p.get("value")
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": options}})
     elif meth == "session/fork":
         # A copy of the conversation before the cursor, as Claude Code forks to edit a message.
         count[0] += 1

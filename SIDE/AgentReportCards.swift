@@ -276,7 +276,7 @@ class AgentReportCard: NSView, NarrowerThanColumn {
         if let spacingAfter { stack.setCustomSpacing(spacingAfter, after: view) }
     }
 
-    /// The long lists, folded: "Show details" opens them under the summary.
+    /// The long lists, folded: "Show details", the card's last row, opens them above itself.
     func addDetails(_ build: (NSStackView) -> Void) {
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -298,14 +298,26 @@ class AgentReportCard: NSView, NarrowerThanColumn {
             toggle.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: -TextActionButton.padding),
             toggle.topAnchor.constraint(equalTo: row.topAnchor), toggle.bottomAnchor.constraint(equalTo: row.bottomAnchor),
         ])
+        // The lists open above the button, which stays the card's last row: "Hide details" ends up
+        // under what was just read, not a long way back up (the owner, 2026-12-07).
+        if let last = body.arrangedSubviews.last { body.setCustomSpacing(DS.Spacing.l, after: last) }
+        add(stack, spacingAfter: DS.Spacing.l)
         add(row)
-        add(stack)
     }
 
+    /// Opens or closes the details as a "Worked for…" group does: shown or hidden and laid out
+    /// inside one snappy group, so the card grows and the transcript moves with it rather than
+    /// jumping a frame (the owner saw a jitter, 2026-12-07), and the lists fade in as they come.
     func toggleDetails() {
         guard let details else { return }
-        details.isHidden.toggle()
-        toggle.setTitle(details.isHidden ? "Show details" : "Hide details")
+        let opening = details.isHidden
+        toggle.setTitle(opening ? "Hide details" : "Show details")
+        if opening { details.alphaValue = 0 }
+        DS.Motion.animate(DS.Motion.snappy, { [weak self] in
+            details.isHidden = !opening
+            (self?.enclosingScrollView?.documentView ?? self)?.layoutSubtreeIfNeeded()
+        })
+        if opening { DS.Motion.fade(duration: DS.Motion.presentDuration) { details.animator().alphaValue = 1 } }
     }
 
     var detailsShownForTesting: Bool { details.map { !$0.isHidden } ?? false }

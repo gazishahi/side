@@ -417,6 +417,19 @@ for line in sys.stdin:
         XCTAssertEqual(agy.displayName, "Antigravity")
     }
 
+    /// Every agent Side knows shows its maker's mark in its Terminal tab and in the agent picker
+    /// (the owner, 2026-12-07: OpenCode's tab had none), and a custom one has none to show.
+    func testEveryKnownAgentHasItsMark() {
+        for program in ["claude", "codex", "gemini", "opencode", "agy", "pi"] {
+            XCTAssertTrue(ProgramMarks.hasMark("/usr/local/bin/\(program)"), program)
+        }
+        for agent in ACPAgent.builtIn {
+            XCTAssertNotNil(ProgramMarks.mark(forAgent: agent.id), agent.id)
+        }
+        XCTAssertNil(ProgramMarks.mark(forAgent: "custom-123"))
+        XCTAssertFalse(ProgramMarks.hasMark("vim"))
+    }
+
     /// 2026-12-01, the owner: switching projects slowed the whole Mac. A sample of Side 0.8.3
     /// showed its main thread rebuilding Agent's branch panel, every changed file's row, once for
     /// each terminal change (a switch changes every terminal), with Agent not even on screen.

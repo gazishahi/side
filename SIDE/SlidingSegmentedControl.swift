@@ -106,6 +106,8 @@ final class SlidingSegmentedControl: NSView {
             hoverCapsule.alphaValue = 0
             addSubview(hoverCapsule)
         }
+        // Layer-backed whatever its style: a drag lifts it by its layer.
+        thumbContainer.wantsLayer = true
         addSubview(thumbContainer)
         heightAnchor.constraint(equalToConstant: height).isActive = true
         setSegments(titles, symbols: titles.map { _ in nil }, selected: 0)
@@ -514,5 +516,86 @@ final class SlidingSegmentedControl: NSView {
         guard isEnabledControl, sender.tag != selectedIndex else { return }
         select(sender.tag, animated: true)
         onChange?(sender.tag)
+    }
+
+    // MARK: Dragging the thumb
+
+    /// The thumb can be taken and dragged to another segment, as a system Liquid Glass control's
+    /// can (the owner, 2026-12-07): it lifts as it's held, follows the pointer along the track,
+    /// and settles on the nearest segment when let go. A tap on another segment still selects it.
+    var draggable = false
+    /// A capsule thumb on a faint track of its own, for a control not on glass (a popover's:
+    /// a glass view inside a popover turned the whole popover dark, 2026-12-07).
+    var showsTrack = false {
+        didSet { if showsTrack { track.bindLayerBackground(DS.Color.scrimSoft) } else if style != .glass { track.unbindLayerBackground() } }
+    }
+    /// Where in the thumb the pointer took it.
+    private var dragGrip: CGFloat?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard draggable, isEnabledControl, selectedIndex >= 0, !thumbContainer.isHidden,
+              thumbContainer.frame.contains(convert(point, from: superview)) else { return super.hitTest(point) }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard draggable, selectedIndex >= 0 else { return super.mouseDown(with: event) }
+        dragGrip = convert(event.locationInWindow, from: nil).x - thumbContainer.frame.minX
+        lift(true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let dragGrip else { return super.mouseDragged(with: event) }
+        let frames = segmentFrames()
+        guard let first = frames.first, let last = frames.last else { return }
+        var frame = thumbContainer.frame
+        let x = convert(event.locationInWindow, from: nil).x - dragGrip
+        frame.origin.x = min(max(first.minX + 2, x), last.maxX - 2 - frame.width)
+        thumbContainer.frame = frame
+        thumbContainer.subviews.first?.frame = thumbContainer.bounds
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragGrip != nil else { return super.mouseUp(with: event) }
+        dragGrip = nil
+        lift(false)
+        let center = thumbContainer.frame.midX
+        let frames = segmentFrames()
+        let nearest = frames.indices.min { abs(frames[$0].midX - center) < abs(frames[$1].midX - center) } ?? selectedIndex
+        let changed = nearest != selectedIndex
+        select(nearest, animated: true)
+        if changed { onChange?(nearest) }
+    }
+
+    /// Held, the thumb grows a touch about its middle; let go, it settles back.
+    private func lift(_ up: Bool) {
+        guard !DS.Motion.reduceMotion, let layer = thumbContainer.layer else { return }
+        let middle = CGPoint(x: thumbContainer.bounds.midX, y: thumbContainer.bounds.midY)
+        let scale: CGFloat = up ? 1.08 : 1
+        var transform = CATransform3DMakeTranslation(middle.x, middle.y, 0)
+        transform = CATransform3DScale(transform, scale, scale, 1)
+        transform = CATransform3DTranslate(transform, -middle.x, -middle.y, 0)
+        let spring = DS.Motion.spring(DS.Motion.snappy, keyPath: "transform")
+        spring.fromValue = layer.presentation()?.transform ?? layer.transform
+        spring.toValue = transform
+        layer.transform = transform
+        layer.add(spring, forKey: "lift")
+    }
+
+    /// Testing: a drag of the thumb from its middle to `x` in the control.
+    func dragThumbForTesting(to x: CGFloat) {
+        guard draggable, selectedIndex >= 0 else { return }
+        dragGrip = thumbContainer.frame.width / 2
+        var frame = thumbContainer.frame
+        frame.origin.x = x - frame.width / 2
+        let frames = segmentFrames()
+        if let first = frames.first, let last = frames.last { frame.origin.x = min(max(first.minX + 2, frame.origin.x), last.maxX - 2 - frame.width) }
+        thumbContainer.frame = frame
+        dragGrip = nil
+        let center = frame.midX
+        let nearest = frames.indices.min { abs(frames[$0].midX - center) < abs(frames[$1].midX - center) } ?? selectedIndex
+        let changed = nearest != selectedIndex
+        select(nearest, animated: false)
+        if changed { onChange?(nearest) }
     }
 }

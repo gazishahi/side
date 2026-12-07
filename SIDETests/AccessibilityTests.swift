@@ -186,6 +186,26 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(trailing, DS.Spacing.s)
     }
 
+    /// The agent picker's controls: the thumb, dragged, settles on the segment nearest where it
+    /// was let go, and says so; dragged back where it was, nothing changes.
+    func testTheThumbCanBeDraggedToAnotherSegment() {
+        let control = SlidingSegmentedControl(titles: ["Low", "Medium", "High"], style: .capsule, height: 28)
+        control.draggable = true
+        control.frame = NSRect(x: 0, y: 0, width: 210, height: 28)
+        control.layoutSubtreeIfNeeded()
+        control.select(1, animated: false)
+        var changes: [Int] = []
+        control.onChange = { changes.append($0) }
+        control.dragThumbForTesting(to: 200)
+        XCTAssertEqual(control.selectedIndex, 2)
+        XCTAssertEqual(changes, [2])
+        control.dragThumbForTesting(to: 180)
+        XCTAssertEqual(changes, [2], "let go over the same segment: no change")
+        control.dragThumbForTesting(to: 5)
+        XCTAssertEqual(control.selectedIndex, 0)
+        XCTAssertEqual(changes, [2, 0])
+    }
+
     func testAWorkingArcBesideAStageIconHasRoomInsideItsHoverTint() {
         // The floating nav's icon-only segments placed the 11 pt working arc as if it were the
         // 6 pt dot: it touched the icon and the hover tint's edge (the owner, 2026-12-02).
