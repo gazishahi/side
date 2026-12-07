@@ -30,6 +30,8 @@ check "the Markdown table is one too" '[[ $(echo $r | grep -c "block table") == 
 check "the SVG is a picture" '[[ $(echo $r | grep "block svg") == *picture=120x40* ]]' "$r"
 check "the project's image is shown" '[[ $(echo $r | grep "block image") == *picture=200x60* ]]' "$r"
 check "the prose stays bubbles" '[[ $(echo $r | grep "^bubbles") == "bubbles 3" ]]' "$r"
+# Each card's Source button has the room its title needs (it was cut to "Sour…" on picture cards).
+check "no Source button is cut" '[[ -z $(echo $r | grep "^block" | awk "{split(\$5,a,\"=\"); split(a[2],w,\"/\"); if (w[1]+0 < w[2]+0) print}") ]]' "$r"
 $U shot $OUT/rich.png > /dev/null
 $U post "rich-action sort"; sleep 0.8
 check "a column sorts, numbers as numbers" '[[ $(rich | grep -m1 "block table") == *first=Tabs,\ wide* ]]' "$(rich)"
@@ -46,6 +48,7 @@ sleep 5
 r=$(rich)
 check "streamed, it ends with the same five blocks" '[[ $(echo $r | grep -c "^block ") == 5 ]]' "$r"
 check "streamed, the prose is the same three bubbles" '[[ $(echo $r | grep "^bubbles") == "bubbles 3" ]]' "$r"
+check "streamed, no Source button is cut" '[[ -z $(echo $r | grep "^block" | awk "{split(\$5,a,\"=\"); split(a[2],w,\"/\"); if (w[1]+0 < w[2]+0) print}") ]]' "$r"
 $U shot $OUT/streamed.png > /dev/null
 
 $U post "think-send Again RICH BAD"; sleep 6

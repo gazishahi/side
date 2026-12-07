@@ -423,6 +423,8 @@ final class RichBlockView: NSView {
     }
 
     var isShowingSourceForTesting: Bool { showingSource }
+    /// The Source button's width as laid out, and the width its title needs.
+    var sourceButtonWidthsForTesting: (laidOut: CGFloat, needed: CGFloat) { (sourceButton.frame.width, sourceButton.intrinsicContentSize.width) }
 
     @objc func toggleSource() {
         showingSource.toggle()

@@ -5413,7 +5413,7 @@ extension ThinkWorkspaceViewController {
         guard let index = runner?.entries.lastIndex(where: { if case .assistantText = $0.kind { return true } else { return false } }),
               entryViews.indices.contains(index), let message = entryViews[index] as? RichMessageView else { return "none" }
         return message.blockViews.map { view -> String in
-            var line = "block \(view.block.kind) source=\(view.isShowingSourceForTesting)"
+            var line = "block \(view.block.kind) source=\(view.isShowingSourceForTesting) card=\(Int(view.frame.width)) button=\(Int(view.sourceButtonWidthsForTesting.laidOut))/\(Int(view.sourceButtonWidthsForTesting.needed))"
             if let problem = view.problem { line += " problem=\(problem)" }
             if let mermaid = view.firstDescendant(MermaidView.self), let size = mermaid.drawnSize { line += " drawn=\(Int(size.width))x\(Int(size.height))" }
             if let table = view.firstDescendant(TableBlockView.self) { line += " rows=\(table.rowsForTesting.count) first=\(table.rowsForTesting.first?.first ?? "-")" }
