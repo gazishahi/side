@@ -10,7 +10,7 @@ import WebKit
 /// viewport are let go), and is a picture of the text: the transcript and its record stay text.
 enum RichBlocks {
     struct Block: Equatable {
-        enum Kind: Equatable { case mermaid, table, svg, image }
+        enum Kind: Equatable { case mermaid, table, svg, image, code }
         let kind: Kind
         /// The text as the agent wrote it, fences included: what Source shows and Copy gives.
         let source: String
@@ -32,7 +32,9 @@ enum RichBlocks {
 
     /// The message cut into text and blocks, in order. Text that holds no block comes back as
     /// one `.text`. `image` resolves a path the agent wrote to an image file that exists.
-    static func segments(_ text: String, image: (String) -> URL? = { _ in nil }) -> [Segment] {
+    /// `codeColumns`: how many characters of code fit on a line of the bubble; a code block with
+    /// a longer line is a block of its own, which scrolls sideways rather than wrapping.
+    static func segments(_ text: String, image: (String) -> URL? = { _ in nil }, codeColumns: Int? = nil) -> [Segment] {
         guard mayContainBlocks(text) else { return [.text(text)] }
         let lines = text.components(separatedBy: "\n")
         var segments: [Segment] = []
@@ -55,7 +57,7 @@ enum RichBlocks {
                 }
                 let body = lines[(index + 1)..<end].joined(separator: "\n")
                 let source = lines[index...end].joined(separator: "\n")
-                if let block = fencedBlock(language: language, body: body, source: source) {
+                if let block = fencedBlock(language: language, body: body, source: source, codeColumns: codeColumns) {
                     flushProse()
                     segments.append(.block(block))
                 } else {
@@ -89,8 +91,8 @@ enum RichBlocks {
         return segments.isEmpty ? [.text(text)] : segments
     }
 
-    static func holdsBlock(_ text: String, image: (String) -> URL?) -> Bool {
-        mayContainBlocks(text) && segments(text, image: image).contains { if case .block = $0 { return true } else { return false } }
+    static func holdsBlock(_ text: String, image: (String) -> URL?, codeColumns: Int? = nil) -> Bool {
+        mayContainBlocks(text) && segments(text, image: image, codeColumns: codeColumns).contains { if case .block = $0 { return true } else { return false } }
     }
 
     /// `text` from UTF-8 offset `from` to `to` (or its end).
@@ -101,7 +103,7 @@ enum RichBlocks {
         return String(decoding: utf8[start..<end], as: UTF8.self)
     }
 
-    private static func fencedBlock(language: String, body: String, source: String) -> Block? {
+    private static func fencedBlock(language: String, body: String, source: String, codeColumns: Int?) -> Block? {
         switch language {
         case "mermaid":
             return Block(kind: .mermaid, source: source)
@@ -113,7 +115,9 @@ enum RichBlocks {
             guard body.contains("<svg") else { return nil }
             return Block(kind: .svg, source: source)
         default:
-            return nil
+            // Wrapped, a diagram or table drawn in text characters comes apart (2026-12-07).
+            guard let codeColumns, body.split(separator: "\n").contains(where: { $0.count > codeColumns }) else { return nil }
+            return Block(kind: .code, source: source)
         }
     }
 
@@ -231,12 +235,13 @@ final class RichMessageView: NSStackView {
         var text = ""
         var live: NSView
         let image: (String) -> URL?
+        let codeColumns: Int?
         let bubbleIn: (NSView) -> TextBlockView?
     }
     private var streaming: Streaming?
 
     /// A message still arriving. `bubbleIn` finds the text view in what `bubble` made.
-    init(streaming text: String, image: @escaping (String) -> URL?, bubble: @escaping (String) -> NSView,
+    init(streaming text: String, image: @escaping (String) -> URL?, codeColumns: Int? = nil, bubble: @escaping (String) -> NSView,
          bubbleIn: @escaping (NSView) -> TextBlockView?, maxWidth: CGFloat) {
         makeBubble = bubble
         self.maxWidth = maxWidth
@@ -246,7 +251,7 @@ final class RichMessageView: NSStackView {
         spacing = DS.Spacing.s
         translatesAutoresizingMaskIntoConstraints = false
         let live = append(.text(""))
-        streaming = Streaming(live: live, image: image, bubbleIn: bubbleIn)
+        streaming = Streaming(live: live, image: image, codeColumns: codeColumns, bubbleIn: bubbleIn)
         stream(text)
     }
 
@@ -258,9 +263,9 @@ final class RichMessageView: NSStackView {
 
     /// True when the part of `text` that's finished holds a block: the message is drawn as this
     /// view from then on.
-    static func streamedTextHoldsBlock(_ text: String, image: (String) -> URL?) -> Bool {
+    static func streamedTextHoldsBlock(_ text: String, image: (String) -> URL?, codeColumns: Int? = nil) -> Bool {
         let finished = MarkdownRenderer.finishedBlocksEnd(in: text)
-        return finished > 0 && RichBlocks.holdsBlock(RichBlocks.slice(text, 0, finished), image: image)
+        return finished > 0 && RichBlocks.holdsBlock(RichBlocks.slice(text, 0, finished), image: image, codeColumns: codeColumns)
     }
 
     /// The message as it now stands; true when what's drawn changed size or shape. Only the part
@@ -274,9 +279,9 @@ final class RichMessageView: NSStackView {
         if finished > state.scanned {
             let fresh = RichBlocks.slice(text, state.scanned, finished)
             state.scanned = finished
-            if RichBlocks.holdsBlock(fresh, image: state.image) {
+            if RichBlocks.holdsBlock(fresh, image: state.image, codeColumns: state.codeColumns) {
                 let region = RichBlocks.slice(text, state.liveFrom, finished)
-                let segments = RichBlocks.segments(region, image: state.image)
+                let segments = RichBlocks.segments(region, image: state.image, codeColumns: state.codeColumns)
                 // Up to the last block; prose after it stays live, so it joins what follows.
                 if let last = segments.lastIndex(where: { if case .block = $0 { return true } else { return false } }),
                    case .block(let block) = segments[last],
@@ -302,8 +307,8 @@ final class RichMessageView: NSStackView {
         guard let state = streaming else { return }
         streaming = nil
         let tail = Self.tail(of: text, from: state.liveFrom)
-        if RichBlocks.holdsBlock(tail, image: state.image) {
-            _ = settle(RichBlocks.segments(tail, image: state.image), live: state.live, bubbleIn: state.bubbleIn, keepLive: false)
+        if RichBlocks.holdsBlock(tail, image: state.image, codeColumns: state.codeColumns) {
+            _ = settle(RichBlocks.segments(tail, image: state.image, codeColumns: state.codeColumns), live: state.live, bubbleIn: state.bubbleIn, keepLive: false)
         } else if tail.isEmpty {
             removeArrangedSubview(state.live)
             state.live.removeFromSuperview()
@@ -382,6 +387,12 @@ final class RichBlockView: NSView {
         sourceButton.target = self
         sourceButton.action = #selector(toggleSource)
         setSourceTitle()
+        // Code is its own source: Copy instead.
+        if block.kind == .code {
+            sourceButton.action = #selector(copyCode)
+            sourceButton.attributedTitle = NSAttributedString(string: "Copy", attributes: [.font: DS.Text.caption(.medium), .foregroundColor: DS.Color.accent])
+            sourceButton.setAccessibilityLabel("Copy the code")
+        }
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let header = NSStackView(views: [title, spacer, sourceButton])
@@ -419,6 +430,9 @@ final class RichBlockView: NSView {
             return "Table \u{00B7} \(count) row\(count == 1 ? "" : "s")"
         case .svg: return "Picture"
         case .image: return block.url?.lastPathComponent ?? "Image"
+        case .code:
+            let language = block.source.prefix { $0 != "\n" }.drop { $0 == "`" || $0 == " " }.trimmingCharacters(in: .whitespaces)
+            return language.isEmpty ? "Code" : language
         }
     }
 
@@ -435,6 +449,11 @@ final class RichBlockView: NSView {
             show(showingSource ? makeSource() : (rendered ?? makeRendered()))
             window?.contentView?.layoutSubtreeIfNeeded()
         }
+    }
+
+    @objc private func copyCode() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.fenceBody(block.source), forType: .string)
     }
 
     private func setSourceTitle() {
@@ -471,9 +490,39 @@ final class RichBlockView: NSView {
             view = Self.picture(NSImage(data: Data(Self.fenceBody(block.source).utf8))) ?? makeProblem("The picture couldn\u{2019}t be drawn.")
         case .image:
             view = Self.picture(block.url.flatMap { NSImage(contentsOf: $0) }) ?? makeProblem("The image couldn\u{2019}t be read.")
+        case .code:
+            view = Self.scrollingCode(Self.fenceBody(block.source))
         }
         rendered = view
         return view
+    }
+
+    /// Code whose lines keep their length: one line is one line, and the panel scrolls sideways.
+    private static func scrollingCode(_ code: String) -> NSView {
+        let text = NSTextField(labelWithString: code)
+        text.font = .monospacedSystemFont(ofSize: DS.Text.body().pointSize - 1.5, weight: .regular)
+        text.textColor = .labelColor
+        text.isSelectable = true
+        text.lineBreakMode = .byClipping
+        text.usesSingleLineMode = false
+        text.maximumNumberOfLines = 0
+        text.sizeToFit()
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = true
+        scroll.hasVerticalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.horizontalScrollElasticity = .allowed
+        scroll.verticalScrollElasticity = .none
+        scroll.documentView = text
+        // As tall as the code; as wide as the card lets it be.
+        scroll.heightAnchor.constraint(equalToConstant: ceil(text.frame.height) + DS.Spacing.xs).isActive = true
+        let natural = scroll.widthAnchor.constraint(equalToConstant: ceil(text.frame.width))
+        natural.priority = .defaultLow
+        natural.isActive = true
+        scroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return scroll
     }
 
     private static func picture(_ image: NSImage?) -> NSView? {

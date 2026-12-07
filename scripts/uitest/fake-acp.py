@@ -132,6 +132,14 @@ for line in sys.stdin:
         if "FAIL" in said:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "The stand-in failed on purpose."}})
             continue
+        if "WIDE" in said:
+            # A diagram drawn in text characters, wider than the bubble, and code that fits.
+            row = "  ".join("+--------------+" for _ in range(6))
+            names = "  ".join("| /page-%d      |" % n for n in range(6))
+            reply = ("The pages:\n\n```\n" + row + "\n" + names + "\n" + row + "\n```\n\nAnd the fix:\n\n```swift\nlet width = ceil(title.width)\n```\n\nThat's all.")
+            text(sid, "agent_message_chunk", reply)
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if "RICH" in said:
             folder = folders.get(sid) or "."
             with open(os.path.join(folder, "chart.svg"), "w") as f:

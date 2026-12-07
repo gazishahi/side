@@ -924,3 +924,71 @@ final class AgentPickerModelListTests: XCTestCase {
         XCTAssertEqual(list.fittingSize.height, three.reduce(0) { $0 + $1.fittingSize.height } + 2 * DS.Spacing.xxs, accuracy: 1)
     }
 }
+
+/// A code block wider than the bubble scrolls sideways in a panel of its own: wrapped, a diagram
+/// or table drawn in text characters came apart (the owner, 2026-12-07). Code that fits stays in
+/// the bubble.
+@MainActor
+final class WideCodeBlockTests: XCTestCase {
+    func testOnlyACodeBlockWiderThanTheBubbleIsAPanelOfItsOwn() {
+        let columns = TextBlockView.codeColumns(bubbleWidth: 620)
+        XCTAssertGreaterThan(columns, 40)
+        let wide = String(repeating: "─", count: columns + 1)
+        let message = "Here:\n\n```\n\(wide)\n```\n\nAnd short:\n\n```swift\nlet x = 1\n```\n\nDone."
+        let segments = RichBlocks.segments(message, codeColumns: columns)
+        let kinds = segments.map { segment -> String in
+            if case .block(let block) = segment { return "\(block.kind)" } else { return "text" }
+        }
+        XCTAssertEqual(kinds, ["text", "code", "text"], "\(segments)")
+        XCTAssertEqual(RichBlocks.segments(message).count, 1, "without a width, nothing is wide")
+    }
+
+    func testAWidePanelScrollsSideways() throws {
+        let line = String(repeating: "x", count: 300)
+        let card = RichBlockView(block: .init(kind: .code, source: "```\n\(line)\n```"), maxWidth: 620)
+        card.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(card.fittingSize.width, 620)
+        let scroll = try XCTUnwrap(card.firstDescendant(NSScrollView.self))
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        XCTAssertGreaterThan(scroll.documentView?.frame.width ?? 0, scroll.frame.width)
+        XCTAssertEqual(RichBlockView.title(of: card.block), "Code")
+    }
+}
+
+/// A bubble is as tall as its text at the width it takes. It hugged its widest line, which for a
+/// code line left out the panel's indent on the right, so at that width the code wrapped once
+/// more than measured and the text after it spilled out of the bubble (the owner, 2026-12-07).
+@MainActor
+final class BubbleFitTests: XCTestCase {
+    private func heightNeeded(_ text: String, width: CGFloat) -> CGFloat {
+        // As the bubble shows it: without the renderer's closing newlines.
+        let rendered = NSMutableAttributedString(attributedString: MarkdownRenderer.render(text, baseFont: DS.Text.body(), textColor: .labelColor))
+        while let last = rendered.string.last, last.isNewline || last == " " { rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1)) }
+        return ceil(rendered.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
+    }
+
+    private func lines(_ text: String, width: CGFloat) -> Int {
+        let storage = NSTextStorage(attributedString: MarkdownRenderer.render(text, baseFont: DS.Text.body(), textColor: .labelColor))
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        var count = 0
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, _, _ in count += 1 }
+        return count
+    }
+
+    func testABubbleHoldsItsTextAtTheWidthItTakes() {
+        for text in ["And the fix:\n\n```swift\nlet width = ceil(title.width)\n```\n\nThat's all.",
+                     "```\nlet a = 1\n```",
+                     "Short."] {
+            let settled = TextBlockView(style: .received, body: text, maxBubbleWidth: 620)
+            XCTAssertGreaterThanOrEqual(settled.bodySize.height + 1, heightNeeded(text, width: settled.bodySize.width), text)
+            // Streaming measures as it goes; at the width it takes, nothing wraps that didn't.
+            let streamed = TextBlockView(style: .received, body: "", maxBubbleWidth: 620)
+            streamed.setBody(text, streaming: true)
+            XCTAssertEqual(lines(text, width: streamed.bodySize.width), lines(text, width: 596), "streaming: \(text)")
+        }
+    }
+}

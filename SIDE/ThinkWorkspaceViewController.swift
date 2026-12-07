@@ -21,6 +21,9 @@ private final class TranscriptContainerView: NSView {
 /// keeps the project open. This controller's only job is: render whichever runner it's currently
 /// attached to, and forward Send/Stop/Apply/Reject back to it.
 final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
+    /// Characters of code on a line of a reply's bubble (620 wide): a longer code block is a panel
+    /// of its own that scrolls sideways.
+    static var codeColumns: Int { TextBlockView.codeColumns(bubbleWidth: 620) }
     private let transcriptScroll = NSScrollView()
     private let transcriptContainer = TranscriptContainerView()
     private let transcriptStack = NSStackView()
@@ -2618,7 +2621,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     }
 
     private func streamingRichMessage(_ text: String) -> RichMessageView {
-        RichMessageView(streaming: text, image: { [weak self] in self?.projectImage($0) },
+        RichMessageView(streaming: text, image: { [weak self] in self?.projectImage($0) }, codeColumns: Self.codeColumns,
                         bubble: { [weak self] part in self?.receivedBubble(part) ?? NSView() },
                         bubbleIn: { ($0 as? BubbleRowView)?.bubble }, maxWidth: 620)
     }
@@ -2637,7 +2640,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         let finished = MarkdownRenderer.finishedBlocksEnd(in: text, from: scanned)
         guard finished > scanned else { return false }
         richScanned[index] = finished
-        return RichBlocks.holdsBlock(RichBlocks.slice(text, scanned, finished), image: { [weak self] in self?.projectImage($0) })
+        return RichBlocks.holdsBlock(RichBlocks.slice(text, scanned, finished), image: { [weak self] in self?.projectImage($0) }, codeColumns: Self.codeColumns)
     }
 
     /// One `RunTranscriptEntry` → exactly one view. Headers ("You"/"Assistant") aren't a
@@ -2731,11 +2734,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             if isStreaming(entry) {
                 let index = runner?.entries.lastIndex(where: { $0.id == entry.id })
                 let visible = index.flatMap { pacers[$0]?.visible } ?? text
-                if RichMessageView.streamedTextHoldsBlock(visible, image: { [weak self] in self?.projectImage($0) }) {
+                if RichMessageView.streamedTextHoldsBlock(visible, image: { [weak self] in self?.projectImage($0) }, codeColumns: Self.codeColumns) {
                     return streamingRichMessage(visible)
                 }
             } else if RichBlocks.mayContainBlocks(text) {
-                let segments = RichBlocks.segments(text, image: { [weak self] path in self?.projectImage(path) })
+                let segments = RichBlocks.segments(text, image: { [weak self] path in self?.projectImage(path) }, codeColumns: Self.codeColumns)
                 if segments.contains(where: { if case .block = $0 { return true } else { return false } }) {
                     return RichMessageView(segments: segments, bubble: { [weak self] part in self?.receivedBubble(part) ?? NSView() }, maxWidth: 620)
                 }
@@ -3021,7 +3024,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             }
             guard let bubble = (entryViews[index] as? BubbleRowView)?.bubble else { continue }
             // Rich blocks: the message is built again, its blocks drawn.
-            if RichBlocks.mayContainBlocks(text), RichBlocks.segments(text, image: { [weak self] in self?.projectImage($0) }).contains(where: { if case .block = $0 { return true } else { return false } }),
+            if RichBlocks.mayContainBlocks(text), RichBlocks.segments(text, image: { [weak self] in self?.projectImage($0) }, codeColumns: Self.codeColumns).contains(where: { if case .block = $0 { return true } else { return false } }),
                let block = blocks.first(where: { $0.entries.contains(index) }), !block.isGroup, block.slot.isRealized {
                 // The streamed text becomes its drawn blocks: one crossfade, not a cut.
                 DS.Motion.crossfade(block.slot, duration: DS.Motion.presentDuration)
@@ -3128,6 +3131,14 @@ final class TextBlockView: NSView, NSTextViewDelegate {
     private(set) var plainText: String = ""
 
     private static let insets = NSEdgeInsets(top: 7, left: 12, bottom: 8, right: 12)
+
+    /// How many characters of a code block fit on one line of a bubble `bubbleWidth` wide: its
+    /// code is indented 10 on each side (MarkdownRenderer), in the body size less 1.5, monospaced.
+    static func codeColumns(bubbleWidth: CGFloat) -> Int {
+        let font = NSFont.monospacedSystemFont(ofSize: DS.Text.body().pointSize - 1.5, weight: .regular)
+        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+        return max(1, Int((bubbleWidth - insets.left - insets.right - 20) / advance))
+    }
 
     /// Which side the speech tail points, if any. Errors are notices, not speech — no tail.
     private var tail: Tail {
@@ -3582,7 +3593,7 @@ final class TextBlockView: NSView, NSTextViewDelegate {
         let recent = NSRange(location: streamingMeasuredFrom, length: NSMaxRange(glyphs) - streamingMeasuredFrom)
         var bottom: CGFloat = 0
         measure.layout.enumerateLineFragments(forGlyphRange: recent) { _, used, _, lineGlyphs, _ in
-            self.streamingWidest = max(self.streamingWidest, used.maxX)
+            self.streamingWidest = max(self.streamingWidest, used.maxX + Self.rightIndent(measure.storage, measure.layout, lineGlyphs))
             self.streamingMeasuredFrom = lineGlyphs.location
             bottom = used.maxY
         }
@@ -3597,13 +3608,31 @@ final class TextBlockView: NSView, NSTextViewDelegate {
     /// width only grows: re-measuring both directions as words arrive made the edge wobble.
     private func fitToContent(_ rendered: NSAttributedString, monotonicWidth: Bool) {
         let availableWidth = maxBubbleWidth - Self.insets.left - Self.insets.right
-        let bounding = rendered.boundingRect(
-            with: NSSize(width: availableWidth, height: CGFloat.greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        let measuredWidth = max(10, min(ceil(bounding.width) + 2, availableWidth))
+        let storage = NSTextStorage(attributedString: rendered)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: availableWidth, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        var widest: CGFloat = 0
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, used, _, lineGlyphs, _ in
+            widest = max(widest, used.maxX + Self.rightIndent(storage, layout, lineGlyphs))
+        }
+        let measuredWidth = max(10, min(ceil(widest) + 2, availableWidth))
         bodyWidthConstraint.constant = monotonicWidth ? max(bodyWidthConstraint.constant, measuredWidth) : measuredWidth
+        // Its height at the width it takes, spacing between paragraphs included.
+        let bounding = rendered.boundingRect(with: NSSize(width: measuredWidth, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
         bodyHeightConstraint.constant = max(10, ceil(bounding.height) + 1)
+    }
+
+    /// The room a line keeps on its right (a code panel's tail indent): a bubble only as wide as
+    /// the line's text wrapped it once more than measured, and the text after spilled out of the
+    /// bubble (2026-12-07). With it, every line fits at the width taken, so the height holds.
+    private static func rightIndent(_ storage: NSTextStorage, _ layout: NSLayoutManager, _ glyphs: NSRange) -> CGFloat {
+        let index = layout.characterIndexForGlyph(at: glyphs.location)
+        guard index < storage.length, let style = storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle else { return 0 }
+        return style.tailIndent < 0 ? -style.tailIndent : 0
     }
 }
 
