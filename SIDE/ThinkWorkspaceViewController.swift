@@ -715,6 +715,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         refreshPermissionKeys()
         if isViewLoaded {
             renderFull()
+            // Its own conversation's title: only a reset or a first message set it, so a track
+            // switched to kept the title of the one left (2026-12-06).
+            refreshConversationTitle()
             if view.window != nil { runner?.acknowledgeCompletion() }
             layoutBranchPanel()
             scheduleBranchPanelRefresh()
@@ -2321,6 +2324,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         "following \(isFollowing) pill \(!latestPill.isHidden) room \(Int(transcriptStack.edgeInsets.bottom - Self.transcriptBottomInset)) fromBottom \(Int(distanceFromBottom()))"
             + (pinnedEntry.flatMap { blockTop(ofEntry: $0) }.map { " pinnedAt \(Int($0 - transcriptScroll.contentView.bounds.origin.y - transcriptScroll.contentInsets.top))" } ?? "")
     }
+
+    var conversationTitleForTesting: String { conversationTitle.stringValue }
 
     /// The transcript column's width and the container's: a card must never narrow the column.
     var columnWidthForTesting: String {

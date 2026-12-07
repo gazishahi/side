@@ -296,6 +296,29 @@ for line in sys.stdin:
         XCTAssertEqual(think.columnWidthForTesting, "column \(Int(ThinkWorkspaceViewController.columnWidth)) of 1100")
     }
 
+    /// Switching to a track shows that track's conversation's title, not the one left (an empty
+    /// track's "New conversation" stayed over a conversation with messages, 2026-12-06).
+    func testSwitchingTracksShowsTheTracksOwnTitle() throws {
+        DefaultAgent.chosenId = agent.id
+        defer { DefaultAgent.chosenId = nil }
+        let talked = try makeTrack()
+        let empty = try makeTrack()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let think = ThinkWorkspaceViewController()
+        window.contentViewController = think
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: talked.branchName)
+        let harness = context.runnerManager.runner(forTrackKey: talked.branchName)
+        harness.send("QUICK the pill's width")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        XCTAssertEqual(think.conversationTitleForTesting, "QUICK the pill's width")
+        think.reloadForTrackSwitch(trackKey: empty.branchName)
+        XCTAssertEqual(think.conversationTitleForTesting, "New conversation")
+        think.reloadForTrackSwitch(trackKey: talked.branchName)
+        XCTAssertEqual(think.conversationTitleForTesting, "QUICK the pill's width", "back on the track with messages: its own title")
+    }
+
     func testHeronIsRetiredReadOnlyAndCarriedOnByTheDefaultAgent() throws {
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }

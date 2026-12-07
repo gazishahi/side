@@ -211,8 +211,16 @@ public final class ACPHarness: Harness {
         headerWritten = true
         if let id = contents.conversationId { conversationId = id }
         storedAgentSessionId = contents.agentSessionId
-        // The changes pill: what this conversation's checkpoints changed.
-        for checkpoint in sessionStore?.checkpoints(forTrackKey: trackKey) ?? [] where checkpoint.agentSessionId == conversationId {
+        recountApplied()
+    }
+
+    /// The changes pill: what the checkpoints in this conversation changed. Those whose line is
+    /// in it, not those made under its id: an edit keeps the earlier part of a conversation under
+    /// a new id, and its checkpoints were left out of the count (2026-12-06).
+    private func recountApplied() {
+        appliedCounts.removeAll()
+        let shown = Set(entries.compactMap { entry -> UUID? in if case .checkpoint(let id, _) = entry.kind { return id } else { return nil } })
+        for checkpoint in sessionStore?.checkpoints(forTrackKey: trackKey) ?? [] where shown.contains(checkpoint.id) || checkpoint.agentSessionId == conversationId {
             for change in checkpoint.fileChanges {
                 let existing = appliedCounts[change.path] ?? (0, 0)
                 appliedCounts[change.path] = (existing.added + change.added, existing.removed + change.removed)
@@ -1159,6 +1167,7 @@ public final class ACPHarness: Harness {
         sessionId = forked
         cursors = cursors.filter { handle, _ in kept.contains { $0.sourceTurnId == handle } }
         entries = kept
+        recountApplied()
         notify(.reset)
         persistNewEntries()
         if let forked { recordAgentSession(forked) }

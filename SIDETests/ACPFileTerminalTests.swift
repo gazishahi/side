@@ -266,6 +266,20 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertEqual(since.count, 1, "the first message's turn made one")
         XCTAssertEqual(all.count, 1)
         XCTAssertTrue(h.checkpoints(fromMessage: handles[1]).since.isEmpty, "none from the later message on")
+
+        // Editing the later message keeps the first turn, so the pill still counts its checkpoint.
+        let before = h.appliedEditCounts.map(\.path)
+        XCTAssertFalse(before.isEmpty)
+        let done = expectation(description: "edited turn")
+        done.assertForOverFulfill = false
+        var started = false
+        h.addObserver { _ in
+            if h.phase.isBusy { started = true }
+            if started, h.phase == .finishedTurn { done.fulfill() }
+        }
+        h.editAndResend(turnId: handles[1], text: "echo again", attachments: [])
+        wait(for: [done], timeout: 30)
+        XCTAssertEqual(h.appliedEditCounts.map(\.path), before, "the kept part's checkpoint is still counted")
     }
 
     /// Claude Code's questions (AskUserQuestion, an ACP form) are asked on a card and answered
