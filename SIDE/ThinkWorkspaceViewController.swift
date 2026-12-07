@@ -893,6 +893,12 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     private func composerActionTapped() {
         guard let runner else { return }
+        // One of Side's own commands, typed whole with the menu closed: run, not sent to the agent.
+        let typed = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.hasPrefix("/"), Self.builtInSlashNames.contains(String(typed.dropFirst())), !agentCommands.contains(where: { $0.name == String(typed.dropFirst()) }) {
+            composer.clear()
+            return performSlashCommand(String(typed.dropFirst()))
+        }
         if let name = unknownCommand(in: composer.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
             composer.showNotice("\(runner.harnessName ?? "The agent") has no /\(name)")
             return
@@ -1572,6 +1578,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             settings.offersHeron = trackStore?.hasHeronHistory(key) ?? false
         }
         settings.onAgentChosen = { [weak self] id in self?.chooseAgent(id) }
+        settings.folder = workingRootURL?.path
         presentSessionPopover(settings)
     }
 
@@ -1875,6 +1882,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         ("new", "Start a new conversation", "square.and.pencil"),
         ("history", "Reopen a past conversation on this track", "clock.arrow.circlepath"),
         ("library", "Saved prompts, instruction files and more", "books.vertical"),
+        // Claude Code has no /status over ACP (it did nothing, 2026-12-06): Side's own, the
+        // session popover with the session's id and folder.
+        ("status", "Agent, model, account, context and session", "info.circle"),
     ]
 
     /// The agent's own commands, as it last listed them; empty for an agent that lists none.
@@ -1906,6 +1916,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         case "new": startNewConversation()
         case "history": showConversationHistory()
         case "library": onOpenLibrary?()
+        case "status": showSessionPopover()
         case _ where agentCommands.contains(where: { $0.name == name }):
             // Into the composer, not run: most take arguments, and the hint says which.
             composer.insertText("/\(name) ")
@@ -2326,6 +2337,12 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     }
 
     var conversationTitleForTesting: String { conversationTitle.stringValue }
+    /// Opens the newest report card's details (/context, /usage).
+    func toggleReportDetailsForTesting() {
+        func cards(in view: NSView) -> [AgentReportCard] { ((view as? AgentReportCard).map { [$0] } ?? []) + view.subviews.flatMap(cards) }
+        cards(in: view).last?.toggleDetails()
+    }
+    func showStatusForTesting() { performSlashCommand("status") }
 
     /// The transcript column's width and the container's: a card must never narrow the column.
     var columnWidthForTesting: String {
@@ -2669,6 +2686,12 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             }
             return row
         case .assistantText(let text):
+            // Claude Code's /context and /usage, as cards: they come whole, in one chunk.
+            switch AgentReport.parse(text) {
+            case .context(let report)?: return ContextReportCard(report)
+            case .usage(let report)?: return UsageReportCard(report)
+            case nil: break
+            }
             // A message holding a diagram, a table or a picture draws them (rich blocks); one
             // still arriving draws each as soon as it's finished.
             if isStreaming(entry) {

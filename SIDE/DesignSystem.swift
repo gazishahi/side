@@ -179,6 +179,16 @@ enum DS {
         static let updateReadyText = hex(0x7BD896, 0x17643A)
         static let statusIdle = NSColor.quaternaryLabelColor
 
+        // MARK: Series — a chart's categories (an agent's /context)
+        //
+        // Six hues apart from the status colours (no amber, red or the verified green) and from
+        // the accent's default blue, even in lightness so no category shouts; the darker of each
+        // pair for light mode. Beyond six, a chart groups the rest as "Other".
+        static let series: [NSColor] = [
+            hex(0x6E8FEA, 0x3F63C9), hex(0x9C7FE0, 0x7556C4), hex(0x4DB6AC, 0x2B8A80),
+            hex(0xE0896A, 0xC2603F), hex(0xD678A8, 0xB2527F), hex(0x8FB85C, 0x5E8A2E),
+        ]
+
         /// Full-row diff tints. No gutter bars, no `+`/`−` fills.
         static let diffAdded = dynamic(dark: NSColor(red: 95/255, green: 191/255, blue: 122/255, alpha: 0.11), light: NSColor(red: 46/255, green: 139/255, blue: 87/255, alpha: 0.10))
         static let diffRemoved = dynamic(dark: NSColor(red: 224/255, green: 101/255, blue: 92/255, alpha: 0.11), light: NSColor(red: 201/255, green: 67/255, blue: 58/255, alpha: 0.09))

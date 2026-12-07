@@ -71,6 +71,23 @@ public final class ACPHarness: Harness {
     /// tool call names (a write to one of them, once allowed, needs no second card — D9).
     private struct PendingPermission { let requestId: Any; let paths: Set<String> }
     private var pendingPermissions: [UUID: PendingPermission] = [:]
+    /// The agent's message being streamed, by its id (ACP `messageId`), and one not shown because
+    /// it repeats the one before it.
+    private var agentMessageId: String?
+    private var repeatedMessageId: String?
+
+    /// The agent's last message since the user's last one.
+    private var lastAgentMessageThisTurn: String? {
+        for entry in entries.reversed() {
+            switch entry.kind {
+            case .assistantText(let text): return text
+            case .userText: return nil
+            default: continue
+            }
+        }
+        return nil
+    }
+
     /// Questions waiting on the user: their entry, and the request to answer.
     private var pendingQuestions: [UUID: Any] = [:]
     /// Edit cards for unannounced writes, waiting on Apply/Reject: entry id → request and edit.
@@ -831,6 +848,21 @@ public final class ACPHarness: Harness {
         case "agent_message_chunk":
             guard let text = Self.text(update["content"]) else { return }
             thinkingIndex = nil
+            // The agent's message id, when it gives one: a new id is a message of its own, in a
+            // bubble of its own; chunks of one message join.
+            if let id = update["messageId"] as? String, id != agentMessageId {
+                if agentMessageId != nil { streamingIndex = nil }
+                agentMessageId = id
+                // Claude Code's `/context` comes twice, as two messages (its local command output
+                // and a copy; claude-agent-acp passes both on, 0.114.0): a message repeating the
+                // turn's previous one word for word isn't shown again.
+                if let previous = lastAgentMessageThisTurn,
+                   previous.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    repeatedMessageId = id
+                    return
+                }
+            }
+            if let id = update["messageId"] as? String, id == repeatedMessageId { return }
             if let index = streamingIndex, case .assistantText(var existing) = entries[index].kind {
                 // Let go of the entry's copy first, so the append doesn't copy the whole message
                 // per chunk (SIDE_RFC_HERON_EFFICIENCY.md, D6).

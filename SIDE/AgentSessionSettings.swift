@@ -274,8 +274,24 @@ final class AgentSessionSettingsViewController: NSViewController {
             if let account = harness.accountLabel {
                 stack.addArrangedSubview(note("Account: \(account)", color: .secondaryLabelColor))
             }
+            // The agent's session (`claude --resume` takes it), to copy: /status's last facts.
+            if let session = (harness as? ACPHarness)?.agentSessionId {
+                let copy = TextActionButton(title: "Copy")
+                copy.onPress = { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(session, forType: .string) }
+                let line = NSStackView(views: [note("Session: \(session)", color: .secondaryLabelColor), copy])
+                line.orientation = .horizontal
+                line.alignment = .centerY
+                line.spacing = DS.Spacing.xs
+                stack.addArrangedSubview(line)
+            }
+        }
+        if let folder {
+            stack.addArrangedSubview(note("Folder: \((folder as NSString).abbreviatingWithTildeInPath)", color: .secondaryLabelColor))
         }
     }
+
+    /// The folder the agent works in, shown last.
+    var folder: String?
 
     @objc private func agentChanged(_ sender: NSPopUpButton) {
         guard let id = sender.selectedItem?.representedObject as? String else { return }

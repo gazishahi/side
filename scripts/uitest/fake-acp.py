@@ -21,6 +21,8 @@ folders = {}
 asking = [None]
 caps = [{}]
 prompted = {}
+CONTEXT_REPORT = '## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 46.8k / 1m (5%)\n\n### Estimated usage by category\n\n| Category | Tokens | Percentage |\n|----------|--------|------------|\n| System prompt | 2.8k | 0.3% |\n| System tools | 1.9k | 0.2% |\n| MCP tools | 703 | 0.1% |\n| MCP server instructions | 3.7k | 0.4% |\n| MCP tools (deferred) | 186.4k | 18.6% |\n| System tools (deferred) | 19.4k | 1.9% |\n| Custom agents | 691 | 0.1% |\n| Memory files | 3.5k | 0.3% |\n| Skills | 9.9k | 1.0% |\n| Messages | 23.7k | 2.4% |\n| Free space | 920.2k | 92.0% |\n| Autocompact buffer | 33k | 3.3% |\n\n### MCP Tools\n\n| Tool | Server | Tokens |\n|------|--------|--------|\n| mcp__notes__search | notes | 1.1k |\n| mcp__notes__read | notes | 541 |\n| mcp__crm__find\\_contact | crm | 2.3k |\n\n### Custom Agents\n\n| Agent Type | Source | Tokens |\n|------------|--------|--------|\n| reviewer | User | 120 |\n\n### Skills\n\n| Skill | Source | Tokens |\n|-------|--------|--------|\n| pdf | Plugin | 300 |\n| slides | Plugin | 1.2k |'
+USAGE_REPORT = "## Usage\n\n> Claude team subscription usage\n\n### Limits\n\n**5-hour limit** — **13%** · Resets Dec 7, 3:19 AM EST\n\n`███░░░░░░░░░░░░░░░░░`\n\n**Weekly · all models** — **38%** · Resets Dec 7, 9:59 AM EST\n\n`████████░░░░░░░░░░░░`\n\n**Weekly · Fable** — **96%**\n\n`███████████████████░`\n\n---\n\n### This session\n\n| Cost | API time | Active |\n|:--|:--|:--|\n| $0.00 | 0s | 12m 38s |\n\n| Breakdown | Tokens |\n|:--|--:|\n| Input | 0 |\n| Output | 0 |\n| Cache read | 0 |\n| Cache write | 0 |\n\n---\n\n### What’s using your limits?\n\n> Approximate, overlapping measures · this machine only · excludes claude.ai\n\n**Last 24h** · 519 requests · 8 sessions\n\n- **85%** Start fresh when you switch tasks · run /clear\n- **18%** Turn off MCP servers you don't use · 20k tokens per request\n\n**Last 7d** · 3144 requests · 32 sessions\n\n- **93%** Review sessions active over many hours"
 waiting = [None]
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
@@ -187,6 +189,16 @@ for line in sys.stdin:
                     "question_1": {"type": "array", "title": "Extras", "description": "Which extras should it have?",
                                    "items": {"anyOf": [{"const": "Metrics", "title": "Metrics"}, {"const": "Expiry", "title": "Expiry"}]}},
                     "question_1_custom": {"type": "string", "title": "Other"}}}}})
+            continue
+        if "CONTEXT" in said or "USAGE" in said:
+            # Claude Code's /context (sent twice, as two messages, as claude-agent-acp 0.114.0
+            # passes it on) and /usage, as the adapter writes them.
+            if "CONTEXT" in said:
+                for mid in ("ctx-1", "ctx-2"):
+                    up(sid, {"sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": CONTEXT_REPORT}})
+            else:
+                up(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "use-1", "content": {"type": "text", "text": USAGE_REPORT}})
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         if "TOOLS" in said:
             # Reads in a row, searches in a row, an edit, and a read that fails.

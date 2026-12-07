@@ -253,6 +253,19 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertEqual(lastReply(reopened), "on fork-s#1: more, edited")
     }
 
+    /// The agent's message ids are kept: a new id is a bubble of its own, and a message that
+    /// repeats the turn's previous one word for word (Claude Code's /context, sent twice) isn't
+    /// shown again.
+    func testMessagesAreKeptApartByIdAndARepeatIsNotShownTwice() throws {
+        let h = try harness()
+        defer { h.teardown() }
+        func replies() -> [String] { h.entries.compactMap { if case .assistantText(let t) = $0.kind { return t } else { return nil } } }
+        _ = run(h, "context")
+        XCTAssertEqual(replies(), ["## Context Usage\n\n**Tokens:** 46.8k / 1m (5%)"], "the copy isn't shown")
+        _ = run(h, "twomessages")
+        XCTAssertEqual(Array(replies().suffix(2)), ["First part", "Second"], "one bubble a message")
+    }
+
     /// What an edit can put back: the checkpoints made from its message on, none from a later one.
     func testAnEditKnowsTheCheckpointsFromItsMessageOn() throws {
         let h = try harness(autonomy: .full)
@@ -828,6 +841,7 @@ import json, sys, os, time
 def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
 def up(u): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": u}})
 def say(t): up({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}})
+def sayas(t, mid): up({"sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": t}})
 nid = [1000]
 def call(method, params):
     nid[0] += 1; rid = nid[0]
@@ -920,7 +934,14 @@ for line in sys.stdin:
                     "question_1": {"type": "array", "title": "Extras", "description": "Which extras?",
                                    "items": {"anyOf": [{"const": "Auth", "title": "Auth"}, {"const": "Logs", "title": "Logs"}]}},
                     "question_1_custom": {"type": "string", "title": "Other"}}}}
-        if scenario == "echo":
+        if scenario == "context":
+            # Claude Code's /context through claude-agent-acp 0.114.0: the same report twice, as
+            # two messages (the second with a trailing newline more).
+            sayas("## Context Usage\n\n**Tokens:** 46.8k / 1m (5%)", "m1")
+            sayas("## Context Usage\n\n**Tokens:** 46.8k / 1m (5%)\n\n", "m2")
+        elif scenario == "twomessages":
+            sayas("First", "a1"); sayas(" part", "a1"); sayas("Second", "a2")
+        elif scenario == "echo":
             say("on %s: %s" % (sid, root))
         elif scenario == "forks":
             say(",".join(forks))

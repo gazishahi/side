@@ -130,6 +130,11 @@ Direction 03 (2026-10-30) holds the reasoning; these are the rules.
   capsule under the pointer, reaching their padding past the column), the one accent capsule
   right, its word alone and centred ("Next", "Submit"). Settled, the card shows each question in
   secondary with its answer under it.
+- **Report card** (an agent's /context, /usage, `AgentReportCards.swift`): a card at most 560
+  wide, padded `xxl`; a `heading` with its source trailing in caption, the one number that
+  matters, a capsule bar (`SegmentedBar`, parts in `DS.Color.series`, the rest the `scrimSoft`
+  track; a limit's bar the accent, amber from 80%, red from 95%), a short legend, and the long
+  lists folded under a "Show details" text action, values at the trailing edge.
 - **Transient surfaces:** popovers, sheets and in-place expansions only — scoped to the current
   track, dismissed by Escape and by any stage change, never persisted, never a second canvas.
 

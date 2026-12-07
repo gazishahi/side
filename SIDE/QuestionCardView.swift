@@ -528,7 +528,7 @@ final class QuestionOptionTile: NSView, NSTextFieldDelegate {
 
 /// A text action (Skip, Back): secondary text, and under the pointer the label colour on a
 /// tinted capsule, the padding around the word giving the tint its room.
-private final class TextActionButton: NSView {
+final class TextActionButton: NSView {
     static let padding = DS.Spacing.m
     var onPress: (() -> Void)?
     private let label = NSTextField(labelWithString: "")
@@ -556,6 +556,12 @@ private final class TextActionButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// A new word (a disclosure's "Show details" / "Hide details").
+    func setTitle(_ title: String) {
+        label.stringValue = title
+        setAccessibilityLabel(title)
+    }
 
     private func refresh() {
         label.textColor = hovering ? .labelColor : .secondaryLabelColor
