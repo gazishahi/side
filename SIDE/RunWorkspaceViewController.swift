@@ -439,6 +439,7 @@ final class RunWorkspaceViewController: NSViewController {
             serverLink.trailingAnchor.constraint(equalTo: statusLine.leadingAnchor, constant: -DS.Spacing.s),
             serverLink.leadingAnchor.constraint(greaterThanOrEqualTo: taskRow.trailingAnchor, constant: DS.Spacing.xl),
         ])
+        if !sessions.isEmpty { rebuildTabBar() }
     }
 
     /// Called every time the Run stage becomes visible — starts the first session lazily
@@ -918,6 +919,10 @@ final class RunWorkspaceViewController: NSViewController {
     }
 
     private func rebuildTabBar() {
+        // Tabs made before Terminal was first shown (a session restored at launch) wait for its
+        // view: the strip lays out views that are only in the bar once it's built (2026-12-07,
+        // "no common ancestor"). Building the view draws them.
+        guard isViewLoaded else { return }
         let titles = Self.distinctTitles(sessions.map(\.title))
         let checkouts = Dictionary(SessionRegistry.shared.sessions.compactMap { entry -> (UUID, SessionRegistry.Checkout)? in
             guard case .terminal(let id) = entry.source, let checkout = entry.checkout else { return nil }

@@ -135,6 +135,24 @@ final class TerminalSessionManagerTests: XCTestCase {
         XCTAssertEqual(run.sessionTitlesForTesting.count, 2)
     }
 
+    /// Tabs opened before Terminal was ever shown (a session restored at launch): the tab strip
+    /// lays out its views then, before they were in the bar, and Side crashed ("no common
+    /// ancestor", 2026-12-07).
+    func testTabsOpenedBeforeTerminalIsShownDontCrash() {
+        let root = FileManager.default.temporaryDirectory
+        let manager = TerminalSessionManager(projectRoot: root) { _ in root }
+        defer { manager.teardownAll() }
+        let run = RunWorkspaceViewController()
+        run.attach(to: manager)
+        XCTAssertFalse(run.isViewLoaded)
+        run.newSession()
+        run.newSession()
+        XCTAssertEqual(run.sessionTitlesForTesting.count, 2)
+        // Shown, the tabs are there.
+        run.loadViewIfNeeded()
+        XCTAssertEqual(run.tabStripForTesting.chips.count, 2)
+    }
+
     /// Tabs kept per track before (until 2026-11-12) come back as the project's, every track's.
     func testTabsRememberedPerTrackComeBackAsTheProjects() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("terminals-\(UUID().uuidString)", isDirectory: true)
