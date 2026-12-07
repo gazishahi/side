@@ -101,14 +101,28 @@ final class ACPFileTerminalTests: XCTestCase {
     /// into the conversation: /new after it, and the new session's same message, used to index
     /// the emptied entry list and trap (0.8.6, the owner, 2026-12-04).
     func testANewConversationAfterAnOpeningMessageTakesTheNextOne() throws {
-        try "".write(to: root.appendingPathComponent("note-on-open"), atomically: true, encoding: .utf8)
+        try "Welcome back.".write(to: root.appendingPathComponent("note-on-open"), atomically: true, encoding: .utf8)
         let h = try harness()
         defer { h.teardown() }
         let said = { h.entries.compactMap { if case .assistantText(let t) = $0.kind { return t } else { return nil } } }
         h.prepareSession()
-        XCTAssertTrue(waitFor { said() == ["Remote Control connected."] }, "\(h.entries.map(\.kind))")
+        XCTAssertTrue(waitFor { said() == ["Welcome back."] }, "\(h.entries.map(\.kind))")
         h.startNewConversation()
-        XCTAssertTrue(waitFor { said() == ["Remote Control connected."] }, "\(h.entries.map(\.kind))")
+        XCTAssertTrue(waitFor { said() == ["Welcome back."] }, "\(h.entries.map(\.kind))")
+    }
+
+    /// Claude Code with Remote Control on says so as each session opens, every launch: that's the
+    /// session's state, not something said to the person, so it's not in the conversation; the
+    /// session popover says Remote Control is on (the owner, 2026-12-07).
+    func testRemoteControlsNoticeIsTheSessionsStateNotAMessage() throws {
+        try "".write(to: root.appendingPathComponent("note-on-open"), atomically: true, encoding: .utf8)
+        let h = try harness()
+        defer { h.teardown() }
+        XCTAssertFalse(h.remoteControl)
+        h.prepareSession()
+        XCTAssertTrue(waitFor { h.remoteControl })
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(h.entries.isEmpty, "\(h.entries.map(\.kind))")
     }
 
     /// The agent's own commands are read as its session opens, and replaced whole when it lists
@@ -752,6 +766,36 @@ for line in sys.stdin:
         XCTAssertTrue(waitFor { h.agentOptions.first?.current == "big" }, "a new session opened")
     }
 
+    /// Claude Code keeps a session only once a message is sent in it: one opened and left empty
+    /// can't be reopened ("Resource not found", claude-agent-acp 0.114.0). Kept as the
+    /// conversation's session, it took the place of the one that remembered, and each launch said
+    /// "couldn't reopen" (the owner, 2026-12-07). A session is the conversation's once it's sent to.
+    func testASessionNothingWasSentInIsNotKeptForTheNextLaunch() throws {
+        let url = store.outsideLogURL(trackKey: "t", agentId: "mock")
+        OutsideSessionLog.append([.init(kind: .header, conversationId: UUID(), agentId: "mock", agentSessionId: "gone"),
+                                  .init(kind: .user, text: "earlier")], to: url)
+        let h = try harness()
+        defer { h.teardown() }
+        h.prepareSession()
+        XCTAssertTrue(waitFor { h.agentOptions.first?.current == "big" }, "a new session opened")
+        XCTAssertNotEqual(OutsideSessionLog.read(url).agentSessionId, "s", "nothing was sent in it")
+        _ = run(h, "read")
+        XCTAssertEqual(OutsideSessionLog.read(url).agentSessionId, "s", "sent to, it's the conversation's")
+    }
+
+    /// Side draws a ```mermaid block as a diagram, and Claude Code didn't know: asked for a
+    /// diagram, it drew one in text (the owner, 2026-12-07). An agent that takes instructions from
+    /// its client (`sessionCapabilities.systemPrompt`) is told, appended to its own.
+    func testTheAgentIsToldSideDrawsMermaid() throws {
+        let h = try harness()
+        defer { h.teardown() }
+        let said = run(h, "system-prompt")
+        let prompt = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(said.utf8)) as? [String: Any], said)
+        XCTAssertEqual(prompt["mode"] as? String, "append")
+        let text = ((prompt["content"] as? [[String: Any]]) ?? []).compactMap { $0["text"] as? String }.joined()
+        XCTAssertTrue(text.contains("```mermaid"), text)
+    }
+
     /// Opt-in live: Claude Code remembers across a relaunch, through `session/load`.
     func testLiveClaudeCodeRemembersAcrossARelaunch() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SIDE_LIVE_ACP"] == "1", "live agent test is opt-in")
@@ -865,13 +909,16 @@ for line in sys.stdin:
     if meth == "initialize":
         state["forms"] = "form" in p.get("clientCapabilities", {}).get("elicitation", {})
         state["cursors"] = "cursors" in p.get("clientCapabilities", {}).get("session", {})
-        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "fork": {}},
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "fork": {}, "systemPrompt": {"mode": {"override": {}}}},
                                        "promptCapabilities": {"image": "MOCK_NO_IMAGES" not in os.environ}}}})
     elif meth == "session/new":
         prompts["s"] = 0
+        state["systemPrompt"] = p.get("systemPrompt")
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s", "configOptions": options()}})
         # Claude Code with Remote Control on says so as a message as each session opens, outside any turn.
-        if os.path.exists(os.path.join(p["cwd"], "note-on-open")): say("Remote Control connected.")
+        # Or the file's own text, any message outside a turn.
+        note = os.path.join(p["cwd"], "note-on-open")
+        if os.path.exists(note): say(open(note).read() or "Remote Control connected: Continue this session from claude.ai/code or the Claude mobile app")
         up({"sessionUpdate": "available_commands_update", "availableCommands": [
             {"name": "compact", "description": "Clear history but keep a summary", "input": {"hint": "<optional custom summarization instructions>"}},
             {"name": "review", "description": "Review a pull request"},
@@ -958,6 +1005,9 @@ for line in sys.stdin:
         elif scenario == "images":
             # What came: each block's type (an image's with its type and size), in order.
             say(",".join(b["type"] + (":" + b["mimeType"] + ":" + str(len(b["data"])) if b["type"] == "image" else "") for b in p["prompt"]))
+        elif scenario == "system-prompt":
+            # What Side added to the agent's instructions.
+            say(json.dumps(state.get("systemPrompt")))
         elif scenario == "read":
             say("R1:" + res(call("fs/read_text_file", {"sessionId": "s", "path": f("a.txt")}), "content"))
             say("R2:" + res(call("fs/read_text_file", {"sessionId": "s", "path": f("b.txt"), "line": 1, "limit": 1}), "content"))

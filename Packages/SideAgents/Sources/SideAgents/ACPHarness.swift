@@ -130,6 +130,22 @@ public final class ACPHarness: Harness {
     private var storedAgentSessionId: String?
     /// The agent said it can reopen a session (`agentCapabilities.loadSession`).
     private var agentCanLoadSession = false
+    /// The agent takes instructions from its client, added to its own (`sessionCapabilities.systemPrompt`).
+    private var agentTakesSystemPrompt = false
+
+    /// What Side adds to such an agent's instructions: what its transcript draws. Asked for a
+    /// diagram, Claude Code drew one in text characters, not knowing Side draws Mermaid (2026-12-07).
+    static let clientInstructions = """
+        You're working inside Side, a Mac app that shows your replies as rendered Markdown. When a \
+        diagram would help, write it as a ```mermaid code block: Side draws it. Don't draw diagrams \
+        or tables with text characters; use Mermaid for diagrams and Markdown tables for tables.
+        """
+
+    /// `systemPrompt` for opening a session, when the agent takes one.
+    private var systemPromptParams: [String: Any] {
+        guard agentTakesSystemPrompt else { return [:] }
+        return ["systemPrompt": ["mode": "append", "content": [["type": "text", "text": Self.clientInstructions]]]]
+    }
     /// While the agent replays a reopened session's history: Side's record already shows it.
     private var replaying = false
     /// The replay is drawn after all: a session Side has no record of, opened from the agent's
@@ -428,6 +444,10 @@ public final class ACPHarness: Harness {
     /// The agent takes pictures in a prompt (`agentCapabilities.promptCapabilities.image`).
     public private(set) var takesImages = false
 
+    /// Claude Code said Remote Control is on for this session: it can be continued from
+    /// claude.ai/code or the Claude app.
+    public private(set) var remoteControl = false
+
     /// The prompt's content blocks: ACP image blocks (base64 and its type), then the text.
     static func promptBlocks(_ text: String, images: [AgentImageAttachment]) -> [[String: Any]] {
         images.map { ["type": "image", "data": $0.base64, "mimeType": $0.mediaType] }
@@ -442,6 +462,10 @@ public final class ACPHarness: Harness {
             images = []
             guard !text.isEmpty else { return finishTurn(stopReason: "end_turn") }
         }
+        // Claude Code keeps a session only once something is sent in it, so it becomes the
+        // conversation's now: an empty one, kept at session/new, couldn't be reopened and took the
+        // place of the one that remembered (2026-12-07).
+        recordAgentSession(sessionId)
         armStallTimer()
         connection?.request("session/prompt", params: [
             "sessionId": sessionId,
@@ -634,6 +658,7 @@ public final class ACPHarness: Harness {
                 self.agentCanLoadSession = (capabilities?["loadSession"] as? Bool) ?? false
                 self.agentCanListSessions = (capabilities?["sessionCapabilities"] as? [String: Any])?["list"] != nil
                 self.agentCanFork = (capabilities?["sessionCapabilities"] as? [String: Any])?["fork"] != nil
+                self.agentTakesSystemPrompt = (capabilities?["sessionCapabilities"] as? [String: Any])?["systemPrompt"] != nil
                 self.agentTakesHTTPTools = ((capabilities?["mcpCapabilities"] as? [String: Any])?["http"] as? Bool) ?? false
                 self.takesImages = ((capabilities?["promptCapabilities"] as? [String: Any])?["image"] as? Bool) ?? false
                 // The ACP steering extension, advertised in the top-level `_meta`.
@@ -741,7 +766,7 @@ public final class ACPHarness: Harness {
         // record already shows it.
         if let stored = storedAgentSessionId, agentCanLoadSession {
             replaying = true
-            connection.request("session/load", params: ["sessionId": stored, "cwd": root.path, "mcpServers": mcpServers]) { [weak self] result in
+            connection.request("session/load", params: ["sessionId": stored, "cwd": root.path, "mcpServers": mcpServers].merging(systemPromptParams) { a, _ in a }) { [weak self] result in
                 guard let self else { return }
                 self.replaying = false
                 switch result {
@@ -771,7 +796,7 @@ public final class ACPHarness: Harness {
             }
             return
         }
-        connection.request("session/new", params: ["cwd": root.path, "mcpServers": mcpServers]) { [weak self] result in
+        connection.request("session/new", params: ["cwd": root.path, "mcpServers": mcpServers].merging(systemPromptParams) { a, _ in a }) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error):
@@ -783,7 +808,6 @@ public final class ACPHarness: Harness {
                     return
                 }
                 self.sessionId = id
-                self.recordAgentSession(id)
                 (self.agentOptions, self.optionBacking) = Self.options(from: value)
                 self.applyPreferredOptions()
                 self.rememberKnownOptions()
@@ -847,6 +871,13 @@ public final class ACPHarness: Harness {
             availableCommands = Self.commands(update["availableCommands"])
         case "agent_message_chunk":
             guard let text = Self.text(update["content"]) else { return }
+            // Claude Code with Remote Control on says so as each session opens, outside any turn:
+            // the session's state, shown in its popover, not a reply (the owner, 2026-12-07).
+            if !phase.isBusy, streamingIndex == nil, text.hasPrefix("Remote Control connected") {
+                remoteControl = true
+                notify(.phaseChanged)
+                return
+            }
             thinkingIndex = nil
             // The agent's message id, when it gives one: a new id is a message of its own, in a
             // bubble of its own; chunks of one message join.
@@ -1159,7 +1190,7 @@ public final class ACPHarness: Harness {
             }
             let root = self.rootProvider()
             let mcpServers = self.sideToolServers() + (self.usageProjectPath.map { MCPServerStore.acpDescriptors(forProject: $0, searchPath: self.launchSearchPath) as [Any] } ?? [])
-            connection.request("session/fork", params: ["sessionId": current, "cursorId": cursor, "cwd": root.path, "mcpServers": mcpServers]) { [weak self] result in
+            connection.request("session/fork", params: ["sessionId": current, "cursorId": cursor, "cwd": root.path, "mcpServers": mcpServers].merging(systemPromptParams) { a, _ in a }) { [weak self] result in
                 guard let self else { return }
                 self.setPhase(.idle)
                 switch result {
