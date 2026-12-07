@@ -321,9 +321,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             // wins, then the agent's.
             let harness = self.runner as? ACPHarness
             let agentName = harness?.agent.displayName ?? "Agent"
-            var items = Self.slashCommands.map {
-                SuggestionItem(value: $0.name, title: "/\($0.name)", detail: $0.blurb, symbol: $0.symbol, group: "Side")
-            }
+            var items = Self.sideSlashItems
             let agent = self.agentCommands.filter { !Self.builtInSlashNames.contains($0.name) }
             let isMCP: (AgentCommand) -> Bool = { $0.name.hasPrefix("mcp:") }
             items += agent.filter { !isMCP($0) }.map {
@@ -1878,14 +1876,24 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// below, restated — a command that exists here but does nothing is worse than no palette.
     /// Side's own. The agent's follow (`agentCommands`); Heron's autonomy commands went with it
     /// (SIDE_RFC_AGENT_STAGE_POLISH.md: an agent's modes are in the pill).
-    private static let slashCommands: [(name: String, blurb: String, symbol: String)] = [
-        ("new", "Start a new conversation", "square.and.pencil"),
-        ("history", "Reopen a past conversation on this track", "clock.arrow.circlepath"),
-        ("library", "Saved prompts, instruction files and more", "books.vertical"),
+    /// Side's own commands. `shortcut` is the `Shortcuts` command that does the same from the
+    /// keyboard, shown on the command's row.
+    private static let slashCommands: [(name: String, blurb: String, symbol: String, shortcut: String?)] = [
+        ("new", "Start a new conversation", "square.and.pencil", nil),
+        ("history", "Reopen a past conversation on this track", "clock.arrow.circlepath", nil),
+        ("library", "Saved prompts, instruction files and more", "books.vertical", "window.library"),
         // Claude Code has no /status over ACP (it did nothing, 2026-12-06): Side's own, the
         // session popover with the session's id and folder.
-        ("status", "Agent, model, account, context and session", "info.circle"),
+        ("status", "Agent, model, account, context and session", "info.circle", nil),
     ]
+
+    /// Side's commands as `/` menu rows, each with its shortcut as the person has it set.
+    static var sideSlashItems: [SuggestionItem] {
+        slashCommands.map {
+            SuggestionItem(value: $0.name, title: "/\($0.name)", detail: $0.blurb, symbol: $0.symbol, group: "Side",
+                           shortcut: $0.shortcut.flatMap { Shortcuts.chord($0)?.display } ?? "")
+        }
+    }
 
     /// The agent's own commands, as it last listed them; empty for an agent that lists none.
     private var agentCommands: [AgentCommand] { (runner as? ACPHarness)?.availableCommands ?? [] }

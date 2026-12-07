@@ -12,6 +12,8 @@ struct SuggestionItem: Equatable {
     var group: String = ""
     /// A row that says something and can't be chosen ("Loading Claude Code's commands…").
     var isPlaceholder = false
+    /// The keys that do the same outside the menu ("⇧⌘L"), shown at the row's end; empty for none.
+    var shortcut: String = ""
 }
 
 /// Best first, the editor's completion ranking applied to names: an exact name, then a prefix,
@@ -356,7 +358,8 @@ final class MentionCompletionPopup: NSObject {
         let widest = items.prefix(200).map { item -> CGFloat in
             let name = (item.title as NSString).size(withAttributes: [.font: DS.Menu.name()]).width
             let detail = item.detail.isEmpty ? 0 : (item.detail as NSString).size(withAttributes: [.font: DS.Menu.detail()]).width + DS.Spacing.m
-            return ceil(name + detail + chrome)
+            let shortcut = item.shortcut.isEmpty ? 0 : (item.shortcut as NSString).size(withAttributes: [.font: DS.Text.caption(.medium)]).width + DS.Spacing.m
+            return ceil(name + detail + shortcut + chrome)
         }.max() ?? DS.Menu.minWidth
         return min(max(widest, DS.Menu.minWidth), DS.Menu.maxWidth)
     }
@@ -411,11 +414,12 @@ private final class SuggestionHeaderCell: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
-/// Symbol, name, description, and ↩ on the selected row.
+/// Symbol, name, description, the row's shortcut if it has one, and ↩ on the selected row.
 private final class SuggestionCell: NSTableCellView {
     private let symbol = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
+    private let shortcutHint = NSTextField(labelWithString: "")
     private let returnHint = NSTextField(labelWithString: "\u{21A9}")
     private var fullDetail = ""
 
@@ -434,13 +438,22 @@ private final class SuggestionCell: NSTableCellView {
         returnHint.font = DS.Text.caption(.medium)
         returnHint.textColor = .tertiaryLabelColor
         returnHint.isHidden = true
+        shortcutHint.font = DS.Text.caption(.medium)
+        shortcutHint.textColor = .tertiaryLabelColor
+        shortcutHint.isHidden = true
         // The name wins the room; the description gives way, then the name.
         name.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         name.setContentHuggingPriority(.required, for: .horizontal)
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detail.setContentHuggingPriority(.defaultLow, for: .horizontal)
         returnHint.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [symbol, name, detail, returnHint] as [NSView] {
+        shortcutHint.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // The shortcut, then ↩ when selected: a stack, so a hidden one leaves no gap.
+        let hints = NSStackView(views: [shortcutHint, returnHint])
+        hints.orientation = .horizontal
+        hints.alignment = .firstBaseline
+        hints.spacing = DS.Spacing.s
+        for view in [symbol, name, detail, hints] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -454,9 +467,9 @@ private final class SuggestionCell: NSTableCellView {
             name.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.55),
             detail.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: DS.Spacing.m),
             detail.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
-            returnHint.leadingAnchor.constraint(greaterThanOrEqualTo: detail.trailingAnchor, constant: DS.Spacing.m),
-            returnHint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
-            returnHint.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
+            hints.leadingAnchor.constraint(greaterThanOrEqualTo: detail.trailingAnchor, constant: DS.Spacing.m),
+            hints.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
+            hints.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
         ])
     }
 
@@ -469,7 +482,9 @@ private final class SuggestionCell: NSTableCellView {
         fullDetail = item.detail
         detail.stringValue = item.detail
         detail.lineBreakMode = truncatesHead ? .byTruncatingHead : .byTruncatingTail
-        setAccessibilityLabel(item.detail.isEmpty ? item.title : "\(item.title), \(item.detail)")
+        shortcutHint.stringValue = item.shortcut
+        shortcutHint.isHidden = item.shortcut.isEmpty
+        setAccessibilityLabel([item.title, item.detail, item.shortcut].filter { !$0.isEmpty }.joined(separator: ", "))
         needsLayout = true
     }
 

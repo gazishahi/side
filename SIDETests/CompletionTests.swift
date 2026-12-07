@@ -249,6 +249,14 @@ final class SuggestionRankingTests: XCTestCase {
         SuggestionItem(value: name, title: "/\(name)", detail: detail, symbol: "command")
     }
 
+    /// A command that has a shortcut shows it, as the person has it set; the others show none.
+    @MainActor func testSidesCommandsShowTheirShortcuts() {
+        let items = Dictionary(uniqueKeysWithValues: ThinkWorkspaceViewController.sideSlashItems.map { ($0.value, $0.shortcut) })
+        XCTAssertEqual(items["library"], Shortcuts.chord("window.library")?.display)
+        XCTAssertFalse(items["library"]?.isEmpty ?? true)
+        XCTAssertEqual(items["new"], "")
+    }
+
     private func ranked(_ items: [SuggestionItem], _ query: String) -> [String] {
         SuggestionRanking.ranked(items, query: query).map(\.value)
     }
