@@ -2,6 +2,20 @@ import XCTest
 @testable import SideAgents
 @testable import Side
 
+/// A window showing the Agent stage at a real window's size. Given a view controller, a window
+/// takes its view's size, and the stage's was a 147 pt transcript: tests that checked layout
+/// there said nothing about the code (2026-12-05).
+extension XCTestCase {
+    @MainActor static func stageWindow(showing think: ThinkWorkspaceViewController, size: NSSize = NSSize(width: 900, height: 700)) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = think
+        window.setContentSize(size)
+        window.layoutIfNeeded()
+        return window
+    }
+}
+
 @MainActor
 final class ThinkTranscriptTests: XCTestCase {
     private var root: URL!
@@ -133,11 +147,9 @@ for line in sys.stdin:
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }
         let track = try makeTrack()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
         let think = ThinkWorkspaceViewController()
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
+        defer { window.close() }
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
         let harness = context.runnerManager.runner(forTrackKey: track.branchName)
         let told = { harness.entries.compactMap { entry -> String? in if case .assistantText(let t) = entry.kind { return t }; return nil }.last }
@@ -166,11 +178,9 @@ for line in sys.stdin:
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }
         let track = try makeTrack()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
         let think = ThinkWorkspaceViewController()
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
+        defer { window.close() }
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
         let harness = context.runnerManager.runner(forTrackKey: track.branchName)
         let said = { harness.entries.compactMap { entry -> String? in
@@ -211,16 +221,11 @@ for line in sys.stdin:
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }
         let track = try makeTrack()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
         let think = ThinkWorkspaceViewController()
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
+        defer { window.close() }
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
         let harness = context.runnerManager.runner(forTrackKey: track.branchName)
-        // Given a view controller, a window takes its view's size: back to a real window's.
-        window.setContentSize(NSSize(width: 900, height: 700))
-        window.layoutIfNeeded()
         let state = { think.scrollStateForTesting }
 
         think.sendAsTyped("Short one QUICK")
@@ -255,11 +260,9 @@ for line in sys.stdin:
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }
         let track = try makeTrack()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
         let think = ThinkWorkspaceViewController()
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
+        defer { window.close() }
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
         let harness = context.runnerManager.runner(forTrackKey: track.branchName)
 
@@ -281,12 +284,9 @@ for line in sys.stdin:
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }
         let track = try makeTrack()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
         let think = ThinkWorkspaceViewController()
-        window.contentViewController = think
-        window.setContentSize(NSSize(width: 1100, height: 700))
+        let window = Self.stageWindow(showing: think, size: NSSize(width: 1100, height: 700))
+        defer { window.close() }
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
         let harness = context.runnerManager.runner(forTrackKey: track.branchName)
         harness.send("Tidy the store")
@@ -303,11 +303,9 @@ for line in sys.stdin:
         defer { DefaultAgent.chosenId = nil }
         let talked = try makeTrack()
         let empty = try makeTrack()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
         let think = ThinkWorkspaceViewController()
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
+        defer { window.close() }
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: talked.branchName)
         let harness = context.runnerManager.runner(forTrackKey: talked.branchName)
         harness.send("QUICK the pill's width")
@@ -324,11 +322,9 @@ for line in sys.stdin:
         defer { DefaultAgent.chosenId = nil }
         let empty = try makeTrack()
         context.trackStore.setHarness(nil, forTrackKey: empty.branchName)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
         let think = ThinkWorkspaceViewController()
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
+        defer { window.close() }
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: empty.branchName)
         XCTAssertEqual(context.trackStore.harness(forTrackKey: empty.branchName)?.id, agent.id, "nothing to read: on the default agent")
         XCTAssertFalse(think.isRetiredHeron)
@@ -362,11 +358,9 @@ for line in sys.stdin:
         XCTAssertFalse(folder.stateDirectory.path.hasPrefix(plain.path), "Side's records live outside the folder")
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
         let think = ThinkWorkspaceViewController()
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
+        defer { window.close() }
         think.configure(runnerManager: folder.runnerManager, trackStore: folder.trackStore, projectPath: plain.path, trackKey: nil)
         XCTAssertTrue(think.isAttachedToRunner, "a conversation, with no track and no git")
         XCTAssertEqual(think.attachedHarnessName, agent.displayName)
@@ -490,9 +484,7 @@ for line in sys.stdin:
         context.trackStore.setHarness(agent.id, forTrackKey: track.branchName)
         let think = ThinkWorkspaceViewController()
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
         window.orderFront(nil)
         defer { window.close() }
         Spoken.isEnabled = { true }
@@ -512,9 +504,7 @@ for line in sys.stdin:
         context.trackStore.setHarness(agent.id, forTrackKey: track.branchName)
         let think = ThinkWorkspaceViewController()
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
         window.orderFront(nil)
         defer { window.close() }
         let harness = context.runnerManager.runner(forTrackKey: track.branchName)
@@ -569,9 +559,7 @@ for line in sys.stdin:
         context.trackStore.setHarness(agent.id, forTrackKey: track.branchName)
         let think = ThinkWorkspaceViewController()
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
         window.orderFront(nil)
         defer { window.close() }
         let harness = context.runnerManager.runner(forTrackKey: track.branchName)
@@ -694,9 +682,7 @@ for line in sys.stdin:
         context.trackStore.setHarness(agent.id, forTrackKey: track.branchName)
         let think = ThinkWorkspaceViewController()
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = think
+        let window = Self.stageWindow(showing: think)
         window.orderFront(nil)
         defer { window.close() }
         let harness = context.runnerManager.runner(forTrackKey: track.branchName)
