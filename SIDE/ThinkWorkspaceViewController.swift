@@ -104,6 +104,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// Shown while the transcript isn't following the latest (step 6): takes you back down.
     private let latestPill = ChipButton(symbolName: "arrow.down", accessibilityLabel: "Jump to the latest message")
     private let latestPillGlass = DS.makeGlass(cornerRadius: 14)
+    /// How far above the composer "Jump to latest" sits: `m` above whatever is on the composer
+    /// (`placeLatestPill`). Anchored to the queue strip's top, it floated a whole empty row and a
+    /// queue's room above the composer when neither was there (the owner, 2026-12-06).
+    private lazy var latestPillBottom = latestPill.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -DS.Spacing.m)
     /// The transcript keeps the latest in view: true until the user scrolls up, again once they're
     /// back at the bottom, and on sending.
     private var isFollowing = true
@@ -192,6 +196,14 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     var questionForTesting: String { waitingQuestion?.stateForTesting ?? (runner?.entries.reversed().lazy.compactMap { entry -> String? in if case .question(let q) = entry.kind { return "settled \(q.outcomeText ?? "")" } else { return nil } }.first ?? "none") }
     func questionPickForTesting(_ title: String) { waitingQuestion?.pickForTesting(title) }
     func questionHoverForTesting(_ target: String) { waitingQuestion?.hoverForTesting(target) }
+    /// Edit on the `n`th message sent (from 1), as its Edit button does.
+    func editMessageForTesting(_ n: Int) {
+        guard let entries = runner?.entries else { return }
+        let sent = entries.indices.filter { if case .userText = entries[$0].kind { return entries[$0].sourceTurnId != nil } else { return false } }
+        guard sent.indices.contains(n - 1), let turnId = entries[sent[n - 1]].sourceTurnId,
+              let row = entryViews[sent[n - 1]] as? BubbleRowView else { return }
+        beginEditingMessage(turnId: turnId, row: row)
+    }
     func questionTypeForTesting(_ text: String) { waitingQuestion?.typeForTesting(text) }
     func composerAttachForTesting(_ path: String) { NSImage(contentsOfFile: path).map(composer.addImageAttachment) }
     func menuKeyForTesting(_ key: String) {
@@ -410,7 +422,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         queueStrip.onResume = { [weak self] in self?.resumeQueue() }
         view.addSubview(queueStrip)
         latestPill.glassBackdrop = latestPillGlass
-        latestPill.setLabel("Jump to latest", tint: .secondaryLabelColor)
+        // The words without `setLabel`'s padding spaces: the leading one widened the gap after the
+        // arrow past the capsule's own padding, and the label read as loose.
+        latestPill.title = "Jump to latest"
+        latestPill.contentTintColor = .secondaryLabelColor
         latestPill.onPress = { [weak self] in self?.jumpToLatest() }
         latestPill.isHidden = true
         latestPillGlass.isHidden = true
@@ -526,11 +541,13 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             queueStrip.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -(DS.Spacing.s + 30)),
             // Over the transcript's foot, centred above the composer and whatever sits on it.
             latestPill.centerXAnchor.constraint(equalTo: composer.centerXAnchor),
-            latestPill.bottomAnchor.constraint(equalTo: queueStrip.topAnchor, constant: -DS.Spacing.m),
+            latestPillBottom,
             latestPillGlass.topAnchor.constraint(equalTo: latestPill.topAnchor, constant: -2),
             latestPillGlass.bottomAnchor.constraint(equalTo: latestPill.bottomAnchor, constant: 2),
             latestPillGlass.leadingAnchor.constraint(equalTo: latestPill.leadingAnchor, constant: -DS.Spacing.s),
-            latestPillGlass.trailingAnchor.constraint(equalTo: latestPill.trailingAnchor, constant: DS.Spacing.s),
+            // `xs` on the trailing side: the title brings its own margin there, so the word ends as
+            // far from the capsule's edge as the arrow begins.
+            latestPillGlass.trailingAnchor.constraint(equalTo: latestPill.trailingAnchor, constant: DS.Spacing.xs),
             // Beside the changes pill rather than on a row of its own: they're both one-line
             // status capsules on the same band above the composer, and stacking them pushed the
             // transcript up by a whole row for a state that lasts a few seconds.
@@ -901,12 +918,18 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         // what the other says.
         let proceed = { [weak self, runner] in
             guard let self else { return }
-            self.composer.clear()
             if let turnId = self.editingTurnId {
-                self.endEditingMessage()
-                runner.editAndResend(turnId: turnId, text: text, attachments: attachments)
+                // The agent changed files after that message: whether they go back too is asked
+                // each time (the owner, 2026-12-06), as Claude Code's own rewind offers both.
+                self.askToRestoreFiles(editing: turnId) { [weak self] in
+                    guard let self else { return }
+                    self.composer.clear()
+                    self.endEditingMessage()
+                    runner.editAndResend(turnId: turnId, text: text, attachments: attachments)
+                }
                 return
             }
+            self.composer.clear()
             runner.send(self.takingReplyQuote(text), attachments: attachments)
         }
         if let tab = liveTerminalTab() { return confirmBothLive(tab: tab, sending: true, then: proceed) }
@@ -1095,6 +1118,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// The reply chip shares the editing chip's place: the composer is either replacing a
     /// message or quoting one, never both.
     private func refreshReplyChip() {
+        defer { placeLatestPill() }
         guard let quote = replyQuote else {
             editingChip.isHidden = true
             editingChipGlass.isHidden = true
@@ -1141,7 +1165,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     private func beginEditingMessage(turnId: UUID, row: BubbleRowView) {
         guard let runner, !runner.phase.isBusy else { return }
-        guard let draft = runner.editableMessage(turnId: turnId) else { return }
+        guard let draft = runner.editableMessage(turnId: turnId) else {
+            composer.showNotice("\(runner.harnessName ?? "The agent") can't go back to that message.")
+            return
+        }
         // A second edit replaces the first rather than stacking — same reasoning as the one-slot
         // message queue: "I've changed my mind about which one" is what a second click means.
         endEditingMessage()
@@ -1153,6 +1180,44 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         composer.setAttachments(draft.attachments)
         refreshEditingBanner()
         composer.focus()
+    }
+
+    /// Before an edit goes back to a message the agent changed files after: restore the files
+    /// too (the checkpoints from that message on, reversed by one new commit; nothing deleted),
+    /// keep them, or cancel. With no such changes, straight on.
+    private func askToRestoreFiles(editing turnId: UUID, then edit: @escaping () -> Void) {
+        guard let acp = runner as? ACPHarness, let root = workingRootURL, let window = view.window else { return edit() }
+        let (since, all) = acp.checkpoints(fromMessage: turnId)
+        guard let first = since.first else { return edit() }
+        let files = Set(since.flatMap { $0.fileChanges.map(\.path) }).count
+        let alert = NSAlert()
+        alert.messageText = "Restore the files too?"
+        alert.informativeText = "\(acp.harnessName ?? "The agent") changed \(files) file\(files == 1 ? "" : "s") after this message. Restoring reverses those changes with a new commit; nothing is deleted, and the restore can itself be undone. Keeping them leaves the files as they are now."
+        alert.addButton(withTitle: "Restore Files")
+        alert.addButton(withTitle: "Keep Files")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            switch response {
+            case .alertFirstButtonReturn:
+                let commits = CheckpointRestore.commitsToRevert(checkpoints: all, target: first, scope: .throughLatest)
+                let message = CheckpointRestore.revertMessage(target: first, scope: .throughLatest, count: commits.count)
+                switch CheckpointRestore.perform(commits: commits, message: message, worktreePath: root.path) {
+                case .reverted, .nothingToDo:
+                    edit()
+                case .conflicted(let paths):
+                    self.composer.showNotice("Couldn't restore the files: \(paths.prefix(3).joined(separator: ", ")) changed since. Nothing was changed.")
+                case .stagedChanges:
+                    self.composer.showNotice("You have changes staged. Commit or unstage them, then edit again; nothing was changed.")
+                case .failed(let reason):
+                    self.composer.showNotice("Couldn't restore the files: \(reason)")
+                }
+            case .alertSecondButtonReturn:
+                edit()
+            default:
+                break
+            }
+        }
     }
 
     private func endEditingMessage() {
@@ -1167,6 +1232,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// can only ever show one state at a time (the composer cannot be both, since editing is
     /// refused while a turn is running and queuing only happens while one is).
     private func refreshEditingBanner() {
+        defer { placeLatestPill() }
         guard editingTurnId != nil else {
             refreshQueue()
             refreshReplyChip()
@@ -1174,8 +1240,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         }
         editingChip.setSymbol("pencil")
         editingChip.setAccessibilityLabel("Editing a sent message. Click to cancel")
-        editingChip.setLabel("Editing. Sending moves the rest to a branch", tint: .secondaryLabelColor)
-        editingChip.toolTip = "Escape to cancel. The replaced turns are kept as a separate conversation."
+        // Says what sending does: the message and what followed are replaced, and the original
+        // isn't lost (it's in History, as a branch was for Heron).
+        editingChip.setLabel("Editing. Sending replaces this message and what followed", tint: .secondaryLabelColor)
+        editingChip.toolTip = "Escape to cancel. The conversation as it was is kept in History."
         editingChip.isHidden = false
         editingChipGlass.isHidden = false
         queueStrip.isHidden = true
@@ -1370,6 +1438,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     }
 
     private func refreshQueue() {
+        defer { placeLatestPill() }
         guard editingTurnId == nil else { return }
         let wasHidden = queueStrip.isHidden
         queueStrip.show(queue)
@@ -2049,9 +2118,15 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             content?.removeFromSuperview()
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
+            // A card narrower than the column (an edit's diff) ends short of its edge; pinned to
+            // both edges, its own cap became the column's, and the conversation narrowed to the
+            // card (the owner saw it, 2026-12-06).
+            let trailing = view is NarrowerThanColumn
+                ? view.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor)
+                : view.trailingAnchor.constraint(equalTo: trailingAnchor)
             NSLayoutConstraint.activate([
                 view.topAnchor.constraint(equalTo: topAnchor), view.bottomAnchor.constraint(equalTo: bottomAnchor),
-                view.leadingAnchor.constraint(equalTo: leadingAnchor), view.trailingAnchor.constraint(equalTo: trailingAnchor),
+                view.leadingAnchor.constraint(equalTo: leadingAnchor), trailing,
             ])
             height.isActive = false
             content = view
@@ -2174,8 +2249,22 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         bottomScrollOrigin() - transcriptScroll.contentView.bounds.origin.y
     }
 
+    /// `m` above the nearest thing on the composer: the queue when it has messages, else the row of
+    /// chips (editing, replying, the pills when they're not in the bar), else the composer itself.
+    private func placeLatestPill() {
+        let chipRow = DS.Spacing.s + 30
+        var lift = DS.Spacing.m
+        if !queueStrip.isHidden {
+            lift += chipRow + queueStrip.fittingSize.height
+        } else if !editingChipGlass.isHidden || !pillsDocked {
+            lift += chipRow
+        }
+        if latestPillBottom.constant != -lift { latestPillBottom.constant = -lift }
+    }
+
     private func refreshLatestPill() {
         let show = !isFollowing && distanceFromBottom() > 24
+        if show { placeLatestPill() }
         guard latestPill.isHidden == show else { return }
         latestPill.isHidden = !show
         latestPillGlass.isHidden = !show
@@ -2231,6 +2320,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     var scrollStateForTesting: String {
         "following \(isFollowing) pill \(!latestPill.isHidden) room \(Int(transcriptStack.edgeInsets.bottom - Self.transcriptBottomInset)) fromBottom \(Int(distanceFromBottom()))"
             + (pinnedEntry.flatMap { blockTop(ofEntry: $0) }.map { " pinnedAt \(Int($0 - transcriptScroll.contentView.bounds.origin.y - transcriptScroll.contentInsets.top))" } ?? "")
+    }
+
+    /// The transcript column's width and the container's: a card must never narrow the column.
+    var columnWidthForTesting: String {
+        "column \(Int(transcriptStack.frame.width)) of \(Int(transcriptContainer.frame.width))"
     }
     func scrollTranscriptUpForTesting(_ by: CGFloat) {
         let clip = transcriptScroll.contentView

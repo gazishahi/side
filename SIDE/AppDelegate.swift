@@ -261,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command.hasPrefix("think-type ") { shell.thinkTypeForTesting(String(command.dropFirst(11))) }
                     if command == "question-dump" { FileHandle.standardError.write(Data("[question] \(shell.questionForTesting)\n".utf8)) }
                     if command.hasPrefix("question-pick ") { shell.questionPickForTesting(String(command.dropFirst(14))) }
+                    if command.hasPrefix("think-edit "), let n = Int(command.dropFirst(11)) { shell.thinkEditForTesting(n) }
                     if command.hasPrefix("question-hover ") { shell.questionHoverForTesting(String(command.dropFirst(15))) }
                     if command.hasPrefix("question-type ") { shell.questionTypeForTesting(String(command.dropFirst(14))) }
                     if command.hasPrefix("think-attach ") { shell.thinkAttachForTesting(String(command.dropFirst(13))) }

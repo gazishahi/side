@@ -274,6 +274,28 @@ for line in sys.stdin:
         XCTAssertEqual(think.blocksForTesting, ["user", "group 2", "user", "text"], "opened again: the same")
     }
 
+    /// A card capped narrower than the column (an edit's diff, 620 wide) ends short of the
+    /// column's edge; pinned to both, its cap was the column's, and the conversation narrowed to
+    /// it (the owner, 2026-12-06).
+    func testANarrowCardDoesNotNarrowTheConversation() throws {
+        DefaultAgent.chosenId = agent.id
+        defer { DefaultAgent.chosenId = nil }
+        let track = try makeTrack()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let think = ThinkWorkspaceViewController()
+        window.contentViewController = think
+        window.setContentSize(NSSize(width: 1100, height: 700))
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        let harness = context.runnerManager.runner(forTrackKey: track.branchName)
+        harness.send("Tidy the store")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        waitUntil(0.5) { false }
+        XCTAssertTrue(think.view.allDescendants(of: AgentEditCard.self).count == 1, "an edit card is in the transcript")
+        XCTAssertEqual(think.columnWidthForTesting, "column \(Int(ThinkWorkspaceViewController.columnWidth)) of 1100")
+    }
+
     func testHeronIsRetiredReadOnlyAndCarriedOnByTheDefaultAgent() throws {
         DefaultAgent.chosenId = agent.id
         defer { DefaultAgent.chosenId = nil }

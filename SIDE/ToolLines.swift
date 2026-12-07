@@ -194,7 +194,11 @@ final class ToolLineView: NSStackView {
 /// An agent's edit as a card in the transcript, not a line in its group: the file it changes (a
 /// link), how many lines it adds and removes, how it went, and the diff, drawn as Review draws one
 /// (step 4). Its own block, as a command's card is: an edit is what someone wants to read.
-final class AgentEditCard: NSView {
+/// A transcript card capped narrower than the column: its row lets it end short of the column's
+/// edge instead of holding the column to the card's width.
+protocol NarrowerThanColumn: NSView {}
+
+final class AgentEditCard: NSView, NarrowerThanColumn {
     let header = LinkedTextLine()
     private let symbol = NSImageView(image: NSImage(systemSymbolName: "pencil", accessibilityDescription: nil) ?? NSImage())
     private let counts = NSTextField(labelWithString: "")
@@ -232,8 +236,10 @@ final class AgentEditCard: NSView {
             sections.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -DS.Spacing.m),
             widthAnchor.constraint(lessThanOrEqualToConstant: 620),
         ])
+        // Its width when the column has room, wished for below the column's own fill (490), so a
+        // narrow card never narrows the conversation (see `NarrowerThanColumn`).
         let fill = widthAnchor.constraint(equalToConstant: 620)
-        fill.priority = .defaultHigh
+        fill.priority = NSLayoutConstraint.Priority(480)
         fill.isActive = true
     }
 

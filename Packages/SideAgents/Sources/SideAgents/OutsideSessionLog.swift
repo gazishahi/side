@@ -11,7 +11,7 @@ import Foundation
 /// base64, so it goes wherever the record goes (ADR 0003).
 enum OutsideSessionLog {
     struct Record: Codable, Equatable {
-        enum Kind: String, Codable { case header, user, image, question, assistant, thinking, tool, meta, failure, checkpoint, command }
+        enum Kind: String, Codable { case header, user, image, question, cursor, assistant, thinking, tool, meta, failure, checkpoint, command }
         var kind: Kind
         var text: String = ""
         var detail: String?
@@ -47,6 +47,9 @@ enum OutsideSessionLog {
         var conversationId: UUID?
         var agentSessionId: String?
         var entries: [RunTranscriptEntry] = []
+        /// The agent's position before a user message (an ACP session cursor), by the message's
+        /// index in `entries`: where the conversation can be forked to edit that message.
+        var cursors: [Int: String] = [:]
     }
 
     static func read(_ url: URL) -> Contents {
@@ -61,6 +64,11 @@ enum OutsideSessionLog {
             case .header:
                 contents.conversationId = record.conversationId ?? contents.conversationId
                 contents.agentSessionId = record.agentSessionId ?? contents.agentSessionId
+            case .cursor:
+                // Written when the agent announced it, after its message's own record.
+                if let index = contents.entries.lastIndex(where: { if case .userText = $0.kind { return true } else { return false } }) {
+                    contents.cursors[index] = record.text
+                }
             default:
                 if let kind = entryKind(record) { contents.entries.append(RunTranscriptEntry(kind: kind, createdAt: record.at)) }
             }
@@ -222,6 +230,7 @@ enum OutsideSessionLog {
         case .header: return nil
         case .user: return .userText(record.text)
         case .image: return Data(base64Encoded: record.text).map { .userImage($0) }
+        case .cursor: return nil
         case .question: return .question(QuestionPresentation(message: record.text, fields: [], outcome: .answered(record.detail ?? "")))
         case .assistant: return .assistantText(record.text)
         case .thinking: return .thinking(record.text)

@@ -197,6 +197,77 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertTrue(said.contains("R4:ERR Refused: Side's own state"), said)
     }
 
+    /// Editing a sent message (SIDE_RFC_AGENT_STAGE_POLISH.md, after step 6): Side asks for the
+    /// agent's positions (`session.cursors`), keeps the one before each message, and an edit forks
+    /// the agent's session there (`session/fork`) and sends the new text on the fork. The original
+    /// is filed in History whole. The first message has no position: its edit is a new session.
+    /// A message's position is kept in the record, so a reopened conversation can be edited too.
+    func testEditingASentMessageForksTheConversationBeforeIt() throws {
+        func turn(_ h: ACPHarness, _ go: () -> Void) {
+            let done = expectation(description: "turn")
+            done.assertForOverFulfill = false
+            var started = false
+            h.addObserver { _ in
+                if h.phase.isBusy { started = true }
+                if started, h.phase == .finishedTurn || h.phase == .blocked(.failed) { done.fulfill() }
+            }
+            go()
+            wait(for: [done], timeout: 30)
+        }
+        func messages(_ h: ACPHarness) -> [String] { h.entries.compactMap { if case .userText(let t) = $0.kind { return t } else { return nil } } }
+        func handle(_ h: ACPHarness, _ text: String) -> UUID? { h.entries.first { if case .userText(let t) = $0.kind { return t == text } else { return false } }?.sourceTurnId }
+        func lastReply(_ h: ACPHarness) -> String? { h.entries.last { if case .assistantText = $0.kind { return true } else { return false } }.flatMap { if case .assistantText(let t) = $0.kind { return t } else { return nil } } }
+
+        let h = try harness()
+        for text in ["echo first", "echo second", "echo third"] { turn(h) { h.send(text) } }
+        XCTAssertEqual(lastReply(h), "on s: third")
+        let second = try XCTUnwrap(handle(h, "echo second"))
+        XCTAssertEqual(h.editableMessage(turnId: second)?.text, "echo second")
+        XCTAssertNil(h.editableMessage(turnId: UUID()), "no such message")
+
+        turn(h) { h.editAndResend(turnId: second, text: "echo second, edited", attachments: []) }
+        XCTAssertEqual(messages(h), ["echo first", "echo second, edited"], "cut before the edited message, the new text in its place")
+        XCTAssertEqual(lastReply(h), "on fork-s#1: second, edited", "on a fork made just before it")
+        XCTAssertEqual(h.agentSessionId, "fork-s#1")
+        let filed = store.outsideArchives(trackKey: "t", agentId: "mock")
+        XCTAssertEqual(filed.count, 1, "the original is kept in History")
+
+        // The first message: nothing before it, so a new session with the edit.
+        let first = try XCTUnwrap(handle(h, "echo first"))
+        XCTAssertNotNil(h.editableMessage(turnId: first))
+        turn(h) { h.editAndResend(turnId: first, text: "echo again", attachments: []) }
+        XCTAssertEqual(messages(h), ["echo again"])
+        XCTAssertEqual(lastReply(h), "on s: again")
+        turn(h) { h.send("echo more") }
+        let more = try XCTUnwrap(handle(h, "echo more"))
+        h.teardown()
+
+        // Reopened from the record: the positions came back with their messages.
+        let reopened = try harness()
+        defer { reopened.teardown() }
+        let kept = try XCTUnwrap(handle(reopened, "echo more"))
+        XCTAssertNotEqual(kept, more, "a new handle, the same message")
+        XCTAssertNotNil(reopened.editableMessage(turnId: kept), "editable after a relaunch")
+        turn(reopened) { reopened.editAndResend(turnId: kept, text: "echo more, edited", attachments: []) }
+        XCTAssertEqual(messages(reopened), ["echo again", "echo more, edited"])
+        XCTAssertEqual(lastReply(reopened), "on fork-s#1: more, edited")
+    }
+
+    /// What an edit can put back: the checkpoints made from its message on, none from a later one.
+    func testAnEditKnowsTheCheckpointsFromItsMessageOn() throws {
+        let h = try harness(autonomy: .full)
+        defer { h.teardown() }
+        _ = run(h, "unannounced")
+        XCTAssertTrue(waitFor({ h.entries.contains { if case .checkpoint = $0.kind { return true } else { return false } } }), "a checkpoint line")
+        _ = run(h, "echo")
+        let handles = h.entries.compactMap(\.sourceTurnId)
+        XCTAssertEqual(handles.count, 2)
+        let (since, all) = h.checkpoints(fromMessage: handles[0])
+        XCTAssertEqual(since.count, 1, "the first message's turn made one")
+        XCTAssertEqual(all.count, 1)
+        XCTAssertTrue(h.checkpoints(fromMessage: handles[1]).since.isEmpty, "none from the later message on")
+    }
+
     /// Claude Code's questions (AskUserQuestion, an ACP form) are asked on a card and answered
     /// there; Side says it can show forms, or Claude Code isn't allowed to ask. Skip is an
     /// answer (declined); Stop cancels; a question the agent takes back is withdrawn. Settled,
@@ -751,7 +822,9 @@ def call(method, params):
         m = json.loads(line)
         if m.get("id") == rid and "method" not in m: return m
     sys.exit(0)
-state = {"model": "big", "mode": "ask", "forms": False}
+state = {"model": "big", "mode": "ask", "forms": False, "cursors": False}
+prompts = {}
+forks = []
 def options():
     return [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": state["model"],
              "options": [{"value": "big", "name": "Big"}, {"value": "small", "name": "Small"}]},
@@ -763,9 +836,11 @@ for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
     if meth == "initialize":
         state["forms"] = "form" in p.get("clientCapabilities", {}).get("elicitation", {})
-        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}},
+        state["cursors"] = "cursors" in p.get("clientCapabilities", {}).get("session", {})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "fork": {}},
                                        "promptCapabilities": {"image": "MOCK_NO_IMAGES" not in os.environ}}}})
     elif meth == "session/new":
+        prompts["s"] = 0
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s", "configOptions": options()}})
         # Claude Code with Remote Control on says so as a message as each session opens, outside any turn.
         if os.path.exists(os.path.join(p["cwd"], "note-on-open")): say("Remote Control connected.")
@@ -805,10 +880,20 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": options()}})
         else:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32002, "message": "no such session"}})
+    elif meth == "session/fork":
+        # Claude Code's fork: the history before the cursor, copied into a new session.
+        forks.append(p["cursorId"])
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "fork-" + p["cursorId"], "configOptions": options()}})
     elif meth == "session/set_config_option":
         state[p["configId"]] = p["value"]
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": options()}})
     elif meth == "session/prompt":
+        # As Claude Code announces it: the position before each prompt but a session's first.
+        sid = p["sessionId"]
+        if state["cursors"] and prompts.get(sid, 0) > 0:
+            up({"sessionUpdate": "cursor_update", "cursorId": "%s#%d" % (sid, prompts[sid]), "capabilities": {"fork": {}},
+                "anchor": {"type": "agent_message", "messageId": "m", "position": "after"}})
+        prompts[sid] = prompts.get(sid, 0) + 1
         texts = [b["text"] for b in p["prompt"] if b["type"] == "text"]
         scenario, root = (texts[0].split(" ", 1) if texts else ("images", ""))
         f = lambda n: os.path.join(root, n)
@@ -821,7 +906,11 @@ for line in sys.stdin:
                     "question_1": {"type": "array", "title": "Extras", "description": "Which extras?",
                                    "items": {"anyOf": [{"const": "Auth", "title": "Auth"}, {"const": "Logs", "title": "Logs"}]}},
                     "question_1_custom": {"type": "string", "title": "Other"}}}}
-        if scenario == "ask":
+        if scenario == "echo":
+            say("on %s: %s" % (sid, root))
+        elif scenario == "forks":
+            say(",".join(forks))
+        elif scenario == "ask":
             say("forms:%s " % state["forms"])
             answer = call("elicitation/create", form)
             say(json.dumps(answer.get("result"), sort_keys=True))

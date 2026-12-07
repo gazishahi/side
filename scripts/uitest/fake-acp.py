@@ -20,6 +20,7 @@ count = [0]
 folders = {}
 asking = [None]
 caps = [{}]
+prompted = {}
 waiting = [None]
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
@@ -54,7 +55,7 @@ for line in sys.stdin:
     if "id" not in m or meth is None: continue
     if meth == "initialize":
         caps[0] = p.get("clientCapabilities", {})
-        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "close": {}}, "promptCapabilities": {"image": True}}, "_meta": {"steering": {"supported": True}}}})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "close": {}, "fork": {}}, "promptCapabilities": {"image": True}}, "_meta": {"steering": {"supported": True}}}})
     elif meth == "session/new":
         count[0] += 1
         sid = "agent-%d-%d" % (os.getpid(), count[0])
@@ -87,8 +88,19 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": options}})
     elif meth == "session/close":
         send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
+    elif meth == "session/fork":
+        # A copy of the conversation before the cursor, as Claude Code forks to edit a message.
+        count[0] += 1
+        fork = "fork-%d-%d" % (os.getpid(), count[0])
+        folders[fork] = p.get("cwd")
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": fork, "configOptions": options}})
     elif meth == "session/prompt":
         sid = p["sessionId"]
+        # The position before each prompt but a session's first, as Claude Code announces it.
+        if "cursors" in caps[0].get("session", {}) and prompted.get(sid, 0) > 0:
+            up(sid, {"sessionUpdate": "cursor_update", "cursorId": "%s#%d" % (sid, prompted[sid]), "capabilities": {"fork": {}},
+                     "anchor": {"type": "agent_message", "messageId": "m", "position": "after"}})
+        prompted[sid] = prompted.get(sid, 0) + 1
         said = "".join(block.get("text", "") for block in p.get("prompt", []))
         images = [b for b in p.get("prompt", []) if b.get("type") == "image"]
         if images:

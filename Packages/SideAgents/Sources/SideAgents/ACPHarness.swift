@@ -124,6 +124,11 @@ public final class ACPHarness: Harness {
     private var replayUserIndex: Int?
     /// The agent can list its sessions for a folder (`sessionCapabilities.list`).
     private var agentCanListSessions = false
+    /// The agent copies a conversation up to a position into a new session (`session/fork`).
+    private var agentCanFork = false
+    /// The position before each user message the agent announced (`cursor_update`), by the
+    /// message's `sourceTurnId`: where `session/fork` starts an edit of it.
+    private var cursors: [UUID: String] = [:]
     /// The agent's todo list for this conversation, as it last reported it (ACP `plan`).
     public private(set) var plan: [AgentPlanItem] = []
     /// The agent's slash commands, as it last listed them (ACP `available_commands_update`). Kept
@@ -194,7 +199,14 @@ public final class ACPHarness: Harness {
         guard let url = logURL else { return }
         let contents = OutsideSessionLog.read(url)
         guard contents.conversationId != nil || !contents.entries.isEmpty else { return }
-        entries = contents.entries
+        // Each message gets its handle again, and its position where the record kept one.
+        cursors.removeAll()
+        entries = contents.entries.enumerated().map { index, entry in
+            guard case .userText(let text) = entry.kind, !text.hasPrefix("/") else { return entry }
+            let handle = UUID()
+            if let cursor = contents.cursors[index] { cursors[handle] = cursor }
+            return RunTranscriptEntry(kind: entry.kind, createdAt: entry.createdAt, sourceTurnId: handle)
+        }
         persistedCount = entries.count
         headerWritten = true
         if let id = contents.conversationId { conversationId = id }
@@ -226,6 +238,7 @@ public final class ACPHarness: Harness {
             case .agentCommand(let c) where c.isRunning: break
             default:
                 if let record = OutsideSessionLog.record(for: entry) { records.append(record) }
+                if let handle = entry.sourceTurnId, let cursor = cursors[handle] { records.append(.init(kind: .cursor, text: cursor)) }
                 persistedCount += 1
                 continue
             }
@@ -293,7 +306,11 @@ public final class ACPHarness: Harness {
 
     @discardableResult
     private func append(_ kind: RunTranscriptEntry.Kind) -> Int {
-        entries.append(RunTranscriptEntry(kind: kind))
+        // A message the user wrote gets a handle an edit names it by; a slash command is no
+        // message to the agent's history (Claude Code keeps no user message for it).
+        var handle: UUID?
+        if case .userText(let text) = kind, !text.hasPrefix("/") { handle = UUID() }
+        entries.append(RunTranscriptEntry(kind: kind, sourceTurnId: handle))
         let index = entries.count - 1
         notify(.appended(index))
         return index
@@ -569,6 +586,9 @@ public final class ACPHarness: Harness {
                 // Forms: Claude Code asks its questions (AskUserQuestion) only of a client that
                 // can show them; without this it's told not to ask at all.
                 "elicitation": ["form": [String: Any]()],
+                // Positions in the conversation (ACP session cursors): the agent says where each
+                // user message begins, and `session/fork` there is how a sent message is edited.
+                "session": ["cursors": [String: Any]()],
                 "_meta": ["terminal_output_delta": true],
             ],
             "clientInfo": ["name": "side", "title": "Side", "version": "1"],
@@ -588,6 +608,7 @@ public final class ACPHarness: Harness {
                 let capabilities = (value as? [String: Any])?["agentCapabilities"] as? [String: Any]
                 self.agentCanLoadSession = (capabilities?["loadSession"] as? Bool) ?? false
                 self.agentCanListSessions = (capabilities?["sessionCapabilities"] as? [String: Any])?["list"] != nil
+                self.agentCanFork = (capabilities?["sessionCapabilities"] as? [String: Any])?["fork"] != nil
                 self.agentTakesHTTPTools = ((capabilities?["mcpCapabilities"] as? [String: Any])?["http"] as? Bool) ?? false
                 self.takesImages = ((capabilities?["promptCapabilities"] as? [String: Any])?["image"] as? Bool) ?? false
                 // The ACP steering extension, advertised in the top-level `_meta`.
@@ -791,6 +812,8 @@ public final class ACPHarness: Harness {
             } else {
                 replayUserIndex = append(.userText(text))
             }
+        case "cursor_update":
+            noteCursor(update)
         case "plan":
             plan = Self.planItems(update["entries"])
             notify(.phaseChanged)
@@ -1035,6 +1058,112 @@ public final class ACPHarness: Harness {
         for id in Array(pendingQuestions.keys) { settleQuestion(id, outcome: .cancelled, response: ["action": "cancel"]) }
     }
 
+    // MARK: Editing a sent message (forking at its position)
+
+    /// A position the agent announced: one that can be forked at lies before the newest user
+    /// message without one. Claude Code announces it as it takes the message in (live), or right
+    /// after replaying it; the first message of a session has none (nothing is before it).
+    private func noteCursor(_ update: [String: Any]) {
+        guard let cursor = update["cursorId"] as? String,
+              (update["capabilities"] as? [String: Any])?["fork"] != nil,
+              let index = entries.lastIndex(where: { if case .userText = $0.kind { return $0.sourceTurnId != nil } else { return false } }),
+              let handle = entries[index].sourceTurnId, cursors[handle] == nil else { return }
+        cursors[handle] = cursor
+        // Its message is in the record already (it's written as it's sent): the position follows it.
+        if index < persistedCount, let url = logURL { OutsideSessionLog.append([.init(kind: .cursor, text: cursor)], to: url) }
+    }
+
+    /// Whether a sent message can be edited: the first of the conversation (nothing comes before
+    /// it, so it starts afresh), or one the agent can fork just before.
+    private func canEdit(_ index: Int) -> Bool {
+        guard let handle = entries[index].sourceTurnId else { return false }
+        if cursors[handle] != nil { return agentCanFork || connection == nil }
+        return index == entries.firstIndex { if case .userText = $0.kind { return true } else { return false } }
+    }
+
+    /// The message to put back in the composer, when it can be edited.
+    public func editableMessage(turnId: UUID) -> (text: String, attachments: [AgentImageAttachment])? {
+        guard !phase.isBusy, phase != .awaitingApproval,
+              let index = entries.firstIndex(where: { $0.sourceTurnId == turnId }), canEdit(index),
+              case .userText(let text) = entries[index].kind else { return nil }
+        return (text, [])
+    }
+
+    /// The checkpoints made from a sent message on (oldest first), and every checkpoint of the
+    /// track: what an edit of that message can undo, and what undoing needs to order the reverts.
+    public func checkpoints(fromMessage turnId: UUID) -> (since: [Checkpoint], all: [Checkpoint]) {
+        let all = sessionStore?.checkpoints(forTrackKey: trackKey) ?? []
+        guard let index = entries.firstIndex(where: { $0.sourceTurnId == turnId }) else { return ([], all) }
+        let ids = entries[index...].compactMap { entry -> UUID? in if case .checkpoint(let id, _) = entry.kind { return id } else { return nil } }
+        let since = all.filter { ids.contains($0.id) && $0.gitCommitSHA != nil }.sorted { $0.createdAt < $1.createdAt }
+        return (since, all)
+    }
+
+    /// Edits a sent message: the conversation goes on from just before it, in a fork of the
+    /// agent's session (`session/fork` at its position), with the edited text in its place. The
+    /// original, uncut, is filed in History, where it reopens with the agent's original session.
+    /// The first message has no position: a new session starts with the edit.
+    public func editAndResend(turnId: UUID, text: String, attachments: [AgentImageAttachment]) {
+        guard !phase.isBusy, let index = entries.firstIndex(where: { $0.sourceTurnId == turnId }), canEdit(index) else { return }
+        guard let cursor = cursors[turnId] else {
+            cut(before: index, sessionId: nil)
+            return send(text, attachments: attachments)
+        }
+        setPhase(.streaming)
+        withSessionOrFailure { [weak self] current in
+            guard let self else { return }
+            guard let current, let connection = self.connection, self.agentCanFork else {
+                self.setPhase(.idle)
+                self.append(.failure("\(self.agent.displayName) can't go back to that message, so nothing was changed."))
+                return
+            }
+            let root = self.rootProvider()
+            let mcpServers = self.sideToolServers() + (self.usageProjectPath.map { MCPServerStore.acpDescriptors(forProject: $0, searchPath: self.launchSearchPath) as [Any] } ?? [])
+            connection.request("session/fork", params: ["sessionId": current, "cursorId": cursor, "cwd": root.path, "mcpServers": mcpServers]) { [weak self] result in
+                guard let self else { return }
+                self.setPhase(.idle)
+                switch result {
+                case .success(let value):
+                    guard let forked = (value as? [String: Any])?["sessionId"] as? String else {
+                        self.append(.failure("\(self.agent.displayName) didn't open a copy of the conversation, so nothing was changed."))
+                        return
+                    }
+                    self.cut(before: index, sessionId: forked)
+                    let (options, backing) = Self.options(from: value)
+                    if !options.isEmpty { (self.agentOptions, self.optionBacking) = (options, backing) }
+                    self.send(text, attachments: attachments)
+                case .failure(let error):
+                    self.append(.failure("Couldn't go back to that message: \(error.localizedDescription) Nothing was changed."))
+                }
+            }
+        }
+    }
+
+    /// The conversation from here on is the one before `index`: the current one is filed in
+    /// History whole, and a new record holds what came before, on `sessionId` (a fork), or on a
+    /// session not yet opened.
+    private func cut(before index: Int, sessionId forked: String?) {
+        let kept = Array(entries[..<index])
+        persistNewEntries()
+        sessionStore?.archiveOutsideLog(trackKey: trackKey, agentId: agent.id)
+        clearEntries()
+        toolCalls.removeAll()
+        bases.removeAll()
+        appliedCounts.removeAll()
+        plan = []
+        usage = nil
+        conversationId = UUID()
+        persistedCount = 0
+        headerWritten = false
+        storedAgentSessionId = nil
+        sessionId = forked
+        cursors = cursors.filter { handle, _ in kept.contains { $0.sourceTurnId == handle } }
+        entries = kept
+        notify(.reset)
+        persistNewEntries()
+        if let forked { recordAgentSession(forked) }
+    }
+
     // MARK: Other actions
 
     public func stop() {
@@ -1068,8 +1197,6 @@ public final class ACPHarness: Harness {
         notify(.phaseChanged)
     }
 
-    public func editableMessage(turnId: UUID) -> (text: String, attachments: [AgentImageAttachment])? { nil }
-    public func editAndResend(turnId: UUID, text: String, attachments: [AgentImageAttachment]) { send(text, attachments: attachments) }
 
     public var canUndoCompaction: Bool { false }
     public func undoCompaction() -> Bool { false }

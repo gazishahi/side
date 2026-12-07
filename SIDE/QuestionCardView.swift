@@ -60,7 +60,10 @@ final class QuestionCardView: NSView {
             card.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxWidth),
         ])
         fill = card.widthAnchor.constraint(equalTo: widthAnchor)
-        fill.priority = .defaultHigh
+        // Below the transcript column's own fill (490): at `defaultHigh` the card's wish to fill
+        // a row it caps at 560 was met by shrinking the whole column to the card (the owner saw
+        // the conversation narrow when a question came, 2026-12-06).
+        fill.priority = NSLayoutConstraint.Priority(480)
         fill.isActive = true
 
         dots.orientation = .horizontal
