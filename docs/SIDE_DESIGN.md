@@ -118,6 +118,18 @@ Direction 03 (2026-10-30) holds the reasoning; these are the rules.
   accessibility custom actions — never kebab-only.
 - **Empty state:** `DS.EmptyState` — one sentence plus the one action that fixes it, performed by
   the shell (`EmptyStateAction`). Never an explainer paragraph.
+- **Choice list** (an agent's question, `QuestionCardView`): one question at a time in a card at
+  most 560 wide, padded `xxl`; the question as a `heading` with progress dots level with its
+  first line, and no eyebrow over it. Each option is a tile with no tone at rest, `scrimMedium`
+  under the pointer and `accentWash` chosen; tiles reach `l` past the text column so a glyph lines
+  up with the question. A tile holds a selection glyph (circle for one answer, square for several,
+  the accent when chosen), the name with its description under it, and its number key trailing in
+  tertiary, as a menu shows a shortcut. One marker of choice, never two. Typing your own answer is
+  the last tile, not a boxed field, on `scrimFaint` at rest so it reads as a place to write.
+  Footer: Skip and Back as text actions left (secondary, the label colour on a `scrimSoft`
+  capsule under the pointer, reaching their padding past the column), the one accent capsule
+  right, its word alone and centred ("Next", "Submit"). Settled, the card shows each question in
+  secondary with its answer under it.
 - **Transient surfaces:** popovers, sheets and in-place expansions only — scoped to the current
   track, dismissed by Escape and by any stage change, never persisted, never a second canvas.
 

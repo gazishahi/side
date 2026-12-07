@@ -19,12 +19,22 @@ options = [{"id": "model", "name": "Model", "category": "model", "type": "select
 count = [0]
 folders = {}
 asking = [None]
+caps = [{}]
 waiting = [None]
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
     if meth is None and m.get("id") == 9001 and asking[0]:
         sid, prompt = asking[0]; asking[0] = None
         text(sid, "agent_message_chunk", "told " + m.get("result", {}).get("outcome", {}).get("optionId", "-"))
+        send({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"}})
+        continue
+    if meth is None and m.get("id") == 9002 and asking[0]:
+        # The answer to ASK's question: said back, and the turn ends.
+        sid, prompt = asking[0]; asking[0] = None
+        result = m.get("result", {})
+        # As Claude Code would: on with the work, in its own words (the raw answer goes to the log).
+        sys.stderr.write("fake-acp answer: " + json.dumps(result, sort_keys=True) + "\n")
+        text(sid, "agent_message_chunk", "Thanks. Setting up the cache with those choices." if result.get("action") == "accept" else "No problem, I'll pick sensible defaults.")
         send({"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "end_turn"}})
         continue
     # A WAIT turn ends when it's cancelled (Stop) or steered (it answers, then ends).
@@ -43,6 +53,7 @@ for line in sys.stdin:
         continue
     if "id" not in m or meth is None: continue
     if meth == "initialize":
+        caps[0] = p.get("clientCapabilities", {})
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}, "close": {}}, "promptCapabilities": {"image": True}}, "_meta": {"steering": {"supported": True}}}})
     elif meth == "session/new":
         count[0] += 1
@@ -150,6 +161,20 @@ for line in sys.stdin:
             up(sid, {"sessionUpdate": "tool_call", "toolCallId": "p1", "title": "Edit NOTES.md", "kind": "edit", "status": "pending"})
             send({"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "p1", "title": "Edit NOTES.md"},
                   "options": [{"optionId": "always", "name": "Always Allow", "kind": "allow_always"}, {"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+            continue
+        if "ASK" in said and "elicitation" in str(caps[0]):
+            # Claude Code's AskUserQuestion, as claude-agent-acp sends it.
+            asking[0] = (sid, m["id"])
+            text(sid, "agent_message_chunk", "A couple of questions first.")
+            send({"jsonrpc": "2.0", "id": 9002, "method": "elicitation/create", "params": {"mode": "form", "sessionId": sid, "toolCallId": "q1",
+                  "message": "Please answer the following questions.", "requestedSchema": {"type": "object", "properties": {
+                    "question_0": {"type": "string", "title": "Database", "description": "Which database should the cache use?",
+                                   "oneOf": [{"const": "Postgres", "title": "Postgres", "description": "Already running in production"},
+                                             {"const": "SQLite", "title": "SQLite", "description": "One file, nothing to run"}]},
+                    "question_0_custom": {"type": "string", "title": "Other"},
+                    "question_1": {"type": "array", "title": "Extras", "description": "Which extras should it have?",
+                                   "items": {"anyOf": [{"const": "Metrics", "title": "Metrics"}, {"const": "Expiry", "title": "Expiry"}]}},
+                    "question_1_custom": {"type": "string", "title": "Other"}}}}})
             continue
         if "TOOLS" in said:
             # Reads in a row, searches in a row, an edit, and a read that fails.

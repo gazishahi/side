@@ -56,6 +56,9 @@ public struct RunTranscriptEntry: Identifiable {
         /// An outside agent asking before it acts (ACP `session/request_permission`): the agent's
         /// own options become the card's buttons (`SIDE_RFC_BYO_HARNESS.md` D3).
         case permissionRequest(PermissionPresentation)
+        /// An outside agent asking the user a question (ACP `elicitation/create`): Claude Code's
+        /// AskUserQuestion, or an MCP server's form. Answered on its card.
+        case question(QuestionPresentation)
         /// A command an outside agent runs in its own process (Claude Code's Bash, Codex's exec),
         /// its output streamed in as the agent reports it (`SIDE_RFC_LIVE_COMMAND_OUTPUT.md`).
         case agentCommand(AgentCommandPresentation)

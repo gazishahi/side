@@ -58,6 +58,7 @@
 		A00000000000000000000B05 /* AgentHooksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B04 /* AgentHooksTests.swift */; };
 		A00000000000000000000B13 /* BackgroundSessionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B12 /* BackgroundSessionsTests.swift */; };
 		A00000000000000000000258 /* WorkGroupViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000257 /* WorkGroupViewTests.swift */; };
+		A000000000000000000057B3 /* QuestionCardViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057B2 /* QuestionCardViewTests.swift */; };
 		A00000000000000000000272 /* DataIntegrityAuditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000271 /* DataIntegrityAuditTests.swift */; };
 		A00000000000000000000274 /* LSPOrderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000273 /* LSPOrderingTests.swift */; };
 		A00000000000000000000276 /* TerminalCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000275 /* TerminalCaptureTests.swift */; };
@@ -186,6 +187,7 @@
 		A00000000000000000000566 /* StreamingBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000565 /* StreamingBudgetTests.swift */; };
 		A000000000000000000057A3 /* StreamingRevealTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A2 /* StreamingRevealTests.swift */; };
 		A000000000000000000057A5 /* ToolLines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A4 /* ToolLines.swift */; };
+		A000000000000000000057B1 /* QuestionCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057B0 /* QuestionCardView.swift */; };
 		A000000000000000000057A7 /* ToolLinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A6 /* ToolLinesTests.swift */; };
 		A000000000000000000057A9 /* MessageQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A8 /* MessageQueue.swift */; };
 		A000000000000000000057AD /* StreamProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057AC /* StreamProbe.swift */; };
@@ -284,6 +286,7 @@
 		A0000000000000000000061A /* RichBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichBlocks.swift; sourceTree = "<group>"; };
 		A000000000000000000057A0 /* StreamPacer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamPacer.swift; sourceTree = "<group>"; };
 		A000000000000000000057A4 /* ToolLines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLines.swift; sourceTree = "<group>"; };
+		A000000000000000000057B0 /* QuestionCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionCardView.swift; sourceTree = "<group>"; };
 		A000000000000000000057A6 /* ToolLinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLinesTests.swift; sourceTree = "<group>"; };
 		A000000000000000000057A8 /* MessageQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageQueue.swift; sourceTree = "<group>"; };
 		A000000000000000000057AC /* StreamProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamProbe.swift; sourceTree = "<group>"; };
@@ -303,6 +306,7 @@
 		A00000000000000000000B04 /* AgentHooksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHooksTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000B12 /* BackgroundSessionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundSessionsTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000257 /* WorkGroupViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkGroupViewTests.swift; sourceTree = "<group>"; };
+		A000000000000000000057B2 /* QuestionCardViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionCardViewTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000271 /* DataIntegrityAuditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataIntegrityAuditTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000273 /* LSPOrderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LSPOrderingTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000275 /* TerminalCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCaptureTests.swift; sourceTree = "<group>"; };
@@ -520,6 +524,7 @@
 				A0000000000000000000061A /* RichBlocks.swift */,
 				A000000000000000000057A0 /* StreamPacer.swift */,
 				A000000000000000000057A4 /* ToolLines.swift */,
+				A000000000000000000057B0 /* QuestionCardView.swift */,
 				A000000000000000000057A8 /* MessageQueue.swift */,
 				A000000000000000000057AC /* StreamProbe.swift */,
 				A0000000000000000000061C /* mermaid.min.js */,
@@ -590,6 +595,7 @@
 				A00000000000000000000B08 /* AttributionTests.swift */,
 				A00000000000000000000B0C /* ReviewQueueTests.swift */,
 				A00000000000000000000257 /* WorkGroupViewTests.swift */,
+				A000000000000000000057B2 /* QuestionCardViewTests.swift */,
 				A00000000000000000000271 /* DataIntegrityAuditTests.swift */,
 				A00000000000000000000273 /* LSPOrderingTests.swift */,
 				A00000000000000000000275 /* TerminalCaptureTests.swift */,
@@ -886,6 +892,7 @@
 				A0000000000000000000061B /* RichBlocks.swift in Sources */,
 				A000000000000000000057A1 /* StreamPacer.swift in Sources */,
 				A000000000000000000057A5 /* ToolLines.swift in Sources */,
+				A000000000000000000057B1 /* QuestionCardView.swift in Sources */,
 				A000000000000000000057A9 /* MessageQueue.swift in Sources */,
 				A000000000000000000057AD /* StreamProbe.swift in Sources */,
 				A00000000000000000000611 /* ProjectSwitcher.swift in Sources */,
@@ -934,6 +941,7 @@
 				A00000000000000000000B09 /* AttributionTests.swift in Sources */,
 				A00000000000000000000B0D /* ReviewQueueTests.swift in Sources */,
 				A00000000000000000000258 /* WorkGroupViewTests.swift in Sources */,
+				A000000000000000000057B3 /* QuestionCardViewTests.swift in Sources */,
 				A00000000000000000000272 /* DataIntegrityAuditTests.swift in Sources */,
 				A00000000000000000000274 /* LSPOrderingTests.swift in Sources */,
 				A00000000000000000000276 /* TerminalCaptureTests.swift in Sources */,

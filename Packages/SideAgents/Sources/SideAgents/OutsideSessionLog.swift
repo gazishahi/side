@@ -11,7 +11,7 @@ import Foundation
 /// base64, so it goes wherever the record goes (ADR 0003).
 enum OutsideSessionLog {
     struct Record: Codable, Equatable {
-        enum Kind: String, Codable { case header, user, image, assistant, thinking, tool, meta, failure, checkpoint, command }
+        enum Kind: String, Codable { case header, user, image, question, assistant, thinking, tool, meta, failure, checkpoint, command }
         var kind: Kind
         var text: String = ""
         var detail: String?
@@ -188,6 +188,10 @@ enum OutsideSessionLog {
         case .meta(let text): record = Record(kind: .meta, text: text)
         case .failure(let text): record = Record(kind: .failure, text: redact(text))
         case .checkpoint(let id, let text): record = Record(kind: .checkpoint, text: text, checkpointId: id)
+        case .question(let question):
+            // Settled only: the question, and how it ended ("Postgres", "Skipped").
+            guard let ended = question.outcomeText else { return nil }
+            record = Record(kind: .question, text: question.message, detail: ended)
         case .permissionRequest(let presentation):
             guard let chosen = presentation.chosenOptionName else { return nil }
             record = Record(kind: .tool, text: presentation.title, detail: " · \(chosen)")
@@ -218,6 +222,7 @@ enum OutsideSessionLog {
         case .header: return nil
         case .user: return .userText(record.text)
         case .image: return Data(base64Encoded: record.text).map { .userImage($0) }
+        case .question: return .question(QuestionPresentation(message: record.text, fields: [], outcome: .answered(record.detail ?? "")))
         case .assistant: return .assistantText(record.text)
         case .thinking: return .thinking(record.text)
         case .tool:

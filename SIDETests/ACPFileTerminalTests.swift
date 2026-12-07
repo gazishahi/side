@@ -162,12 +162,15 @@ final class ACPFileTerminalTests: XCTestCase {
         let done = expectation(description: "turn finished")
         done.assertForOverFulfill = false
         var handled = false
+        // Finished once this turn has started: a turn before it leaves its end standing.
+        var started = false
         harness.addObserver { _ in
+            if harness.phase.isBusy || harness.phase == .awaitingApproval { started = true }
             if harness.phase == .awaitingApproval, !handled {
                 handled = true
                 DispatchQueue.main.async { whileAsked?(harness) }
             }
-            if harness.phase == .finishedTurn || harness.phase == .blocked(.failed) { done.fulfill() }
+            if started, harness.phase == .finishedTurn || harness.phase == .blocked(.failed) { done.fulfill() }
         }
         harness.send("\(scenario) \(root.path)")
         wait(for: [done], timeout: 30)
@@ -192,6 +195,53 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertTrue(said.contains("R2:bravoR3"), "one line via line/limit: \(said)")
         XCTAssertTrue(said.contains("R3:ERR Refused: that path is outside"), said)
         XCTAssertTrue(said.contains("R4:ERR Refused: Side's own state"), said)
+    }
+
+    /// Claude Code's questions (AskUserQuestion, an ACP form) are asked on a card and answered
+    /// there; Side says it can show forms, or Claude Code isn't allowed to ask. Skip is an
+    /// answer (declined); Stop cancels; a question the agent takes back is withdrawn. Settled,
+    /// each is kept in the record with how it ended.
+    func testTheAgentsQuestionsAreAskedAndAnswered() throws {
+        func waiting(_ h: ACPHarness) -> (UUID, QuestionPresentation)? {
+            for entry in h.entries.reversed() { if case .question(let q) = entry.kind, q.outcome == nil { return (entry.id, q) } }
+            return nil
+        }
+        func outcomes(_ h: ACPHarness) -> [QuestionPresentation.Outcome?] {
+            h.entries.compactMap { if case .question(let q) = $0.kind { return q.outcome } else { return nil } }
+        }
+        let h = try harness()
+        var seen: QuestionPresentation?
+        let answered = run(h, "ask") { h in
+            guard let (id, question) = waiting(h) else { return XCTFail("no question waiting") }
+            seen = question
+            h.answerQuestion(entryId: id, answers: ["question_0": "Postgres", "question_1": ["Auth", "Logs"], "question_1_custom": "Billing"])
+        }
+        XCTAssertTrue(answered.hasPrefix("forms:True |{"), "what it says after the answer is a message of its own: \(answered)")
+        XCTAssertTrue(answered.hasSuffix(#"{"action": "accept", "content": {"question_0": "Postgres", "question_1": ["Auth", "Logs"], "question_1_custom": "Billing"}}"#), answered)
+        let question = try XCTUnwrap(seen)
+        XCTAssertEqual(question.fields.map(\.key), ["question_0", "question_0_custom", "question_1", "question_1_custom"])
+        XCTAssertEqual(question.fields[0].kind, .pick([.init(value: "Postgres", title: "Postgres", detail: "Relational"), .init(value: "SQLite", title: "SQLite")]))
+        XCTAssertEqual(question.fields[2].prompt, "Which extras?")
+        XCTAssertTrue(question.isCompanion(question.fields[1]))
+        XCTAssertEqual(outcomes(h).last, .answered("Which database?\tPostgres\nWhich extras?\tAuth, Logs, Billing"), "kept with each question, not its short title")
+
+        let skipped = run(h, "ask") { h in if let (id, _) = waiting(h) { h.answerQuestion(entryId: id, answers: nil) } }
+        XCTAssertTrue(skipped.hasSuffix(#"{"action": "decline"}"#), skipped)
+        XCTAssertEqual(outcomes(h).last, .skipped)
+
+        let stopped = run(h, "ask") { h in h.stop() }
+        XCTAssertTrue(stopped.hasSuffix(#"{"action": "cancel"}"#), stopped)
+        XCTAssertEqual(outcomes(h).last, .cancelled)
+
+        _ = run(h, "askwithdraw")
+        XCTAssertEqual(outcomes(h).last, .withdrawn, "taken back: no longer waiting")
+        XCTAssertNil(waiting(h))
+        h.teardown()
+
+        let reopened = try harness()
+        defer { reopened.teardown() }
+        let kept = reopened.entries.compactMap { if case .question(let q) = $0.kind { return q.outcomeText } else { return nil } }
+        XCTAssertEqual(kept, ["Which database?\tPostgres\nWhich extras?\tAuth, Logs, Billing", "Skipped", "Cancelled", "Withdrawn"], "each kept, with how it ended")
     }
 
     /// A picture attached in the composer reaches the agent as an ACP image block, ahead of the
@@ -701,7 +751,7 @@ def call(method, params):
         m = json.loads(line)
         if m.get("id") == rid and "method" not in m: return m
     sys.exit(0)
-state = {"model": "big", "mode": "ask"}
+state = {"model": "big", "mode": "ask", "forms": False}
 def options():
     return [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": state["model"],
              "options": [{"value": "big", "name": "Big"}, {"value": "small", "name": "Small"}]},
@@ -711,7 +761,9 @@ def res(m, key):
     return ("ERR " + m["error"]["message"]) if "error" in m else m["result"].get(key, "ok")
 for line in sys.stdin:
     m = json.loads(line); meth = m.get("method"); p = m.get("params", {})
-    if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}},
+    if meth == "initialize":
+        state["forms"] = "form" in p.get("clientCapabilities", {}).get("elicitation", {})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}},
                                        "promptCapabilities": {"image": "MOCK_NO_IMAGES" not in os.environ}}}})
     elif meth == "session/new":
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s", "configOptions": options()}})
@@ -760,7 +812,26 @@ for line in sys.stdin:
         texts = [b["text"] for b in p["prompt"] if b["type"] == "text"]
         scenario, root = (texts[0].split(" ", 1) if texts else ("images", ""))
         f = lambda n: os.path.join(root, n)
-        if scenario == "images":
+        # Claude Code's AskUserQuestion, as claude-agent-acp sends it: two questions, each with its "Other".
+        form = {"mode": "form", "sessionId": "s", "toolCallId": "q1", "message": "Please answer the following questions.",
+                "requestedSchema": {"type": "object", "properties": {
+                    "question_0": {"type": "string", "title": "Database", "description": "Which database?",
+                                   "oneOf": [{"const": "Postgres", "title": "Postgres", "description": "Relational"}, {"const": "SQLite", "title": "SQLite"}]},
+                    "question_0_custom": {"type": "string", "title": "Other"},
+                    "question_1": {"type": "array", "title": "Extras", "description": "Which extras?",
+                                   "items": {"anyOf": [{"const": "Auth", "title": "Auth"}, {"const": "Logs", "title": "Logs"}]}},
+                    "question_1_custom": {"type": "string", "title": "Other"}}}}
+        if scenario == "ask":
+            say("forms:%s " % state["forms"])
+            answer = call("elicitation/create", form)
+            say(json.dumps(answer.get("result"), sort_keys=True))
+        elif scenario == "askwithdraw":
+            # Asked, then taken back before anyone answers (Claude Code moved on).
+            send({"jsonrpc": "2.0", "id": 777, "method": "elicitation/create", "params": form})
+            time.sleep(0.3)
+            send({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": 777}})
+            say("moved on")
+        elif scenario == "images":
             # What came: each block's type (an image's with its type and size), in order.
             say(",".join(b["type"] + (":" + b["mimeType"] + ":" + str(len(b["data"])) if b["type"] == "image" else "") for b in p["prompt"]))
         elif scenario == "read":

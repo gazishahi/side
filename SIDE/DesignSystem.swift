@@ -129,6 +129,11 @@ enum DS {
         static let accent = NSColor(name: nil) { appearance in
             Accent.resolved(dark: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
         }
+        /// A chosen option in a choice list (an agent's question): the accent, washed.
+        static let accentWash = NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return Accent.resolved(dark: dark).withAlphaComponent(dark ? 0.22 : 0.12)
+        }
         /// The selected segment of a control sitting on glass — the toolbar segmented look.
         /// On glass, light mode's glass is itself near-white — a white thumb vanished into it, so
         /// light mode selects with a tint of the label colour instead.
@@ -286,6 +291,13 @@ enum DS {
         /// Symbol column: the symbol's point size and the room it takes.
         static let symbolSize: CGFloat = 13
         static let symbolColumn: CGFloat = 18
+        /// A choice list (an agent's question, `QuestionCardView`): a tile's least height (one
+        /// line; a description makes it taller), its selection glyph, and the primary capsule.
+        static let choiceTileHeight: CGFloat = 34
+        static let choiceGlyphSize: CGFloat = 15
+        static let choiceButtonHeight: CGFloat = 26
+        /// The progress dots over a question of several.
+        static let progressDot: CGFloat = 5
         static func name() -> NSFont { Text.body(.medium) }
         static func detail() -> NSFont { Text.body() }
         static func header() -> NSFont { Text.caption(.semibold) }

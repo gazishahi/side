@@ -71,6 +71,8 @@ public final class ACPHarness: Harness {
     /// tool call names (a write to one of them, once allowed, needs no second card — D9).
     private struct PendingPermission { let requestId: Any; let paths: Set<String> }
     private var pendingPermissions: [UUID: PendingPermission] = [:]
+    /// Questions waiting on the user: their entry, and the request to answer.
+    private var pendingQuestions: [UUID: Any] = [:]
     /// Edit cards for unannounced writes, waiting on Apply/Reject: entry id → request and edit.
     private var pendingWrites: [UUID: (requestId: Any, edit: ProposedEdit)] = [:]
     /// Absolute paths the user allowed the agent to change, through its own permission card.
@@ -219,6 +221,7 @@ public final class ACPHarness: Harness {
             let entry = entries[persistedCount]
             switch entry.kind {
             case .permissionRequest(let p) where p.chosenOptionName == nil: break
+            case .question(let q) where q.outcome == nil: break
             case .proposal(let p) where p.resolution == nil: break
             case .agentCommand(let c) where c.isRunning: break
             default:
@@ -563,6 +566,9 @@ public final class ACPHarness: Harness {
             "clientCapabilities": [
                 "fs": ["readTextFile": true, "writeTextFile": true],
                 "terminal": terminalHostProvider() != nil,
+                // Forms: Claude Code asks its questions (AskUserQuestion) only of a client that
+                // can show them; without this it's told not to ask at all.
+                "elicitation": ["form": [String: Any]()],
                 "_meta": ["terminal_output_delta": true],
             ],
             "clientInfo": ["name": "side", "title": "Side", "version": "1"],
@@ -763,6 +769,7 @@ public final class ACPHarness: Harness {
 
     private func handleNotification(_ method: String, _ params: [String: Any]) {
         armStallTimerIfRunning()
+        if method == "$/cancel_request" { return requestCancelled(params) }
         if method == "_auth/status_update", let status = params["authStatus"] as? [String: Any] {
             // "Claude Team", or "Anthropic API key" — which one pays matters to the user.
             accountLabel = status["label"] as? String
@@ -896,6 +903,7 @@ public final class ACPHarness: Harness {
         armStallTimerIfRunning()
         switch method {
         case "session/request_permission": requestPermission(id: id, params: params)
+        case "elicitation/create": askQuestion(id: id, params: params)
         case "fs/read_text_file": readTextFile(id: id, params: params)
         case "fs/write_text_file": writeTextFile(id: id, params: params)
         case "terminal/create", "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release":
@@ -956,8 +964,57 @@ public final class ACPHarness: Harness {
         resumeIfNothingPending()
     }
 
+    /// A question from the agent (ACP form elicitation). One Side can't show is refused, which
+    /// claude-agent-acp reads as the user not answering.
+    private func askQuestion(id: Any, params: [String: Any]) {
+        guard params["mode"] as? String ?? "form" == "form",
+              let schema = params["requestedSchema"] as? [String: Any],
+              let question = QuestionPresentation(message: params["message"] as? String ?? "", schema: schema) else {
+            connection?.respondError(id: id, code: -32602, message: "Side can't show that form.")
+            return
+        }
+        // What the agent says after the answer is a message of its own, below the card.
+        streamingIndex = nil
+        thinkingIndex = nil
+        let index = append(.question(question))
+        pendingQuestions[entries[index].id] = id
+        setPhase(.awaitingApproval)
+    }
+
+    /// The user's answer to a question: the form's values by field (a pick's value, a list of
+    /// them, or text), or nil to skip it, which the agent is told as declined.
+    public func answerQuestion(entryId: UUID, answers: [String: Any]?) {
+        guard let index = entries.firstIndex(where: { $0.id == entryId }), case .question(let question) = entries[index].kind else { return }
+        if let answers {
+            settleQuestion(entryId, outcome: .answered(question.summary(of: answers)), response: ["action": "accept", "content": answers])
+        } else {
+            settleQuestion(entryId, outcome: .skipped, response: ["action": "decline"])
+        }
+    }
+
+    /// Answers the request (when there's one to answer) and shows how the question ended.
+    private func settleQuestion(_ entryId: UUID, outcome: QuestionPresentation.Outcome, response: [String: Any]?) {
+        guard let requestId = pendingQuestions.removeValue(forKey: entryId) else { return }
+        if let response { connection?.respond(id: requestId, result: response) }
+        if let index = entries.firstIndex(where: { $0.id == entryId }), case .question(var question) = entries[index].kind {
+            question.outcome = outcome
+            replace(index, .question(question))
+        }
+        persistNewEntries()
+        resumeIfNothingPending()
+    }
+
+    /// The agent took a request back (`$/cancel_request`): a question it withdrew is no longer
+    /// waiting, and needs no answer.
+    private func requestCancelled(_ params: [String: Any]) {
+        guard let cancelled = params["requestId"] else { return }
+        let key = "\(cancelled)"
+        guard let entryId = pendingQuestions.first(where: { "\($0.value)" == key })?.key else { return }
+        settleQuestion(entryId, outcome: .withdrawn, response: nil)
+    }
+
     private func resumeIfNothingPending() {
-        if pendingPermissions.isEmpty, pendingWrites.isEmpty, pendingSpawnApprovals.isEmpty, phase == .awaitingApproval { setPhase(.streaming) }
+        if pendingPermissions.isEmpty, pendingQuestions.isEmpty, pendingWrites.isEmpty, pendingSpawnApprovals.isEmpty, phase == .awaitingApproval { setPhase(.streaming) }
     }
 
     private func declinePendingSpawns() {
@@ -974,6 +1031,8 @@ public final class ACPHarness: Harness {
     private func answerPendingPermissions(with optionId: String?) {
         for id in Array(pendingPermissions.keys) { answerPermission(proposalId: id, optionId: optionId) }
         declinePendingSpawns()
+        // Stopped, or the turn ended under them: a question waiting is cancelled too.
+        for id in Array(pendingQuestions.keys) { settleQuestion(id, outcome: .cancelled, response: ["action": "cancel"]) }
     }
 
     // MARK: Other actions

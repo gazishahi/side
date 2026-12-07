@@ -188,6 +188,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     var sendReplacementForTesting: String? { composer.sendReplacementForTesting }
     var suggestionsForTesting: String { plusMenu.isVisible ? plusMenu.rowsForTesting : composer.suggestionsForTesting }
     func composerTypeForTesting(_ text: String) { composer.typeForTesting(text) }
+    /// The waiting question's card: what it shows, and picking or typing on it.
+    var questionForTesting: String { waitingQuestion?.stateForTesting ?? (runner?.entries.reversed().lazy.compactMap { entry -> String? in if case .question(let q) = entry.kind { return "settled \(q.outcomeText ?? "")" } else { return nil } }.first ?? "none") }
+    func questionPickForTesting(_ title: String) { waitingQuestion?.pickForTesting(title) }
+    func questionHoverForTesting(_ target: String) { waitingQuestion?.hoverForTesting(target) }
+    func questionTypeForTesting(_ text: String) { waitingQuestion?.typeForTesting(text) }
     func composerAttachForTesting(_ path: String) { NSImage(contentsOfFile: path).map(composer.addImageAttachment) }
     func menuKeyForTesting(_ key: String) {
         guard plusMenu.isVisible else { return composer.menuKeyForTesting(key) }
@@ -1208,9 +1213,17 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// is off then, so its own Return never fired, and the card's buttons wanted the mouse.
     private var permissionKeys: Any?
 
-    /// On each phase change: watching keys while a prompt waits, not otherwise.
+    /// The newest question still waiting, on its card (which reads its own answers).
+    private var waitingQuestion: QuestionCardView? {
+        guard let entries = runner?.entries,
+              let index = entries.lastIndex(where: { if case .question(let q) = $0.kind { return q.outcome == nil } else { return false } }),
+              entryViews.indices.contains(index) else { return nil }
+        return entryViews[index] as? QuestionCardView
+    }
+
+    /// On each phase change: watching keys while a prompt or a question waits, not otherwise.
     private func refreshPermissionKeys() {
-        let waiting = runner?.phase == .awaitingApproval && waitingPermission != nil
+        let waiting = runner?.phase == .awaitingApproval && (waitingPermission != nil || waitingQuestion != nil)
         if waiting, permissionKeys == nil {
             permissionKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, event.window === self.view.window, self.answerPermission(withKey: event) else { return event }
@@ -1224,8 +1237,17 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     /// Return (allow) or Escape (reject), with no modifier: answered, and the key used up.
     private func answerPermission(withKey event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-              let runner, let waiting = waitingPermission else { return false }
+        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, let runner else { return false }
+        // A question: Return submits what's picked (and typed), Escape skips it.
+        if let card = waitingQuestion {
+            if event.keyCode == 53 { card.skip(); return true }
+            // Typing your own answer: the keys are the text's (its Return goes on by itself).
+            guard !card.isTyping else { return false }
+            if event.keyCode == 36 || event.keyCode == 76 { return card.advance() }
+            if let digit = event.charactersIgnoringModifiers.flatMap(Int.init), (1...9).contains(digit) { card.choose(digit - 1); return true }
+            return false
+        }
+        guard let waiting = waitingPermission else { return false }
         let option: PermissionPresentation.Option?
         switch event.keyCode {
         case 36, 76: option = waiting.allow
@@ -1257,7 +1279,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             : isRetiredHeron
             ? "Heron is retired. This conversation is kept to read."
             : awaitingApproval
-            ? "Apply or reject the proposed change above to continue…"
+            ? (waitingQuestion != nil ? "Answer the question above to continue…" : "Apply or reject the proposed change above to continue…")
             : (busy ? "Working. \u{21A9} queues a message, \u{2318}\u{21A9} sends it now…" : "Ask about this project…")
         // A turn just ended: the next queued message goes, or the queue pauses.
         turnMayHaveEnded()
@@ -2197,6 +2219,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             switch entries[index].kind {
             case .userText: return "user"
             case .userImage: return "image"
+            case .question(let q): return q.outcome == nil ? "question" : "question settled"
             case .meta: return "meta"
             case .assistantText: return "text"
             case .agentCommand(let command): return command.isRunning ? "command running" : "command"
@@ -2419,6 +2442,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             (entryViews[index] as? CheckpointLineButton)?.setText(text)
         case .permissionRequest(let presentation):
             if let chosen = presentation.chosenOptionName { (entryViews[index] as? PermissionRequestView)?.showChoice(chosen) }
+        case .question(let question):
+            if let ended = question.outcomeText { (entryViews[index] as? QuestionCardView)?.show(ended) }
         case .agentTool(let tool):
             // Its status, title or files changed (ACP tool_call_update): its line, which may be
             // a run's, or its card is drawn again.
@@ -2503,6 +2528,12 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             let card = PermissionRequestView(presentation: presentation)
             let entryId = entry.id
             card.onChoose = { [weak self] optionId in self?.runner?.answerPermission(proposalId: entryId, optionId: optionId) }
+            return card
+        case .question(let question):
+            // The agent asking you something (AskUserQuestion): answered on the card.
+            let card = QuestionCardView(question: question)
+            let entryId = entry.id
+            card.onAnswer = { [weak self] answers in (self?.runner as? ACPHarness)?.answerQuestion(entryId: entryId, answers: answers) }
             return card
         case .compaction(let text):
             // A meta line, with Undo while the compaction can still be undone
@@ -2640,7 +2671,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     private static func spacing(before kind: RunTranscriptEntry.Kind) -> CGFloat {
         switch kind {
-        case .meta, .checkpoint, .compaction, .userText, .userImage, .assistantText, .proposal, .commandProposal, .permissionRequest, .agentCommand: return 8
+        case .meta, .checkpoint, .compaction, .userText, .userImage, .assistantText, .proposal, .commandProposal, .permissionRequest, .question, .agentCommand: return 8
         case .toolCall, .agentTool, .toolResult, .failure, .thinking: return 4
         }
     }
@@ -5380,6 +5411,7 @@ extension ThinkWorkspaceViewController {
                 switch later.kind {
                 case .failure: state = .failed
                 case .permissionRequest(let p) where p.chosenOptionName == nil: if state == nil { state = .needsYou }
+                case .question(let q) where q.outcome == nil: if state == nil { state = .needsYou }
                 case .proposal(let p) where p.resolution == nil: if state == nil { state = .needsYou }
                 default: break
                 }
