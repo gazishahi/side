@@ -168,9 +168,10 @@ Direction 03 (2026-10-30) holds the reasoning; these are the rules.
   (`@path#L12-L40`) sent to the track's conversation, never the code itself.
 - **Think:** a full-bleed transcript under an iMessage-anatomy glass composer; one session pill
   for model, effort, scope and autonomy. Think works on a track. Proposal cards expand to the whole
-  file in place; command cards show the terminal's tail; checkpoint lines open a sheet. The
-  column never moves: what sits beside it lives in the margins left over (SIDE_RFC_AGENT_MARGINS.md),
-  the right one saying what the agent is doing now.
+  file in place; command cards show the terminal's tail. The column never moves: what sits beside
+  it lives in the margins left over (SIDE_RFC_AGENT_MARGINS.md), the right one saying what the
+  agent is doing now, the left one outlining the conversation (each message, its turn's changes,
+  which open a checkpoint's sheet; checkpoints have no line in the conversation itself).
 - **Review:** the decision header (verification recency relative to the newest checkpoint,
   Promote with its reason when it can't), checkpoints as hairline sections, files as code rows
   over raised diff bodies — no gutter bars, no borders, no visible `+`/`−`.

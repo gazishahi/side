@@ -1177,6 +1177,9 @@ public final class ACPHarness: Harness {
         return (text, [])
     }
 
+    /// Every checkpoint of the conversation's track, from the ledger (in memory).
+    public var trackCheckpoints: [Checkpoint] { sessionStore?.checkpoints(forTrackKey: trackKey) ?? [] }
+
     /// The checkpoints made from a sent message on (oldest first), and every checkpoint of the
     /// track: what an edit of that message can undo, and what undoing needs to order the reverts.
     public func checkpoints(fromMessage turnId: UUID) -> (since: [Checkpoint], all: [Checkpoint]) {

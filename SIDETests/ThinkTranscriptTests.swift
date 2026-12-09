@@ -472,6 +472,69 @@ for line in sys.stdin:
         XCTAssertEqual(AgentNowView.elapsed(since: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 134)), "2m 14s")
     }
 
+    /// The outline (SIDE_RFC_AGENT_MARGINS.md, step 2): a row per message, its turn's changes
+    /// under it (the checkpoint lines that left the conversation), compactions between; a change
+    /// opens its checkpoint; the same content again redraws nothing.
+    func testTheOutlineListsEachMessageWithItsChanges() {
+        let outline = AgentOutlineView()
+        let checkpoint = UUID()
+        var opened: UUID?
+        outline.onOpenChange = { opened = $0 }
+        let sent = Date()
+        outline.show(.init(items: [
+            .message(id: 0, text: "Add rate limiting", sentAt: sent, state: nil,
+                     changes: [.init(checkpoint: checkpoint, intent: "Added the limiter", files: 2, added: 40, removed: 3)]),
+            .compaction,
+            .message(id: 7, text: "Why did the tests fail?", sentAt: sent, state: .failed, changes: []),
+        ]))
+        outline.current = 7
+        XCTAssertEqual(outline.stateForTesting, """
+            current 7
+            message 0 - Add rate limiting [2 +40 -3]
+            compaction
+            message 7 failed Why did the tests fail?
+            """)
+        outline.clickChangeForTesting(message: 0)
+        XCTAssertEqual(opened, checkpoint)
+        let rebuilds = outline.rebuildsForTesting
+        outline.show(outline.content)
+        XCTAssertEqual(outline.rebuildsForTesting, rebuilds, "the same content: nothing redrawn")
+        XCTAssertEqual(AgentOutlineView.time(Date(timeIntervalSince1970: 86_400 * 10), now: Date(timeIntervalSince1970: 86_400 * 13)).contains("Jan"), true, "another day: its date too")
+    }
+
+    /// With room for the margins, the outline shows and the jump rail doesn't (it says less);
+    /// without, the other way round. Neither moves the column.
+    func testTheOutlineAndTheJumpRailTradePlaces() throws {
+        let track = try makeTrack()
+        context.trackStore.setHarness(agent.id, forTrackKey: track.branchName)
+        let think = ThinkWorkspaceViewController()
+        think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        let window = Self.stageWindow(showing: think, size: NSSize(width: 1600, height: 900))
+        window.orderFront(nil)
+        defer { window.close() }
+        func state(_ key: String) -> String? {
+            think.marginStateForTesting.split(separator: "\n").first { $0.hasPrefix(key + " ") }.map { String($0.dropFirst(key.count + 1)) }
+        }
+        let harness = context.runnerManager.runner(forTrackKey: track.branchName)
+        harness.send("Where is the cache?")
+        waitUntil(30) { harness.phase == .finishedTurn }
+        harness.send("And the limiter?")
+        waitUntil(30) { harness.phase == .finishedTurn && harness.entries.filter { if case .userText = $0.kind { return true } else { return false } }.count == 2 }
+        waitUntil(2) { state("outline-visible") == "true" }
+        let wide = think.marginStateForTesting
+        XCTAssertEqual(state("outline-visible"), "true", wide)
+        XCTAssertEqual(state("rail-shown"), "false", wide)
+        XCTAssertTrue(wide.contains("outline message 0 - Where is the cache?"), wide)
+        XCTAssertTrue(wide.contains("- And the limiter?"), wide)
+        XCTAssertEqual(state("column-x"), "\(Int((1600 - ThinkWorkspaceViewController.columnWidth) / 2))")
+
+        window.setContentSize(NSSize(width: 1100, height: 800))
+        window.layoutIfNeeded()
+        waitUntil(2) { state("rail-shown") == "true" }
+        XCTAssertEqual(state("outline-visible"), "false")
+        XCTAssertEqual(state("rail-shown"), "true")
+    }
+
     /// The status's step is the latest step of this turn still running; a background command
     /// isn't a step, and an earlier turn's never is.
     func testTheCurrentStepIsThisTurnsRunningStep() {

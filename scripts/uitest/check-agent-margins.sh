@@ -1,7 +1,9 @@
 #!/bin/zsh
 # Agent's margins (SIDE_RFC_AGENT_MARGINS.md): beside the conversation on a wide window, what the
-# agent is doing now (here, its plan), without moving the column; on a
-# narrow window, no margin, and the column centred as before.
+# agent is doing now (here, its plan), and before it, the outline of the conversation (each
+# message and what its turn changed, in place of checkpoint lines in the conversation), without
+# moving the column; on a narrow window, no margins, the jump rail instead, and the column centred
+# as before.
 # Claude Code is a stand-in (fake-acp.py), never the real one.
 #
 #   scripts/uitest/uitest.sh build && scripts/uitest/check-agent-margins.sh
@@ -28,16 +30,23 @@ m=$(margin)
 check "shown on a wide window" '[[ $(field shown) == true && $(field visible) == true ]]' "$m"
 check "the column stays centred" '[[ $(field column-x) == 290 ]]' "$m"
 check "the agent's plan" '[[ $(echo $m | grep -c "^plan ") == 3 && $m == *"plan completed Fix its width"* ]]' "$m"
+$U post "think-send Fix it again"; sleep 5
+m=$(margin)
+check "the outline: both messages" '[[ $(echo $m | grep -c "^outline message ") == 2 && $m == *"outline message 0 - Fix the pill"* ]]' "$m"
+check "each turn's change under its message" '[[ $(echo $m | grep "^outline message " | grep -c "\[1 +") == 2 ]]' "$m"
+check "the outline instead of the jump rail" '[[ $(field outline-visible) == true && $(field rail-shown) == false ]]' "$m"
+check "the column stays put" '[[ $(field column-x) == 290 ]]' "$m"
 $U shot $OUT/wide.png > /dev/null
 
 $U post "window-size 1100 760"; sleep 1.5
 m=$(margin)
 check "no margin on a narrow window" '[[ $(field shown) == false && $(field visible) == false ]]' "$m"
+check "the jump rail there instead" '[[ $(field outline-visible) == false && $(field rail-shown) == true ]]' "$m"
 check "the column centred there too" '[[ $(field column-x) == 120 ]]' "$m"
 $U shot $OUT/narrow.png > /dev/null
 
 $U post "window-size 1440 900"; sleep 1.5
-check "wide again: back" '[[ $(field visible) == true && $(field column-x) == 290 ]]' "$(margin)"
+check "wide again: back" '[[ $(field visible) == true && $(field outline-visible) == true && $(field column-x) == 290 ]]' "$(margin)"
 
 $U quit
 echo "$failures failed; captures in $OUT"

@@ -1,7 +1,7 @@
 # Agent's margins: the side space beside the conversation
 
-Status: agreed 2026-12-08; step 1 built (2026-12-08). Replaces SIDE_RFC_AGENT_PANEL.md.
-Symbols: `AgentNowView` (SIDE/AgentMargins.swift), `ThinkWorkspaceViewController.layoutMargins`.
+Status: agreed 2026-12-08; step 1 built (2026-12-08); step 2 built (2026-12-09). Replaces SIDE_RFC_AGENT_PANEL.md.
+Symbols: `AgentNowView`, `AgentOutlineView` (SIDE/AgentMargins.swift), `ThinkWorkspaceViewController.layoutMargins`.
 Decision record: docs/adr/0004-the-conversation-column-never-moves.md.
 
 ## Why
@@ -48,3 +48,17 @@ C (sidenotes) and the mockups: https://claude.ai/artifact/Nzp2ExNfUYXyBpgwo1BTeS
 - Scrolling over the margin scrolls the conversation while the margin's content fits.
 - Gone: the branch panel, its toggle, View › Show Agent Panel (⌥⌘J), its edge-panel motion.
 - UI check: `scripts/uitest/check-agent-margins.sh`.
+
+## As built, step 2
+
+- The left margin, `AgentOutlineView`: a row per message you sent (its first line, up to two
+  lines, its time, a status dot when the turn failed or waits on you), and under it each
+  checkpoint its turn made, as "+12 −3 · 2 files". Compactions are dividers. Click a message to go
+  to it; click a change to open its checkpoint's sheet, where it can be undone (Restore lives
+  there, not on hover: one place to undo). The message on screen is drawn stronger, kept in view.
+- Checkpoints have no line in the conversation (`CheckpointPlaceholder`: a block of no height, so
+  entries and blocks stay in step). On a narrow window they're in Review until step 3.
+- The jump rail shows only when the margins don't; the outline says what it did, and more.
+  ⌥⌘↑/↓ work either way. (Settled 2026-12-09, the recommendation the owner was offered.)
+- Both margins' preferred width (480) gives way to the column's (490): at equal priority, two
+  margins narrowed the column 80 pt.

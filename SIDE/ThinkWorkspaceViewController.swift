@@ -49,6 +49,13 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private let header = AgentHeaderView()
     /// What the agent is doing now, in the margin beside the column (SIDE_RFC_AGENT_MARGINS.md).
     private let nowView = AgentNowView()
+    /// Where the conversation has been, in the margin before the column: its messages, their
+    /// changes, its compactions.
+    private let outlineView = AgentOutlineView()
+    private var outlineBottom: NSLayoutConstraint!
+    /// The checkpoints the outline names, read once each (they're never rewritten in a way it
+    /// shows).
+    private var outlineCheckpoints: [UUID: Checkpoint] = [:]
     /// One tick per message sent, beside the column (the jump bar).
     private let jumpRail = JumpRail()
     private var jumpRailScheduled = false
@@ -457,6 +464,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         view.addLayoutGuide(stageGuide)
         installJumpRail(beside: column)
         installNowMargin(beside: column)
+        installOutlineMargin(beside: column)
         NSLayoutConstraint.activate([
             stageGuide.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             stageGuide.topAnchor.constraint(equalTo: view.topAnchor),
@@ -2233,6 +2241,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             let lines = text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + max(1, $1.count / 80 + 1) }
             return CGFloat(min(lines, 400)) * 20 + 24
         case .proposal, .commandProposal, .permissionRequest, .agentCommand: return 160
+        case .checkpoint: return 0
         case .userImage: return 200
         default: return 24
         }
@@ -2730,8 +2739,6 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         case .thinking(let text):
             guard let label = entryViews[index] as? NSTextField else { return }
             label.stringValue = Self.condensedThinking(text)
-        case .checkpoint(_, let text):
-            (entryViews[index] as? CheckpointLineButton)?.setText(text)
         case .permissionRequest(let presentation):
             if let chosen = presentation.chosenOptionName { (entryViews[index] as? PermissionRequestView)?.showChoice(chosen) }
         case .question(let question):
@@ -2837,12 +2844,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 self.refreshSessionPill()
             }
             return line
-        case .checkpoint(let id, let text):
-            // Same quiet line as any meta note, but it opens that checkpoint's files and diff in
-            // a sheet — no trip to Review to see what just changed (§5.1).
-            let line = CheckpointLineButton(text: text)
-            line.onOpen = { [weak self] in self?.onOpenCheckpointRequested?(id) }
-            return line
+        case .checkpoint:
+            // Not in the conversation (the owner, 2026-12-08: they take up space): each turn's
+            // changes are under its message in the outline, and in Review. A block of no height
+            // keeps the entries and blocks in step.
+            return CheckpointPlaceholder()
         case .userImage(let data):
             return ImageBubbleRowView(imageData: data, alignRight: true)
         case .userText(let text):
@@ -2973,7 +2979,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     private static func spacing(before kind: RunTranscriptEntry.Kind) -> CGFloat {
         switch kind {
-        case .meta, .checkpoint, .compaction, .userText, .userImage, .assistantText, .proposal, .commandProposal, .permissionRequest, .question, .agentCommand, .subagent: return 8
+        case .checkpoint: return 0
+        case .meta, .compaction, .userText, .userImage, .assistantText, .proposal, .commandProposal, .permissionRequest, .question, .agentCommand, .subagent: return 8
         case .agentCompaction: return 16
         case .toolCall, .agentTool, .toolResult, .failure, .thinking: return 4
         }
@@ -5743,7 +5750,9 @@ extension ThinkWorkspaceViewController {
         var marks: [JumpRail.Mark] = []
         let userIndices = entries.indices.filter { if case .userText = entries[$0].kind { return true } else { return false } }
         for (position, index) in userIndices.enumerated() {
-            guard case .userText(let text) = entries[index].kind, let top = blockTop(ofEntry: index), height > 0 else { continue }
+            guard case .userText(let text) = entries[index].kind else { continue }
+            // A block not built yet has no place; the outline needs none.
+            let top = blockTop(ofEntry: index) ?? 0
             let end = position + 1 < userIndices.count ? userIndices[position + 1] : entries.count
             var state: DS.StatusState?
             for later in entries[(index + 1)..<end] {
@@ -5756,11 +5765,13 @@ extension ThinkWorkspaceViewController {
                 }
             }
             let line = text.split(separator: "\n").first.map(String.init) ?? text
-            marks.append(.init(id: index, fraction: top / height, text: line.count > 80 ? String(line.prefix(79)) + "\u{2026}" : line, state: state))
+            marks.append(.init(id: index, fraction: height > 0 ? top / height : 0, text: line.count > 80 ? String(line.prefix(79)) + "\u{2026}" : line, state: state))
         }
         // One message has nowhere else to go.
         jumpRail.marks = marks.count >= 2 ? marks : []
-        let railShows = marks.count >= 2
+        refreshOutline(messages: marks)
+        // The outline says all the rail does, and more: the rail is for narrower windows.
+        let railShows = marks.count >= 2 && !marginsShown
         if jumpRail.isHidden, railShows, view.window != nil {
             // Its first appearance, at the second message: a fade, not a pop.
             jumpRail.alphaValue = 0
@@ -5780,10 +5791,15 @@ extension ThinkWorkspaceViewController {
 
     /// The message the view is showing: the last one whose top is above the view's upper third.
     private func updateJumpRailCurrent() {
-        guard !jumpRail.isHidden else { return }
+        guard !jumpRail.isHidden || !outlineView.isHidden else { return }
         let visible = transcriptScroll.documentVisibleRect
         let line = visible.minY + transcriptScroll.contentInsets.top + visible.height / 3
-        jumpRail.current = jumpRail.marks.last { (blockTop(ofEntry: $0.id) ?? .greatestFiniteMagnitude) <= line }?.id ?? jumpRail.marks.first?.id
+        let messages = outlineView.isHidden ? jumpRail.marks.map(\.id) : outlineView.content.items.compactMap { item -> Int? in
+            if case .message(let id, _, _, _, _) = item { return id } else { return nil }
+        }
+        let current = messages.last { (blockTop(ofEntry: $0) ?? .greatestFiniteMagnitude) <= line } ?? messages.first
+        jumpRail.current = current
+        outlineView.current = current
     }
 
     /// Scrolls a message to the top of the view, under the top row.
@@ -5801,6 +5817,7 @@ extension ThinkWorkspaceViewController {
             self.transcriptScroll.reflectScrolledClipView(clip)
         })
         jumpRail.current = index
+        outlineView.current = index
     }
 
     /// ⌥⌘↑ / ⌥⌘↓. False when there's no message that way.
@@ -5808,7 +5825,7 @@ extension ThinkWorkspaceViewController {
     func jumpToMessage(next: Bool) -> Bool {
         let marks = jumpRail.marks.isEmpty ? [] : jumpRail.marks
         guard !marks.isEmpty else { return false }
-        let at = jumpRail.current.flatMap { current in marks.firstIndex { $0.id == current } } ?? marks.count - 1
+        let at = (jumpRail.current ?? outlineView.current).flatMap { current in marks.firstIndex { $0.id == current } } ?? marks.count - 1
         let target = next ? at + 1 : at - 1
         guard marks.indices.contains(target) else { return false }
         jump(toEntry: marks[target].id)
@@ -5856,6 +5873,8 @@ extension ThinkWorkspaceViewController {
     /// line.
     static let marginWidth: CGFloat = 260
     static let marginMinimumWidth: CGFloat = 200
+    /// A margin's preferred width gives way to the column's (490).
+    static let marginWidthPriority = NSLayoutConstraint.Priority(480)
 
     fileprivate func installNowMargin(beside column: NSLayoutGuide) {
         nowView.isHidden = true
@@ -5867,9 +5886,10 @@ extension ThinkWorkspaceViewController {
         view.addSubview(nowView)
         nowBottom = nowView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DS.Spacing.l)
         // As wide as the room allows, up to its width: over its labels' hugging (250), under the
-        // window's stay-put (500), so it never sizes the window.
+        // column's own width (490), so it never narrows the column, and the window's stay-put
+        // (500), so it never sizes the window. At the column's 490, two margins took 80 pt from it.
         let preferredWidth = nowView.widthAnchor.constraint(equalToConstant: Self.marginWidth)
-        preferredWidth.priority = NSLayoutConstraint.Priority(490)
+        preferredWidth.priority = Self.marginWidthPriority
         NSLayoutConstraint.activate([
             nowView.leadingAnchor.constraint(equalTo: column.trailingAnchor, constant: Self.marginInset),
             nowView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -Self.marginOuterInset),
@@ -5885,6 +5905,83 @@ extension ThinkWorkspaceViewController {
         })
     }
 
+    /// The outline, mirroring the now margin across the column: as wide as the room allows, up to
+    /// the margin's width, its edge at the same distance from the column.
+    fileprivate func installOutlineMargin(beside column: NSLayoutGuide) {
+        outlineView.isHidden = true
+        outlineView.scrollTarget = transcriptScroll
+        outlineView.onJump = { [weak self] index in self?.jump(toEntry: index) }
+        outlineView.onOpenChange = { [weak self] id in self?.onOpenCheckpointRequested?(id) }
+        view.addSubview(outlineView)
+        outlineBottom = outlineView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DS.Spacing.l)
+        let preferredWidth = outlineView.widthAnchor.constraint(equalToConstant: Self.marginWidth)
+        preferredWidth.priority = Self.marginWidthPriority
+        NSLayoutConstraint.activate([
+            outlineView.trailingAnchor.constraint(equalTo: column.leadingAnchor, constant: -Self.marginInset),
+            outlineView.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: Self.marginOuterInset),
+            outlineView.widthAnchor.constraint(lessThanOrEqualToConstant: Self.marginWidth),
+            preferredWidth,
+            outlineView.topAnchor.constraint(equalTo: view.topAnchor, constant: ChromeHost.rowHeight + DS.Spacing.section),
+            outlineBottom,
+        ])
+    }
+
+    /// The outline from the conversation's entries: each message, what its turn changed (the
+    /// checkpoints up to the next message), and the compactions between them.
+    fileprivate func refreshOutline(messages marks: [JumpRail.Mark]) {
+        guard marginsShown, let entries = runner?.entries, !marks.isEmpty else {
+            outlineView.show(.init())
+            outlineView.isHidden = true
+            return
+        }
+        let ids = entries.compactMap { entry -> UUID? in if case .checkpoint(let id, _) = entry.kind { return id } else { return nil } }
+        if ids.contains(where: { outlineCheckpoints[$0] == nil }), let acp = runner as? ACPHarness {
+            for checkpoint in acp.trackCheckpoints { outlineCheckpoints[checkpoint.id] = checkpoint }
+        }
+        let states = Dictionary(marks.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
+        var items: [AgentOutlineView.Content.Item] = []
+        var open: (id: Int, text: String, sentAt: Date, changes: [AgentOutlineView.Content.Change])?
+        func close() {
+            guard let message = open else { return }
+            items.append(.message(id: message.id, text: message.text, sentAt: message.sentAt, state: states[message.id] ?? nil, changes: message.changes))
+            open = nil
+        }
+        for (index, entry) in entries.enumerated() {
+            switch entry.kind {
+            case .userText(let text):
+                close()
+                let line = text.split(separator: "\n").first.map(String.init) ?? text
+                open = (index, line, entry.createdAt, [])
+            case .checkpoint(let id, let text):
+                let checkpoint = outlineCheckpoints[id]
+                let counts = checkpoint.flatMap { $0.fileChanges.isEmpty ? nil : $0.fileChanges }
+                open?.changes.append(.init(
+                    checkpoint: id, intent: checkpoint?.declaredIntent ?? text,
+                    files: checkpoint?.changedFilePaths.count ?? 0,
+                    added: counts?.reduce(0) { $0 + $1.added }, removed: counts?.reduce(0) { $0 + $1.removed }))
+            case .agentCompaction(let compaction) where !compaction.isRunning:
+                close()
+                items.append(.compaction)
+            case .compaction:
+                close()
+                items.append(.compaction)
+            default:
+                break
+            }
+        }
+        close()
+        outlineView.show(.init(items: items))
+        if outlineView.isHidden, view.window != nil {
+            outlineView.isHidden = false
+            DS.Motion.appear(outlineView, distance: 0)
+        } else {
+            outlineView.isHidden = false
+        }
+    }
+
+    var outlineForTesting: String { outlineView.isHidden ? "hidden" : outlineView.stateForTesting }
+    func clickOutlineChangeForTesting(message id: Int) { outlineView.clickChangeForTesting(message: id) }
+
     /// Whether the stage has room for the margin beside the column. The column is centred in the
     /// whole stage either way: the margin takes only what's left beside it.
     private var hasRoomForMargins: Bool {
@@ -5897,12 +5994,15 @@ extension ThinkWorkspaceViewController {
         guard isViewLoaded, nowBottom != nil else { return }
         let bottom = -(bottomObstruction + DS.Spacing.l)
         if nowBottom.constant != bottom { nowBottom.constant = bottom }
+        if outlineBottom.constant != bottom { outlineBottom.constant = bottom }
         let shown = runner != nil && hasRoomForMargins
         if shown != marginsShown {
             marginsShown = shown
             // The servers move between Running and the strip above the composer.
             refreshAgentServers()
             refreshNowNow()
+            // The outline and the jump rail trade places.
+            scheduleJumpRailRefresh()
         }
         applyNowVisibility(animated: false)
     }
@@ -5995,7 +6095,9 @@ extension ThinkWorkspaceViewController {
     var marginStateForTesting: String {
         view.layoutSubtreeIfNeeded()
         return (["shown \(marginsShown)", "visible \(!nowView.isHidden)", "column-x \(Int(column.frame.minX))",
-                 "column-width \(Int(column.frame.width))"] + [nowView.stateForTesting].filter { !$0.isEmpty })
+                 "column-width \(Int(column.frame.width))", "outline-visible \(!outlineView.isHidden)", "rail-shown \(!jumpRail.isHidden)"]
+                 + [nowView.stateForTesting].filter { !$0.isEmpty }
+                 + (outlineView.isHidden ? [] : outlineView.stateForTesting.split(separator: "\n").map { "outline \($0)" }))
             .joined(separator: "\n")
     }
     var nowRebuildsForTesting: Int { nowView.rebuildsForTesting }
@@ -6087,42 +6189,17 @@ extension ThinkWorkspaceViewController: StageChromeProviding {
     }
 }
 
-/// A checkpoint marker in the transcript: reads like the other meta lines, underlines on hover,
-/// and opens the checkpoint's sheet on click or VoiceOver press.
-private final class CheckpointLineButton: NSButton {
-    var onOpen: (() -> Void)?
-    private var text = ""
-    private var hovering = false { didSet { restyle() } }
-
-    init(text: String) {
+/// A checkpoint's place in the transcript: nothing to see, no height (its changes are in the
+/// outline).
+private final class CheckpointPlaceholder: NSView {
+    init() {
         super.init(frame: .zero)
-        isBordered = false
         translatesAutoresizingMaskIntoConstraints = false
-        target = self
-        action = #selector(open)
-        setText(text)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        heightAnchor.constraint(equalToConstant: 0).isActive = true
+        setAccessibilityElement(false)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func setText(_ text: String) {
-        self.text = text
-        restyle()
-        setAccessibilityLabel(text)
-        setAccessibilityHelp("Shows this checkpoint's files and changes")
-    }
-
-    private func restyle() {
-        var attributes: [NSAttributedString.Key: Any] = [.font: DS.Text.body(), .foregroundColor: hovering ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor]
-        if hovering { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-        attributedTitle = NSAttributedString(string: text, attributes: attributes)
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-    @objc private func open() { onOpen?() }
 }
 
 /// "Conversation compacted…", and Undo beside it.

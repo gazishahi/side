@@ -249,7 +249,7 @@ final class AgentNowView: NSView {
 
     // MARK: Pieces
 
-    private static func sectionHeader(_ title: String, detail: String?) -> NSView {
+    fileprivate static func sectionHeader(_ title: String, detail: String?) -> NSView {
         // Side's one uppercase: the section label, tracked (Direction 02 §2.6).
         let header = NSTextField(labelWithAttributedString: NSAttributedString(string: title.uppercased(), attributes: DS.Text.sectionLabelAttributes))
         var views: [NSView] = [header]
@@ -260,7 +260,7 @@ final class AgentNowView: NSView {
         return row(views, spacing: DS.Spacing.s)
     }
 
-    private static func row(_ views: [NSView], spacing: CGFloat, alignment: NSLayoutConstraint.Attribute = .centerY) -> NSStackView {
+    fileprivate static func row(_ views: [NSView], spacing: CGFloat, alignment: NSLayoutConstraint.Attribute = .centerY) -> NSStackView {
         let row = NSStackView(views: views)
         row.orientation = .horizontal
         row.alignment = alignment
@@ -268,7 +268,7 @@ final class AgentNowView: NSView {
         return row
     }
 
-    private static func column(_ views: [NSView], spacing: CGFloat, label: String) -> NSStackView {
+    fileprivate static func column(_ views: [NSView], spacing: CGFloat, label: String) -> NSStackView {
         let column = NSStackView(views: views)
         column.orientation = .vertical
         column.alignment = .leading
@@ -280,7 +280,7 @@ final class AgentNowView: NSView {
         return column
     }
 
-    private static func label(_ text: String, color: NSColor, font: NSFont) -> NSTextField {
+    fileprivate static func label(_ text: String, color: NSColor, font: NSFont) -> NSTextField {
         let label = NSTextField(labelWithString: text)
         label.font = font
         label.textColor = color
@@ -290,7 +290,7 @@ final class AgentNowView: NSView {
         return label
     }
 
-    private static func wrapping(_ text: String, color: NSColor, font: NSFont, lines: Int) -> NSTextField {
+    fileprivate static func wrapping(_ text: String, color: NSColor, font: NSFont, lines: Int) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: text)
         label.font = font
         label.textColor = color
@@ -314,7 +314,7 @@ final class AgentNowView: NSView {
         return view
     }
 
-    private static func button(_ title: String, label: String, action: @escaping () -> Void) -> NSButton {
+    fileprivate static func button(_ title: String, label: String, action: @escaping () -> Void) -> NSButton {
         let button = ClosureButton(action: action)
         button.title = title
         button.isBordered = false
@@ -392,4 +392,249 @@ private final class PassthroughScrollView: NSScrollView {
             super.scrollWheel(with: event)
         }
     }
+}
+
+/// The Agent stage's leading margin (SIDE_RFC_AGENT_MARGINS.md, step 2): where the conversation
+/// has been. A row per message you sent, its first lines, when, and how the turn went; under it,
+/// what the agent changed in that turn (its checkpoints, which no longer interrupt the
+/// conversation); compactions as dividers. Click a message to go to it, a change to see its files
+/// and diff (and undo it). The message the conversation is showing is drawn stronger.
+final class AgentOutlineView: NSView {
+    struct Content: Equatable {
+        enum Item: Equatable {
+            /// `id`: the message's entry index.
+            case message(id: Int, text: String, sentAt: Date, state: DS.StatusState?, changes: [Change])
+            case compaction
+        }
+        struct Change: Equatable {
+            let checkpoint: UUID
+            let intent: String
+            let files: Int
+            /// Nil for a checkpoint recorded before line counts were.
+            let added: Int?
+            let removed: Int?
+        }
+        var items: [Item] = []
+        var messageCount: Int { items.filter { if case .message = $0 { return true } else { return false } }.count }
+    }
+
+    var onJump: ((Int) -> Void)?
+    var onOpenChange: ((UUID) -> Void)?
+    weak var scrollTarget: NSScrollView? {
+        didSet { scroll.passthrough = scrollTarget }
+    }
+    /// The message the conversation is showing.
+    var current: Int? {
+        didSet {
+            guard current != oldValue else { return }
+            for row in rows { row.isCurrent = row.id == current }
+            if let row = rows.first(where: { $0.id == current }) { row.scrollToVisible(row.bounds.insetBy(dx: 0, dy: -DS.Spacing.l)) }
+        }
+    }
+
+    private(set) var content = Content()
+    private let scroll = PassthroughScrollView()
+    private let stack = FlippedStackView()
+    private var rows: [OutlineMessageRow] = []
+    private(set) var rebuildsForTesting = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("This conversation")
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = DS.Spacing.xs
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = stack
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            stack.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Redraws only when something it shows changed; a new message's row fades in.
+    func show(_ content: Content) {
+        guard content != self.content else { return }
+        let grew = content.items.count > self.content.items.count && !self.content.items.isEmpty
+        self.content = content
+        rebuild()
+        if grew, window != nil, let last = stack.arrangedSubviews.last { DS.Motion.appear(last, distance: 0) }
+    }
+
+    private func rebuild() {
+        rebuildsForTesting += 1
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        rows = []
+        let header = AgentNowView.sectionHeader("Conversation", detail: content.messageCount == 1 ? "1 message" : "\(content.messageCount) messages")
+        // In line with the rows' text, inside their hover shading.
+        (header as? NSStackView)?.edgeInsets = NSEdgeInsets(top: 0, left: DS.Spacing.s, bottom: 0, right: DS.Spacing.s)
+        add(header)
+        stack.setCustomSpacing(DS.Spacing.m, after: header)
+        for item in content.items {
+            switch item {
+            case .message(let id, let text, let sentAt, let state, let changes):
+                let row = OutlineMessageRow(id: id, text: text, time: Self.time(sentAt), state: state,
+                                            changes: changes.map(changeButton))
+                row.onClick = { [weak self] in self?.onJump?(id) }
+                row.isCurrent = id == current
+                rows.append(row)
+                add(row)
+            case .compaction:
+                add(Self.divider())
+            }
+        }
+    }
+
+    private func add(_ view: NSView) {
+        stack.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+
+    /// "+12 −3 · 2 files", the diff's colors on the counts; opens the checkpoint's sheet.
+    private func changeButton(_ change: Content.Change) -> NSButton {
+        let font = DS.Text.caption(.medium)
+        let title = NSMutableAttributedString()
+        if let added = change.added, let removed = change.removed {
+            title.append(NSAttributedString(string: "+\(added)", attributes: [.font: font, .foregroundColor: DiffBody.addedText]))
+            title.append(NSAttributedString(string: " \u{2212}\(removed)", attributes: [.font: font, .foregroundColor: DiffBody.removedText]))
+            title.append(NSAttributedString(string: " \u{00B7} ", attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor]))
+        }
+        title.append(NSAttributedString(string: change.files == 1 ? "1 file" : "\(change.files) files", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+        let id = change.checkpoint
+        let label = "Show the changes: \(change.intent)"
+        let button = AgentNowView.button("", label: label) { [weak self] in self?.onOpenChange?(id) }
+        button.attributedTitle = title
+        button.toolTip = change.intent
+        return button
+    }
+
+    private static func divider() -> NSView {
+        let rule = NSBox()
+        rule.boxType = .separator
+        let text = AgentNowView.label("Compacted", color: .tertiaryLabelColor, font: DS.Text.caption())
+        text.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = AgentNowView.row([text, rule], spacing: DS.Spacing.s)
+        row.edgeInsets = NSEdgeInsets(top: DS.Spacing.s, left: DS.Spacing.s, bottom: DS.Spacing.s, right: 0)
+        row.setAccessibilityElement(true)
+        row.setAccessibilityLabel("The conversation was compacted here")
+        return row
+    }
+
+    /// The time alone today; the day too before that.
+    static func time(_ date: Date, now: Date = Date()) -> String {
+        Calendar.current.isDate(date, inSameDayAs: now)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+
+    // MARK: Testing
+
+    var stateForTesting: String {
+        (["current \(current.map(String.init) ?? "-")"] + content.items.map { item in
+            switch item {
+            case .message(let id, let text, _, let state, let changes):
+                return "message \(id) \(state.map { "\($0)" } ?? "-") \(text)" + changes.map { " [\($0.files) +\($0.added ?? -1) -\($0.removed ?? -1)]" }.joined()
+            case .compaction:
+                return "compaction"
+            }
+        }).joined(separator: "\n")
+    }
+
+    func clickChangeForTesting(message id: Int) {
+        rows.first { $0.id == id }?.changeButtons.first?.performClick(nil)
+    }
+}
+
+/// A message in the outline: its first lines and time, a status dot when the turn failed or waits
+/// on you, and its changes. Hover shades it; a click goes to the message.
+private final class OutlineMessageRow: NSView {
+    let id: Int
+    let changeButtons: [NSButton]
+    var onClick: (() -> Void)?
+    var isCurrent = false {
+        didSet {
+            guard isCurrent != oldValue else { return }
+            text.textColor = isCurrent ? .labelColor : .secondaryLabelColor
+            setAccessibilitySelected(isCurrent)
+        }
+    }
+    private let text: NSTextField
+    private var hovered = false {
+        didSet { if hovered != oldValue { bindLayerBackground(hovered ? DS.Color.hoverCapsule : .clear) } }
+    }
+
+    init(id: Int, text: String, time: String, state: DS.StatusState?, changes: [NSButton]) {
+        self.id = id
+        self.changeButtons = changes
+        self.text = AgentNowView.wrapping(text, color: .secondaryLabelColor, font: DS.Text.body(), lines: 2)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = DS.Radius.control
+        let timeLabel = AgentNowView.label(time, color: .tertiaryLabelColor, font: DS.Text.caption())
+        var head: [NSView] = [timeLabel]
+        if let state {
+            head.append(DS.StatusDot(state: state))
+        }
+        var views: [NSView] = [AgentNowView.row(head, spacing: DS.Spacing.xs), self.text]
+        if !changes.isEmpty {
+            let changesColumn = NSStackView(views: changes)
+            changesColumn.orientation = .vertical
+            changesColumn.alignment = .leading
+            changesColumn.spacing = DS.Spacing.xxs
+            views.append(changesColumn)
+        }
+        let column = NSStackView(views: views)
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = DS.Spacing.xxs
+        column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(column)
+        NSLayoutConstraint.activate([
+            column.topAnchor.constraint(equalTo: topAnchor, constant: DS.Spacing.s),
+            column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -DS.Spacing.s),
+            column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Spacing.s),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.s),
+            self.text.widthAnchor.constraint(equalTo: column.widthAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        let status = state == .failed ? ", failed" : state == .needsYou ? ", needs you" : ""
+        setAccessibilityLabel("\(text), \(time)\(status)")
+        setAccessibilityHelp("Goes to this message")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func accessibilityPerformPress() -> Bool { onClick?(); return true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
