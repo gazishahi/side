@@ -45,46 +45,28 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private var bottomObstruction: CGFloat = 0
     /// The conversation's title, shown in the window's top row (Direction 02 §3.2).
     private let conversationTitle = NSTextField(labelWithString: "")
-    /// The top row: the title, and the panel's toggle at the row's far end.
+    /// The top row: the title.
     private let header = AgentHeaderView()
-    /// The branch beside the conversation (SIDE_RFC_AGENT_PANEL.md).
-    private let branchPanel = AgentBranchPanel()
+    /// What the agent is doing now, in the margin beside the column (SIDE_RFC_AGENT_MARGINS.md).
+    private let nowView = AgentNowView()
     /// One tick per message sent, beside the column (the jump bar).
     private let jumpRail = JumpRail()
     private var jumpRailScheduled = false
     private var jumpKeyMonitor: Any?
-    /// The stage's width less the docked panel: the column centres in what's left.
+    /// The stage: the column centres in it, and it never narrows for anything beside the
+    /// column (SIDE_RFC_AGENT_MARGINS.md).
     private let stageGuide = NSLayoutGuide()
-    private var stageTrailing: NSLayoutConstraint!
-    private var panelBottom: NSLayoutConstraint!
-    /// Shown when the stage is wide enough to dock it; the choice is the last one made.
-    private var panelWanted = HeronDefaults.store.object(forKey: ThinkWorkspaceViewController.panelKey) as? Bool ?? true
-    private static let panelKey = "agent.panel"
-    /// Narrower than that, it floats over the conversation's edge on request (decision 1).
-    private var panelFloatingShown = false
-    private var panelMonitors: [Any] = []
-    private var panelRefreshScheduled = false
-    private var terminalRefreshScheduled = false
-    private var panelGeneration = 0
-    private var panelTimer: Timer?
-    private var panelObservers: [NSObjectProtocol] = []
-    /// The column, the panel and margins: below this the panel doesn't dock.
-    static let dockingWidth: CGFloat = columnWidth + AgentBranchPanel.width + 100
-    /// What the panel shows that the shell knows: the track's folder and base, its terminals
-    /// and checkpoints.
-    struct BranchPanelInputs {
-        let cwd: String
-        let branch: String
-        let base: String
-        let terminals: [TracksWorkspaceViewController.BoardSession]
-        let checkpoints: [Checkpoint]
-    }
-    var branchPanelInputs: (() -> BranchPanelInputs?)?
-    var onOpenTerminalSession: ((UUID) -> Void)?
-    var onShowFileInChanges: ((String) -> Void)?
-    /// The panel's Review Changes and Terminal: the branch in Changes, and its terminal.
-    var onReviewBranchChanges: (() -> Void)?
-    var onShowBranchTerminal: (() -> Void)?
+    /// The conversation's column: the composer's width, and the margins' inner edge.
+    private let column = NSLayoutGuide()
+    private var nowBottom: NSLayoutConstraint!
+    private var nowRefreshScheduled = false
+    /// The fold of a finished turn's work, waiting to be played (`playFold`): where the blocks
+    /// showed, and the step each group's line replaced.
+    private var pendingFold: [FoldStart]?
+    private var foldReplaced: [ObjectIdentifier: NSView] = [:]
+    private var nowObservers: [NSObjectProtocol] = []
+    /// The margin shows when there's room for it beside the column; the column doesn't move.
+    private var marginsShown = false
     /// The composer holds text while focused — the window's chrome recedes then.
     var onComposerEngagedChanged: ((Bool) -> Void)?
     /// One glass pill above the composer's trailing end — "Claude Sonnet 5 · Build · 1%" —
@@ -471,17 +453,15 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         ]
         editingChipLeading = editingChip.leadingAnchor.constraint(equalTo: changesPill.trailingAnchor, constant: DS.Spacing.xl + DS.Spacing.s * 2)
         NSLayoutConstraint.activate(undockedPillConstraints + [editingChipLeading])
-        let column = NSLayoutGuide()
         view.addLayoutGuide(column)
         view.addLayoutGuide(stageGuide)
-        installBranchPanel()
         installJumpRail(beside: column)
-        stageTrailing = stageGuide.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        installNowMargin(beside: column)
         NSLayoutConstraint.activate([
             stageGuide.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             stageGuide.topAnchor.constraint(equalTo: view.topAnchor),
             stageGuide.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            stageTrailing,
+            stageGuide.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             emptyState.centerXAnchor.constraint(equalTo: stageGuide.centerXAnchor),
             emptyState.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             emptyState.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
@@ -617,7 +597,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// because the composer grows with wrapped text.
     override func viewDidLayout() {
         super.viewDidLayout()
-        layoutBranchPanel()
+        layoutMargins()
         transcriptScroll.automaticallyAdjustsContentInsets = false
         let overlap = composer.frame.height + (pillsDocked ? 0 : 26) /* pill row */ + composerGap + DS.Spacing.l
             + (queueStrip.isHidden ? 0 : queueStrip.frame.height + DS.Spacing.s)
@@ -647,8 +627,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             }
         }
         refreshSessionPill()
-        // What changed while another stage showed: the panel skipped it (`panelOnStage`).
-        scheduleBranchPanelRefresh()
+        // The margin is current, whatever changed while another stage showed.
+        scheduleNowRefresh()
         composer.focus()
         // Mirrors RunWorkspaceViewController.clearUnseenOutput: becoming visible is what counts
         // as "the human looked at this," clearing the doneUnread badge Tracks would otherwise
@@ -735,8 +715,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             // switched to kept the title of the one left (2026-12-06).
             refreshConversationTitle()
             if view.window != nil { runner?.acknowledgeCompletion() }
-            layoutBranchPanel()
-            scheduleBranchPanelRefresh()
+            layoutMargins()
+            scheduleNowRefresh()
         }
     }
 
@@ -798,12 +778,11 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     // MARK: - Runner events
 
     private func handle(_ event: AgentRunEvent) {
-        if case .phaseChanged = event { scheduleBranchPanelRefresh() }
+        scheduleNowRefresh()
         scheduleJumpRailRefresh()
         switch event {
         case .reset:
             clearQueue()
-            scheduleBranchPanelRefresh()
             renderFull()
             refreshConversationTitle()
         case .appended(let index):
@@ -860,6 +839,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             // is the cheap proxy for "currently on screen": `show(_:)` removes a hidden stage's
             // view from the hierarchy entirely, which clears it.
             if isViewLoaded, view.window != nil { runner?.acknowledgeCompletion() }
+            playFold()
         }
     }
 
@@ -1469,8 +1449,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private func refreshAgentServers() {
         guard isViewLoaded, let projectPath else { return }
         let servers = RunningServers.shared.agentServers(inProject: URL(fileURLWithPath: projectPath), trackKey: attachedTrackKey ?? "")
+        // With the margin showing, they're under Running there; without it, above the composer.
+        scheduleNowRefresh()
         let wasHidden = queueStrip.isHidden
-        queueStrip.show(servers: servers)
+        queueStrip.show(servers: marginsShown ? [] : servers)
         if wasHidden, !queueStrip.isHidden { DS.Motion.appear(queueStrip) }
         placeLatestPill()
         view.needsLayout = true
@@ -2039,6 +2021,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         // after the commands it followed. Only runs holding a command change.
         var index = 0
         var folded = false
+        // On screen, the fold is seen (the owner, 2026-12-08: it hid at once): where each block
+        // shows now, played to where it lands once the turn's end has settled (`playFold`).
+        let before = view.window != nil ? foldStart() : []
         while index < blocks.count {
             guard foldable(blocks[index]) else { index += 1; continue }
             var end = index
@@ -2054,15 +2039,107 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 for other in run.dropFirst() { other.slot.removeFromSuperview() }
                 blocks.removeSubrange((index + 1)...end)
                 for entry in first.entries { setEntryView(nil, at: entry) }
+                if let old = first.slot.content { foldReplaced[ObjectIdentifier(first.slot)] = old }
                 first.slot.fill(buildBlock(first))
                 folded = true
             }
             index += 1
         }
-        if folded {
-            transcriptContainer.layoutSubtreeIfNeeded()
-            scheduleJumpRailRefresh()
+        guard folded else { return }
+        if !before.isEmpty { pendingFold = before }
+        transcriptContainer.layoutSubtreeIfNeeded()
+        scheduleJumpRailRefresh()
+    }
+
+    /// Where the fold's lifted steps move: over the conversation, in its coordinates.
+    private final class FoldOverlay: NSView {
+        private let topDown: Bool
+        init(frame: NSRect, flipped: Bool) {
+            topDown = flipped
+            super.init(frame: frame)
         }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override var isFlipped: Bool { topDown }
+        // Only a picture of a moment: clicks go to the conversation beneath.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    /// A block as it showed on screen before the fold.
+    private struct FoldStart {
+        let slot: TranscriptSlot
+        /// Where it showed, in the scroll view's coordinates.
+        let rect: NSRect
+    }
+
+    /// The blocks on screen now, and where.
+    private func foldStart() -> [FoldStart] {
+        transcriptContainer.layoutSubtreeIfNeeded()
+        let visible = transcriptScroll.bounds
+        return blocks.compactMap { block in
+            let slot = block.slot
+            guard slot.isRealized, slot.window != nil, slot.bounds.height > 0 else { return nil }
+            let rect = slot.convert(slot.bounds, to: transcriptScroll)
+            return rect.intersects(visible) ? FoldStart(slot: slot, rect: rect) : nil
+        }
+    }
+
+    /// Plays the fold once the turn's end has laid out. Each block still there slides from where
+    /// it showed to where it is; the steps folded away, lifted out over the conversation, fade
+    /// where they were; the group's line fades in over the step it replaced.
+    /// Measured on screen before and after, so the conversation's own scrolling and pinning at
+    /// the turn's end can't make it jump.
+    private func playFold() {
+        let replaced = foldReplaced
+        foldReplaced = [:]
+        guard let starts = pendingFold else { return }
+        pendingFold = nil
+        guard view.window != nil else { return }
+        view.layoutSubtreeIfNeeded()
+        // In the scroll view's own terms, which are top-down.
+        let overlay = FoldOverlay(frame: transcriptScroll.frame, flipped: transcriptScroll.isFlipped)
+        overlay.wantsLayer = true
+        overlay.layer?.masksToBounds = true
+        view.addSubview(overlay, positioned: .above, relativeTo: transcriptScroll)
+        var lifted: [NSView] = []
+        var arriving: [NSView] = []
+        // A step folded away fades where it was, over what moves up beneath it; moved, its own
+        // layout came apart.
+        func lift(_ content: NSView, at rect: NSRect) {
+            content.removeFromSuperview()
+            content.translatesAutoresizingMaskIntoConstraints = true
+            content.frame = rect
+            overlay.addSubview(content)
+            content.layoutSubtreeIfNeeded()
+            lifted.append(content)
+        }
+        for start in starts {
+            let slot = start.slot
+            if slot.window == nil {
+                guard let content = slot.content else { continue }
+                lift(content, at: start.rect)
+            } else if let old = replaced[ObjectIdentifier(slot)] {
+                lift(old, at: start.rect)
+                slot.alphaValue = 0
+                arriving.append(slot)
+            } else if let superview = slot.superview, let layer = slot.layer ?? { slot.wantsLayer = true; return slot.layer }() {
+                // From where it showed, in its own superview's terms, to where it is.
+                let was = superview.convert(start.rect, from: transcriptScroll)
+                let offset = was.minY - slot.frame.minY
+                guard abs(offset) > 0.5 else { continue }
+                let move = DS.Motion.spring(DS.Motion.smooth, keyPath: "transform")
+                move.fromValue = CATransform3DMakeTranslation(0, offset, 0)
+                move.toValue = CATransform3DIdentity
+                layer.add(move, forKey: "fold")
+            }
+        }
+        DS.Motion.fade(duration: DS.Motion.presentDuration, {
+            for view in lifted { view.animator().alphaValue = 0 }
+            for slot in arriving { slot.animator().alphaValue = 1 }
+        }, completion: {
+            for slot in arriving { slot.alphaValue = 1 }
+        })
+        // Gone once the moves have settled too.
+        DispatchQueue.main.asyncAfter(deadline: .now() + DS.Motion.smooth.duration) { overlay.removeFromSuperview() }
     }
 
     private func addLazyLine(_ entry: RunTranscriptEntry, index: Int, to group: WorkGroupView) {
@@ -5768,229 +5845,170 @@ extension ThinkWorkspaceViewController {
     }
 }
 
-// MARK: - The branch panel (SIDE_RFC_AGENT_PANEL.md)
+// MARK: - The margins (SIDE_RFC_AGENT_MARGINS.md)
 
 extension ThinkWorkspaceViewController {
-    fileprivate func installBranchPanel() {
-        branchPanel.isHidden = true
-        view.addSubview(branchPanel)
-        panelBottom = branchPanel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DS.Spacing.l)
-        NSLayoutConstraint.activate([
-            branchPanel.widthAnchor.constraint(equalToConstant: AgentBranchPanel.width),
-            branchPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -DS.Spacing.l),
-            branchPanel.topAnchor.constraint(equalTo: view.topAnchor, constant: ChromeHost.rowHeight + DS.Spacing.s),
-            panelBottom,
-        ])
-        branchPanel.onOpenFile = { [weak self] path in
-            guard let self, let cwd = self.branchPanelInputs?()?.cwd else { return }
-            self.onRevealFileRequested?(URL(fileURLWithPath: cwd).appendingPathComponent(path))
+    /// From the column's edge to the margin: clear of the jump rail beside the column.
+    static let marginInset: CGFloat = DS.Spacing.s + JumpRail.width + DS.Spacing.section
+    /// From the margin to the window's edge: clear of the conversation's scroller.
+    static let marginOuterInset: CGFloat = DS.Spacing.section + DS.Spacing.s
+    /// The margin's width at most, and the least it shows at: narrower, it would wrap every
+    /// line.
+    static let marginWidth: CGFloat = 260
+    static let marginMinimumWidth: CGFloat = 200
+
+    fileprivate func installNowMargin(beside column: NSLayoutGuide) {
+        nowView.isHidden = true
+        nowView.scrollTarget = transcriptScroll
+        nowView.onOpenServer = { server in
+            if let url = URL(string: "http://\(server.address)") { NSWorkspace.shared.open(url) }
         }
-        branchPanel.onShowFileInChanges = { [weak self] path in self?.onShowFileInChanges?(path) }
-        branchPanel.onOpenTerminal = { [weak self] id in self?.onOpenTerminalSession?(id) }
-        branchPanel.onOpenCheckpoint = { [weak self] id in self?.onOpenCheckpointRequested?(id) }
-        branchPanel.onReviewChanges = { [weak self] in self?.onReviewBranchChanges?() }
-        branchPanel.onShowTerminal = { [weak self] in self?.onShowBranchTerminal?() }
-        branchPanel.onClose = { [weak self] in self?.toggleBranchPanel() }
-        // What changes the panel's content besides the agent: checkpoints written, terminals
-        // starting, working, finishing.
-        panelObservers.append(NotificationCenter.default.addObserver(forName: AgentSessionStore.checkpointsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleBranchPanelRefresh() }
-        })
-        panelObservers.append(NotificationCenter.default.addObserver(forName: TerminalSessionManager.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshBranchPanelTerminals() }
-        })
-        // A server the agent started, or one that stopped: the strip above the composer.
-        panelObservers.append(NotificationCenter.default.addObserver(forName: RunningServers.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+        nowView.onStopServer = { server in RunningServers.shared.stop(server) }
+        view.addSubview(nowView)
+        nowBottom = nowView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DS.Spacing.l)
+        // As wide as the room allows, up to its width: over its labels' hugging (250), under the
+        // window's stay-put (500), so it never sizes the window.
+        let preferredWidth = nowView.widthAnchor.constraint(equalToConstant: Self.marginWidth)
+        preferredWidth.priority = NSLayoutConstraint.Priority(490)
+        NSLayoutConstraint.activate([
+            nowView.leadingAnchor.constraint(equalTo: column.trailingAnchor, constant: Self.marginInset),
+            nowView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -Self.marginOuterInset),
+            nowView.widthAnchor.constraint(lessThanOrEqualToConstant: Self.marginWidth),
+            preferredWidth,
+            nowView.topAnchor.constraint(equalTo: view.topAnchor, constant: ChromeHost.rowHeight + DS.Spacing.section),
+            nowBottom,
+        ])
+        // A server the agent started, or one that stopped: Running, or the strip above the
+        // composer when there's no margin.
+        nowObservers.append(NotificationCenter.default.addObserver(forName: RunningServers.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshAgentServers() }
         })
     }
 
-    private var panelDocks: Bool { view.bounds.width >= Self.dockingWidth }
-    var branchPanelShown: Bool { isViewLoaded && !branchPanel.isHidden }
+    /// Whether the stage has room for the margin beside the column. The column is centred in the
+    /// whole stage either way: the margin takes only what's left beside it.
+    private var hasRoomForMargins: Bool {
+        let margin = (view.bounds.width - column.frame.width) / 2
+        return margin >= Self.marginInset + Self.marginMinimumWidth + Self.marginOuterInset
+    }
 
-    /// Docked when the stage is wide enough and the panel is wanted; narrower, floating only
-    /// when asked for. The column centres in the stage less the docked panel.
-    func layoutBranchPanel(animated: Bool = false) {
-        guard isViewLoaded, stageTrailing != nil else { return }
-        let available = runner != nil
-        if panelDocks, panelFloatingShown {
-            // The window grew wide enough to dock it: it docks.
-            panelFloatingShown = false
-            panelWanted = true
+    /// Run on every layout: the margin follows the window's width and the bar's height.
+    func layoutMargins() {
+        guard isViewLoaded, nowBottom != nil else { return }
+        let bottom = -(bottomObstruction + DS.Spacing.l)
+        if nowBottom.constant != bottom { nowBottom.constant = bottom }
+        let shown = runner != nil && hasRoomForMargins
+        if shown != marginsShown {
+            marginsShown = shown
+            // The servers move between Running and the strip above the composer.
+            refreshAgentServers()
+            refreshNowNow()
         }
-        let docked = available && panelDocks && panelWanted
-        let floating = available && !panelDocks && panelFloatingShown
-        let inset = docked ? AgentBranchPanel.width + DS.Spacing.l : 0
-        // Floating, it stops above the composer: over it, it covered Send.
-        let bottom = floating ? -(composer.frame.maxY + DS.Spacing.l) : -(bottomObstruction + DS.Spacing.l)
-        if panelBottom.constant != bottom { panelBottom.constant = bottom }
-        if stageTrailing.constant != -inset {
-            // The column re-centres on the same spring the panel comes in on.
-            if animated, view.window != nil {
-                DS.Motion.animate(DS.Motion.smooth, crossfading: view) {
-                    stageTrailing.animator().constant = -inset
-                    view.layoutSubtreeIfNeeded()
-                }
-            } else {
-                stageTrailing.constant = -inset
-            }
-        }
-        let wasHidden = branchPanel.isHidden
-        let shows = docked || floating
-        branchPanel.setFloating(floating)
-        if shows {
-            branchPanel.cancelDismiss()
-            if wasHidden {
-                if animated { branchPanel.reveal(floating: floating) } else { branchPanel.isHidden = false }
-            }
-        } else if !wasHidden {
-            if animated { branchPanel.dismiss(floating: !panelDocks) {} } else { branchPanel.isHidden = true }
-        }
-        let shownNow = shows
-        header.setPanelShown(docked || floating, available: available)
-        floating ? installPanelMonitors() : removePanelMonitors()
-        if !shownNow {
-            panelTimer?.invalidate()
-            panelTimer = nil
-        } else {
-            if wasHidden { scheduleBranchPanelRefresh() }
-            // Files the person edits themselves change it too; a slow look keeps up with them.
-            if panelTimer == nil {
-                panelTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.scheduleBranchPanelRefresh() }
-                }
-            }
-        }
+        applyNowVisibility(animated: false)
     }
 
-    /// The top row's toggle and View › Show Agent Panel.
-    func toggleBranchPanel() {
-        if panelDocks {
-            panelWanted.toggle()
-            HeronDefaults.store.set(panelWanted, forKey: Self.panelKey)
-        } else {
-            panelFloatingShown.toggle()
-        }
-        layoutBranchPanel(animated: true)
+    private func applyNowVisibility(animated: Bool) {
+        let visible = marginsShown && !nowView.content.isEmpty
+        guard nowView.isHidden == visible else { return }
+        nowView.isHidden = !visible
+        if visible, animated, view.window != nil { DS.Motion.appear(nowView, distance: 0) }
     }
 
-    func showBranchPanel() {
-        loadViewIfNeeded()
-        view.layoutSubtreeIfNeeded()
-        if panelDocks { panelWanted = true; HeronDefaults.store.set(true, forKey: Self.panelKey) } else { panelFloatingShown = true }
-        layoutBranchPanel(animated: true)
-    }
-
-    /// Floating, it closes on Escape or a click in the conversation.
-    private func installPanelMonitors() {
-        guard panelMonitors.isEmpty else { return }
-        if let keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            guard let self, event.keyCode == 53, event.window === self.view.window, self.panelFloatingShown else { return event }
-            self.panelFloatingShown = false
-            self.layoutBranchPanel(animated: true)
-            return nil
-        }) { panelMonitors.append(keys) }
-        if let clicks = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { [weak self] event in
-            guard let self, event.window === self.view.window, self.panelFloatingShown else { return event }
-            let point = self.view.convert(event.locationInWindow, from: nil)
-            let inPanel = self.branchPanel.frame.contains(point)
-            let onToggle = self.header.toggleContains(event.locationInWindow)
-            if self.view.bounds.contains(point), !inPanel, !onToggle {
-                self.panelFloatingShown = false
-                self.layoutBranchPanel(animated: true)
-            }
-            return event
-        }) { panelMonitors.append(clicks) }
-    }
-
-    private func removePanelMonitors() {
-        for monitor in panelMonitors { NSEvent.removeMonitor(monitor) }
-        panelMonitors.removeAll()
-    }
-
-    /// Once per burst of changes: the files take a git run.
-    func scheduleBranchPanelRefresh() {
-        guard isViewLoaded, !branchPanel.isHidden, panelOnStage, !panelRefreshScheduled else { return }
-        panelRefreshScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.refreshBranchPanelNow() }
-    }
-
-    private func refreshBranchPanelNow() {
-        panelRefreshScheduled = false
-        guard !branchPanel.isHidden, panelOnStage, let inputs = branchPanelInputs?() else { return }
-        let plan = (runner as? ACPHarness)?.plan ?? []
-        let checkpoints = inputs.checkpoints.sorted { $0.createdAt > $1.createdAt }.prefix(4).map(AgentBranchPanel.checkpointLine)
-        panelGeneration += 1
-        let generation = panelGeneration
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let files = AgentBranchPanel.changedFiles(cwd: inputs.cwd, base: inputs.base)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self, generation == self.panelGeneration else { return }
-                    self.branchPanel.show(.init(branch: inputs.branch, base: inputs.base, plan: plan, files: files, terminals: inputs.terminals, checkpoints: Array(checkpoints)))
-                }
-            }
-        }
-    }
-
-    /// Terminals change often (output, a title, every one of them on a project switch): their
-    /// part, once per burst, and only while Agent is on the stage. Each change rebuilt the panel
-    /// at once, off the stage too, and a switch's burst of them held the main thread for seconds
-    /// (the owner, 2026-12-01: the whole Mac slowed). Back on the stage, it catches up
-    /// (`viewDidAppear`).
-    private func refreshBranchPanelTerminals() {
-        guard isViewLoaded, !branchPanel.isHidden, panelOnStage, !terminalRefreshScheduled else { return }
-        terminalRefreshScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+    /// Once per burst of runner events: a streaming reply sends many.
+    func scheduleNowRefresh() {
+        guard isViewLoaded, !nowRefreshScheduled else { return }
+        nowRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.terminalRefreshScheduled = false
-            guard self.panelOnStage, !self.branchPanel.isHidden, let inputs = self.branchPanelInputs?() else { return }
-            var content = self.branchPanel.content
-            content.terminals = inputs.terminals
-            self.branchPanel.show(content)
+            self.nowRefreshScheduled = false
+            self.refreshNowNow()
         }
     }
-    /// Agent is the stage showing: a stage off it has no window.
-    private var panelOnStage: Bool { view.window != nil }
-    var branchPanelRebuildsForTesting: Int { branchPanel.rebuildsForTesting }
 
-    var branchPanelStateForTesting: String {
-        let content = branchPanel.content
-        var lines = ["shown \(!branchPanel.isHidden)", "docked \(!branchPanel.isHidden && panelDocks)", "column-trailing \(Int(-stageTrailing.constant))"]
-        lines += content.plan.map { "plan \($0.status.rawValue) \($0.content)" }
-        lines += content.files.map { "file \($0.path) +\($0.added) -\($0.removed)" }
-        lines += content.terminals.map { "terminal \($0.title) \($0.word)" }
-        lines += content.checkpoints.map { "checkpoint \($0.text) \($0.word)" }
-        return lines.joined(separator: "\n")
+    /// Cheap: what the runner and `RunningServers` already hold, no git or disk.
+    private func refreshNowNow() {
+        guard isViewLoaded else { return }
+        guard marginsShown, let runner else {
+            nowView.show(.init())
+            applyNowVisibility(animated: false)
+            return
+        }
+        var content = AgentNowView.Content()
+        content.status = Self.nowStatus(runner)
+        content.plan = (runner as? ACPHarness)?.plan ?? []
+        if let projectPath {
+            content.servers = RunningServers.shared.agentServers(inProject: URL(fileURLWithPath: projectPath), trackKey: attachedTrackKey ?? "")
+        }
+        content.subagents = runner.entries.compactMap { entry in
+            guard case .subagent(let subagent) = entry.kind, subagent.state == .running else { return nil }
+            return .init(title: subagent.title, type: subagent.agentType)
+        }
+        let hasSentMessage = runner.entries.contains { if case .userText = $0.kind { return true } else { return false } }
+        let usage = runner.contextUsage()
+        if hasSentMessage, runner.harnessName != nil, usage.windowTokens > 0 {
+            content.context = .init(used: usage.usedTokens, window: usage.windowTokens, status: usage.status)
+        }
+        nowView.show(content)
+        applyNowVisibility(animated: true)
     }
+
+    /// The status line: working (since when, and on what), waiting on you, or stopped short.
+    /// Nothing while the agent is idle or has finished.
+    static func nowStatus(_ runner: any Harness) -> AgentNowView.Content.Status {
+        switch runner.phase {
+        case .streaming, .runningTools:
+            return .working(since: (runner as? ACPHarness)?.turnStartedAt, step: currentStep(runner.entries))
+        case .awaitingApproval:
+            return .needsYou("Waiting for your answer")
+        case .blocked(.stalled):
+            return .failed("No word from the agent for a while")
+        case .blocked(.roundTripLimit):
+            return .needsYou("Paused after many steps. Send a message to continue")
+        case .blocked(.budgetReached):
+            return .needsYou("This month's budget is reached")
+        case .blocked(.failed):
+            return .failed("The turn ended in an error")
+        case .idle, .finishedTurn:
+            return .none
+        }
+    }
+
+    /// What the agent is running now: the latest step of the turn still under way.
+    static func currentStep(_ entries: [RunTranscriptEntry]) -> String? {
+        for entry in entries.reversed() {
+            switch entry.kind {
+            case .userText: return nil
+            case .agentCommand(let command) where command.isRunning && !command.runsInBackground:
+                return command.command
+            // A pending tool has only its kind's name yet ("Terminal"): the step is the one
+            // under way.
+            case .agentTool(let tool) where tool.status == .inProgress:
+                return tool.title
+            case .subagent(let subagent) where subagent.state == .running:
+                return "Subagent: \(subagent.title)"
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    var marginStateForTesting: String {
+        view.layoutSubtreeIfNeeded()
+        return (["shown \(marginsShown)", "visible \(!nowView.isHidden)", "column-x \(Int(column.frame.minX))",
+                 "column-width \(Int(column.frame.width))"] + [nowView.stateForTesting].filter { !$0.isEmpty })
+            .joined(separator: "\n")
+    }
+    var nowRebuildsForTesting: Int { nowView.rebuildsForTesting }
 }
 
-/// Agent's top row: the conversation's title, and the branch panel's toggle at the far end.
+/// Agent's top row: the conversation's title.
 final class AgentHeaderView: NSView, TopRowFilling {
-    var onTogglePanel: (() -> Void)?
-    private let toggle = NSButton()
     private weak var title: NSView?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        toggle.image = NSImage(systemSymbolName: "sidebar.trailing", accessibilityDescription: "Branch panel")
-        toggle.symbolConfiguration = .init(pointSize: 13, weight: .regular)
-        toggle.isBordered = false
-        toggle.bezelStyle = .regularSquare
-        toggle.imagePosition = .imageOnly
-        toggle.target = self
-        toggle.action = #selector(toggled)
-        toggle.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(toggle)
-        NSLayoutConstraint.activate([
-            toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Spacing.l),
-            toggle.centerYAnchor.constraint(equalTo: centerYAnchor),
-            toggle.widthAnchor.constraint(equalToConstant: 26),
-            toggle.heightAnchor.constraint(equalToConstant: 22),
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
-        ])
-        setPanelShown(false, available: false)
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -6004,26 +6022,11 @@ final class AgentHeaderView: NSView, TopRowFilling {
         NSLayoutConstraint.activate([
             title.leadingAnchor.constraint(equalTo: leadingAnchor),
             title.centerYAnchor.constraint(equalTo: centerYAnchor),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -DS.Spacing.l),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -DS.Spacing.l),
             title.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
             title.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
         ])
     }
-
-    func setPanelShown(_ shown: Bool, available: Bool) {
-        toggle.isHidden = !available
-        toggle.contentTintColor = shown ? .labelColor : .secondaryLabelColor
-        let display = Shortcuts.display("view.agentPanel")
-        let shortcut = display.isEmpty ? "" : " (\(display))"
-        toggle.toolTip = (shown ? "Hide the Branch Panel" : "Show the Branch Panel") + shortcut
-        toggle.setAccessibilityLabel(shown ? "Hide the branch panel" : "Show the branch panel")
-    }
-
-    func toggleContains(_ windowPoint: NSPoint) -> Bool {
-        !toggle.isHidden && toggle.bounds.contains(toggle.convert(windowPoint, from: nil))
-    }
-
-    @objc private func toggled() { onTogglePanel?() }
 }
 
 extension ThinkWorkspaceViewController: StageChromeProviding {
@@ -6036,7 +6039,6 @@ extension ThinkWorkspaceViewController: StageChromeProviding {
         conversationTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         refreshConversationTitle()
         header.install(title: conversationTitle)
-        header.onTogglePanel = { [weak self] in self?.toggleBranchPanel() }
         return header
     }
 

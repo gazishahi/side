@@ -91,7 +91,7 @@
 		A00000000000000000000A14 /* AlloyTerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000A15 /* AlloyTerminalSurface.swift */; };
 		A00000000000000000000A10 /* AlloyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000A11 /* AlloyTerminal */; };
 		A00000000000000000000A12 /* SideTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000A13 /* SideTerminal */; };
-		A00000000000000000000617 /* AgentBranchPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000616 /* AgentBranchPanel.swift */; };
+		A00000000000000000000617 /* AgentMargins.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000616 /* AgentMargins.swift */; };
 		A00000000000000000000619 /* JumpRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000618 /* JumpRail.swift */; };
 		A0000000000000000000061F /* WelcomeDemos.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000061E /* WelcomeDemos.swift */; };
 		A00000000000000000000621 /* SessionRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000620 /* SessionRegistry.swift */; };
@@ -266,7 +266,7 @@
 		A0000000000000000000060C /* ActivityCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityCenter.swift; sourceTree = "<group>"; };
 		A0000000000000000000060E /* ProjectSpaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectSpaces.swift; sourceTree = "<group>"; };
 		A00000000000000000000A15 /* AlloyTerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlloyTerminalSurface.swift; sourceTree = "<group>"; };
-		A00000000000000000000616 /* AgentBranchPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentBranchPanel.swift; sourceTree = "<group>"; };
+		A00000000000000000000616 /* AgentMargins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentMargins.swift; sourceTree = "<group>"; };
 		A00000000000000000000618 /* JumpRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JumpRail.swift; sourceTree = "<group>"; };
 		A0000000000000000000061E /* WelcomeDemos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeDemos.swift; sourceTree = "<group>"; };
 		A00000000000000000000620 /* SessionRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRegistry.swift; sourceTree = "<group>"; };
@@ -510,7 +510,7 @@
 				A0000000000000000000060C /* ActivityCenter.swift */,
 				A0000000000000000000060E /* ProjectSpaces.swift */,
 				A00000000000000000000A15 /* AlloyTerminalSurface.swift */,
-				A00000000000000000000616 /* AgentBranchPanel.swift */,
+				A00000000000000000000616 /* AgentMargins.swift */,
 				A00000000000000000000618 /* JumpRail.swift */,
 				A0000000000000000000061E /* WelcomeDemos.swift */,
 				A00000000000000000000620 /* SessionRegistry.swift */,
@@ -883,7 +883,7 @@
 				A0000000000000000000060D /* ActivityCenter.swift in Sources */,
 				A0000000000000000000060F /* ProjectSpaces.swift in Sources */,
 				A00000000000000000000A14 /* AlloyTerminalSurface.swift in Sources */,
-				A00000000000000000000617 /* AgentBranchPanel.swift in Sources */,
+				A00000000000000000000617 /* AgentMargins.swift in Sources */,
 				A00000000000000000000619 /* JumpRail.swift in Sources */,
 				A0000000000000000000061F /* WelcomeDemos.swift in Sources */,
 				A00000000000000000000621 /* SessionRegistry.swift in Sources */,

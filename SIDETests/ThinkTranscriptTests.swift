@@ -425,57 +425,67 @@ for line in sys.stdin:
         XCTAssertFalse(ProgramMarks.hasMark("vim"))
     }
 
-    /// 2026-12-01, the owner: switching projects slowed the whole Mac. A sample of Side 0.8.3
-    /// showed its main thread rebuilding Agent's branch panel, every changed file's row, once for
-    /// each terminal change (a switch changes every terminal), with Agent not even on screen.
-    /// A burst is one refresh; off screen, none, until Agent is back.
-    func testTheBranchPanelDoesntRebuildForEachTerminalChangeOrOffScreen() throws {
+    /// SIDE_RFC_AGENT_MARGINS.md: the margin takes only the room beside the column. The column
+    /// is centred in the whole stage whether the margin shows or not; the branch panel it
+    /// replaces pushed the column 244 pt aside (the owner, 2026-12-08).
+    func testTheMarginNeverMovesTheColumn() throws {
         let track = try makeTrack()
         context.trackStore.setHarness(agent.id, forTrackKey: track.branchName)
         let think = ThinkWorkspaceViewController()
-        var tick = 0
-        let rootPath = root.path
-        think.branchPanelInputs = {
-            tick += 1
-            return .init(cwd: rootPath, branch: track.branchName, base: "main",
-                         terminals: [.init(id: UUID(), title: "zsh \(tick)", program: nil, state: .idle, word: "")], checkpoints: [])
-        }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1600, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        let container = NSView(frame: window.contentRect(forFrameRect: window.frame))
-        window.contentView = container
-        think.view.frame = container.bounds
-        container.addSubview(think.view)
         think.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: root.path, trackKey: track.branchName)
+        let window = Self.stageWindow(showing: think, size: NSSize(width: 1600, height: 900))
         window.orderFront(nil)
-        think.showBranchPanel()
-        waitUntil(1.5) { false }
-        func burst() { for _ in 0..<30 { NotificationCenter.default.post(name: TerminalSessionManager.didChangeNotification, object: nil) } }
+        defer { window.close() }
+        func state(_ key: String) -> String? {
+            think.marginStateForTesting.split(separator: "\n").first { $0.hasPrefix(key + " ") }.map { String($0.dropFirst(key.count + 1)) }
+        }
+        XCTAssertEqual(state("shown"), "true", "1,600 pt has room beside the column")
+        XCTAssertEqual(state("column-x"), "\(Int((1600 - ThinkWorkspaceViewController.columnWidth) / 2))", "centred in the whole stage")
 
-        let settled = think.branchPanelRebuildsForTesting
-        burst()
-        waitUntil(0.6) { false }
-        XCTAssertLessThanOrEqual(think.branchPanelRebuildsForTesting - settled, 1, "a burst is one rebuild")
-
-        think.view.removeFromSuperview()
-        let offStage = think.branchPanelRebuildsForTesting
-        burst()
-        waitUntil(0.6) { false }
-        XCTAssertEqual(think.branchPanelRebuildsForTesting, offStage, "off the stage: nothing rebuilt")
-        let ticksBefore = tick
-        container.addSubview(think.view)
-        waitUntil(1.5) { false }
-        XCTAssertGreaterThan(tick, ticksBefore, "back on the stage, it catches up")
+        window.setContentSize(NSSize(width: 1100, height: 800))
+        window.layoutIfNeeded()
+        XCTAssertEqual(state("shown"), "false", "1,100 pt hasn't")
+        XCTAssertEqual(state("column-x"), "\(Int((1100 - ThinkWorkspaceViewController.columnWidth) / 2))")
     }
 
-    /// A huge diff can't make a thousand rows: the first hundred, then how many more, in Changes.
-    func testTheBranchPanelListsAHundredFilesAndCountsTheRest() {
-        let panel = AgentBranchPanel()
-        let files = (0..<1000).map { AgentBranchPanel.FileChange(path: "Sources/f\($0).swift", added: 1, removed: 0) }
-        panel.show(.init(branch: "b", base: "main", files: files))
-        XCTAssertEqual(panel.fileRowCountForTesting, 100)
-        XCTAssertEqual(panel.moreFilesTextForTesting, "900 more in Changes")
+    /// What the margin shows, and that the same content again redraws nothing: a streaming reply
+    /// refreshes it many times a second.
+    func testTheNowMarginShowsWhatRunsAndRedrawsOnlyOnChange() {
+        let now = AgentNowView()
+        XCTAssertTrue(now.content.isEmpty)
+        var content = AgentNowView.Content()
+        content.status = .working(since: Date(), step: "npm test")
+        content.plan = [.init(content: "Add the limiter", status: .completed), .init(content: "Run the tests", status: .inProgress)]
+        content.subagents = [.init(title: "Find the callers", type: "Explore")]
+        content.context = .init(used: 88_000, window: 200_000, status: .comfortable)
+        now.show(content)
+        XCTAssertEqual(now.stateForTesting, """
+            status working npm test
+            plan completed Add the limiter
+            plan in_progress Run the tests
+            subagent Find the callers
+            context 88000 200000
+            """)
+        let rebuilds = now.rebuildsForTesting
+        now.show(content)
+        XCTAssertEqual(now.rebuildsForTesting, rebuilds, "the same content: nothing redrawn")
+        XCTAssertEqual(AgentNowView.elapsed(since: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 134)), "2m 14s")
+    }
+
+    /// The status's step is the latest step of this turn still running; a background command
+    /// isn't a step, and an earlier turn's never is.
+    func testTheCurrentStepIsThisTurnsRunningStep() {
+        typealias Entry = RunTranscriptEntry
+        var background = AgentCommandPresentation(command: "npm run dev")
+        background.runsInBackground = true
+        let entries: [Entry] = [
+            Entry(kind: .agentCommand(AgentCommandPresentation(command: "old turn"))),
+            Entry(kind: .userText("Add rate limiting")),
+            Entry(kind: .agentCommand(AgentCommandPresentation(command: "npm test"))),
+            Entry(kind: .agentCommand(background)),
+        ]
+        XCTAssertEqual(ThinkWorkspaceViewController.currentStep(entries), "npm test")
+        XCTAssertNil(ThinkWorkspaceViewController.currentStep(Array(entries.prefix(2))), "nothing of this turn runs")
     }
 
     /// 2026-09-30 audit, UX-7: a reply finishing, on screen, said nothing to VoiceOver (focus
@@ -714,7 +724,9 @@ for line in sys.stdin:
         XCTAssertEqual(ended[1].output, "1 failing\n", "colour escapes stripped")
         XCTAssertEqual(ended[1].state, .failed(exitCode: 1))
         // The turn over, the commands are folded into the "Worked for…" group (2026-12-05):
-        // none on show until it's opened, and then each says how it ended.
+        // none on show until it's opened, and then each says how it ended. They fade out where
+        // they were first (2026-12-08), gone once the fold has played.
+        waitUntil(2) { think.view.allDescendants(of: CommandProposalView.self).isEmpty }
         XCTAssertTrue(think.view.allDescendants(of: CommandProposalView.self).isEmpty, "folded away")
         // Folded, a failure still shows: the header says so, in red (the owner, 2026-12-06).
         let header = try XCTUnwrap(think.view.firstDescendant(of: WorkGroupView.self))

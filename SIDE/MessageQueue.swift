@@ -204,7 +204,7 @@ final class MessageQueueStrip: NSView {
 }
 
 /// A button that runs a closure.
-private final class ClosureButton: NSButton {
+final class ClosureButton: NSButton {
     private let run: () -> Void
     init(action: @escaping () -> Void) {
         run = action

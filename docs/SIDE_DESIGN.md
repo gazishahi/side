@@ -86,7 +86,9 @@ whose radius is always half their height.
 Direction 03 (2026-10-30) holds the reasoning; these are the rules.
 
 - **Motion is for change of place, never for waiting.** Expanding, folding, re-rendering and
-  reattaching lay out at once.
+  reattaching lay out at once, with one exception: a finished turn folding its steps into
+  "Worked for…" is seen (the owner, 2026-12-08). The folded steps fade where they were and what
+  follows slides up on `smooth`, measured on screen before and after (`playFold`).
 - **Three tokens.** `DS.Motion.snappy` (0.26 s, damping 0.80) settles direct manipulation;
   `DS.Motion.smooth` (0.40 s, 0.76) presents panels, popovers, pills and the tab preview;
   `DS.Motion.fade` (0.15 s, ease-out) is for opacity only. The springs overshoot a little and
@@ -166,7 +168,9 @@ Direction 03 (2026-10-30) holds the reasoning; these are the rules.
   (`@path#L12-L40`) sent to the track's conversation, never the code itself.
 - **Think:** a full-bleed transcript under an iMessage-anatomy glass composer; one session pill
   for model, effort, scope and autonomy. Think works on a track. Proposal cards expand to the whole
-  file in place; command cards show the terminal's tail; checkpoint lines open a sheet.
+  file in place; command cards show the terminal's tail; checkpoint lines open a sheet. The
+  column never moves: what sits beside it lives in the margins left over (SIDE_RFC_AGENT_MARGINS.md),
+  the right one saying what the agent is doing now.
 - **Review:** the decision header (verification recency relative to the newest checkpoint,
   Promote with its reason when it can't), checkpoints as hairline sections, files as code rows
   over raised diff bodies — no gutter bars, no borders, no visible `+`/`−`.

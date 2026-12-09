@@ -1,6 +1,9 @@
 # Agent's side panel: the branch beside the conversation
 
-Status: built (2026-11-07). Agreed 2026-11-04: the owner took all three recommendations: hidden
+**Superseded 2026-12-08** by SIDE_RFC_AGENT_MARGINS.md: the panel moved the conversation and repeated
+the bar; it is removed.
+
+Status: reference: built 2026-11-07, removed 2026-12-08. Agreed 2026-11-04: the owner took all three recommendations: hidden
 below the docking width and shown floating on request; all four sections; the empty stage's offer.
 Symbols: `AgentBranchPanel`, `AgentHeaderView`, `AgentPlanItem`.
 

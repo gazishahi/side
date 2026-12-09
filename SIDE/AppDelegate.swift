@@ -248,13 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command == "board-frames" { FileHandle.standardError.write(Data("[board-frames]\n\((shell.children.compactMap { $0 as? TracksWorkspaceViewController }.first?.boardFramesForTesting ?? "not on Branches"))\n[board-frames-end]\n".utf8)) }
                     if command == "board-dump" { FileHandle.standardError.write(Data("[board] \(shell.boardForTesting)\n".utf8)) }
                     if command == "agent-chats" { shell.agentChatsForTesting() }
-                    if command == "agent-panel-toggle" { shell.toggleAgentPanel() }
                     if command == "jump-dump" { FileHandle.standardError.write(Data("[jump]\n\(shell.jumpRailForTesting)\n[jump-end]\n".utf8)) }
                     if command == "jump-previous" { shell.jumpForTesting(next: false) }
                     if command == "jump-next" { shell.jumpForTesting(next: true) }
                     if command == "rich-dump" { FileHandle.standardError.write(Data("[rich]\n\(shell.richBlocksForTesting)\n[rich-end]\n".utf8)) }
                     if command.hasPrefix("rich-action ") { shell.richBlockActionForTesting(String(command.dropFirst(12))) }
-                    if command == "agent-panel-dump" { FileHandle.standardError.write(Data("[agent-panel]\n\(shell.agentPanelForTesting)\n[agent-panel-end]\n".utf8)) }
+                    if command == "agent-margin-dump" { FileHandle.standardError.write(Data("[agent-margin]\n\(shell.agentMarginForTesting)\n[agent-margin-end]\n".utf8)) }
                     if command == "agent-chats-show" { shell.agentChatsShowForTesting() }
                     if command.hasPrefix("agent-open-chat ") { shell.agentOpenChatForTesting(String(command.dropFirst(16))) }
                     if command == "agent-continue-terminal" { shell.agentContinueInTerminalForTesting() }
@@ -1143,22 +1142,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// same project double-count its tracks, an acceptable imprecision for a cosmetic badge.
     /// Every window's shell — the track pill's "Other projects" section reads across them.
     /// View › Toggle File Explorer, for the window in front, wherever its focus is.
-    /// View › Show Agent Panel, for the window in front.
-    @objc func toggleAgentPanel(_ sender: Any?) {
-        (NSApp.mainWindow?.contentViewController as? ShellViewController)?.toggleAgentPanel()
-    }
-
-    /// The toggles say which way they go: Show while hidden, Hide while shown.
-    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        let shell = NSApp.mainWindow?.contentViewController as? ShellViewController
-        switch item.action {
-        case #selector(toggleAgentPanel(_:)):
-            item.title = shell?.agentPanelShowsForMenu == true ? "Hide Agent Panel" : "Show Agent Panel"
-        default: break
-        }
-        return true
-    }
-
     @objc func toggleFileExplorer(_ sender: Any?) {
         // The main window, wherever its focus is (the explorer included).
         (NSApp.mainWindow?.contentViewController as? ShellViewController)?.toggleFileExplorer()

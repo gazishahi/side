@@ -467,25 +467,6 @@ final class ShellViewController: NSViewController {
             guard let self, let terminals = self.projectContext?.terminals else { return nil }
             return terminals.sessionRunningClaude(id)?.title
         }
-        // Agent's branch panel (SIDE_RFC_AGENT_PANEL.md): the track's folder and base, its
-        // terminals and checkpoints.
-        thinkVC.branchPanelInputs = { [weak self] in
-            guard let self, let context = self.projectContext, let store = self.trackStore else { return nil }
-            let key = self.currentTrackKey ?? ""
-            let base = store.tracks.first { $0.branchName == key }.map { store.gitSummaryInputs(for: $0).baseBranch } ?? store.defaultBranchName()
-            let branch = key.isEmpty ? (store.tracks.first { $0.branchName == key }?.branchName ?? store.defaultBranchName()) : key
-            return .init(cwd: context.workingDirectory(forTrackKey: key).path, branch: branch, base: base,
-                         terminals: TracksWorkspaceViewController.boardSessions(context.terminals, forTrackKey: key),
-                         checkpoints: context.sessionStore.checkpoints(forTrackKey: key))
-        }
-        thinkVC.onOpenTerminalSession = { [weak self] id in self?.revealTerminalSession(id) }
-        thinkVC.onReviewBranchChanges = { [weak self] in self?.show(.review) }
-        thinkVC.onShowBranchTerminal = { [weak self] in self?.show(.run) }
-        thinkVC.onShowFileInChanges = { [weak self] path in
-            guard let self else { return }
-            self.show(.review)
-            self.reviewVC.revealFile(path: path)
-        }
         thinkVC.onContinueInTerminal = { [weak self] command in
             guard let self else { return }
             self.show(.run)
@@ -1145,17 +1126,7 @@ final class ShellViewController: NSViewController {
     }
     func agentContinueInTerminalForTesting() { thinkVC.continueInTerminalForTesting() }
 
-    /// View › Show Agent Panel: on Agent, its panel shows or hides; elsewhere it goes to Agent
-    /// with the panel shown.
-    func toggleAgentPanel() {
-        guard current == .think else {
-            show(.think)
-            thinkVC.showBranchPanel()
-            return
-        }
-        thinkVC.toggleBranchPanel()
-    }
-    var agentPanelForTesting: String { thinkVC.branchPanelStateForTesting }
+    var agentMarginForTesting: String { thinkVC.marginStateForTesting }
     var jumpRailForTesting: String { thinkVC.jumpRailForTesting }
     func jumpForTesting(next: Bool) { thinkVC.jumpToMessage(next: next) }
     var richBlocksForTesting: String { thinkVC.richBlocksForTesting }
@@ -1390,7 +1361,6 @@ final class ShellViewController: NSViewController {
     }
 
     /// For View's menu titles: Agent's panel open.
-    var agentPanelShowsForMenu: Bool { current == .think && thinkVC.branchPanelShown }
 
     /// Every track as "branch:status[:folder]", the active one starred; then what Changes shows.
     var tracksForTesting: String {

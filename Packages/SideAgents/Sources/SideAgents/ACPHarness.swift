@@ -110,7 +110,8 @@ public final class ACPHarness: Harness {
     private var turnBaseline: Set<String>?
     /// The turn's baseline couldn't be read (git status failed): see `stageAndCommit`.
     private var turnBaselineUnknown = false
-    private var turnStartedAt = Date()
+    /// When the running turn began: the Agent stage's margin counts from it.
+    public private(set) var turnStartedAt = Date()
     /// Worktree-relative paths the agent is known to have changed this turn.
     private var turnTouched: Set<String> = []
     private var turnCommands: [String] = []
