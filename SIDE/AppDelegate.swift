@@ -16,6 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var preferencesWindow: NSWindow?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // A run under test keeps its terminals out of the person's own (SessionKeepers.testRunDirectory);
+        // set before anything reads SessionPaths.runDirectory, and inherited by keepers and helpers.
+        if let run = SessionKeepers.testRunDirectory(bundleID: Bundle.main.bundleIdentifier ?? "", underTest: HookPaths.isUnderTest,
+                                                     environment: ProcessInfo.processInfo.environment) {
+            setenv("SIDE_SESSIONS_DIR", run.path, 1)
+        }
         // Under XCTest, the shells tests start read none of the person's startup files: Side's
         // zsh wrapper takes them from ZDOTDIR, here a folder of empty ones (with none at all,
         // zsh runs its new-user setup). A test shell ended mid `pyenv rehash` (the owner's

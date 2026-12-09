@@ -179,6 +179,17 @@ class SessionKeeperTests: XCTestCase {
         XCTAssertNil(SessionKeepers.unclaimedClaudeSession(in: "/elsewhere", claimed: []))
     }
 
+    /// A UI-test launch without SIDE_SESSIONS_DIR ran its terminals among the person's own, and
+    /// the person's terminals ended as those test runs quit (2026-12-08).
+    func testAUITestLaunchNeverUsesThePersonsSessions() {
+        let none: [String: String] = [:]
+        XCTAssertEqual(SessionKeepers.testRunDirectory(bundleID: "com.shahi.side", underTest: true, environment: none)?.path, "/tmp/side-test-side/run")
+        XCTAssertEqual(SessionKeepers.testRunDirectory(bundleID: "com.shahi.side.uitest.agents", underTest: false, environment: none)?.path, "/tmp/side-test-agents/run")
+        XCTAssertNil(SessionKeepers.testRunDirectory(bundleID: "com.shahi.side.uitest", underTest: true, environment: ["SIDE_SESSIONS_DIR": "/tmp/side-uit/run"]))
+        XCTAssertNil(SessionKeepers.testRunDirectory(bundleID: "com.shahi.side", underTest: false, environment: none))
+        XCTAssertNil(SessionKeepers.testRunDirectory(bundleID: "com.shahi.side.dev", underTest: false, environment: none))
+    }
+
     func testWhatARecoveredTabDoesWithWhatWasRunning() {
         XCTAssertEqual(SessionKeepers.recovery(foreground: [], agentSession: nil), .nothing)
         XCTAssertEqual(SessionKeepers.recovery(foreground: ["-zsh"], agentSession: nil), .nothing)

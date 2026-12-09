@@ -6,6 +6,19 @@ import SideSessionsKit
 /// outside Side, that owns the PTY and a copy of the screen. Closing a window or quitting detaches
 /// from them; reopening the project attaches again, to the same running shells.
 enum SessionKeepers {
+    /// Where a run under test keeps its sessions when nothing said (`SIDE_SESSIONS_DIR`): never
+    /// the person's own run directory. A UI test that launched Side without one ran its
+    /// terminals, and later a menu bar helper, among the person's, and the person's terminals
+    /// ended as those runs quit (2026-12-08). Covers XCTest, `-SideUITesting`, and any
+    /// com.shahi.side.uitest… build however it was opened. Under /tmp, short: a socket path
+    /// must fit in 103 bytes.
+    static func testRunDirectory(bundleID: String, underTest: Bool, environment: [String: String]) -> URL? {
+        guard environment["SIDE_SESSIONS_DIR"]?.isEmpty ?? true,
+              underTest || bundleID.hasPrefix("com.shahi.side.uitest") else { return nil }
+        let name = bundleID.split(separator: ".").last.map(String.init) ?? "side"
+        return URL(fileURLWithPath: "/tmp/side-test-\(name)/run", isDirectory: true)
+    }
+
     /// The keeper app in Side's bundle (`Contents/Helpers`, from the "Embed session keeper" build
     /// phase). An app, not a bare binary: a keeper outlives the Side that started it, so macOS's
     /// privacy settings see it, not Side, behind every command in its terminal, and an app's
