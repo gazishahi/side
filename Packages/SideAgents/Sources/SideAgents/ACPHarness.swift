@@ -70,6 +70,8 @@ public final class ACPHarness: Harness {
     /// Subagents by their Agent tool call's id, and their steps' places by the steps' ids.
     private var subagentEntryIndex: [String: Int] = [:]
     private var subagentStepIndex: [String: Int] = [:]
+    /// A compaction in progress, by its tool call's id.
+    private var compactionIndex: [String: Int] = [:]
     /// Command cards whose output changed since the last redraw.
     private var pendingCommandRedraws: Set<Int> = []
     /// Permission cards waiting for an answer: entry id → the agent's request, and the files its
@@ -283,6 +285,7 @@ public final class ACPHarness: Harness {
             case .proposal(let p) where p.resolution == nil: break
             case .agentCommand(let c) where c.isRunning: break
             case .subagent(let s) where s.isRunning: break
+            case .agentCompaction(let c) where c.isRunning: break
             default:
                 if let record = OutsideSessionLog.record(for: entry) { records.append(record) }
                 if let handle = entry.sourceTurnId, let cursor = cursors[handle] { records.append(.init(kind: .cursor, text: cursor)) }
@@ -921,6 +924,7 @@ public final class ACPHarness: Harness {
                 thinkingIndex = append(.thinking(text))
             }
         case "tool_call":
+            if handleCompactionUpdate(update, isNew: true) { return }
             // A subagent's step is its own, and leaves the reply streaming alone.
             if handleSubagentUpdate(update, isNew: true) { return }
             streamingIndex = nil
@@ -941,6 +945,7 @@ public final class ACPHarness: Harness {
             }
             if phase == .streaming { setPhase(.runningTools) }
         case "tool_call_update":
+            if handleCompactionUpdate(update, isNew: false) { return }
             if handleSubagentUpdate(update, isNew: false) { return }
             let id = update["toolCallId"] as? String ?? ""
             noteToolCall(id: id, update)
@@ -1297,6 +1302,7 @@ public final class ACPHarness: Harness {
         toolEntryIndex.removeAll()
         subagentEntryIndex.removeAll()
         subagentStepIndex.removeAll()
+        compactionIndex.removeAll()
         streamingIndex = nil
         thinkingIndex = nil
         retryIndex = nil
@@ -1440,6 +1446,7 @@ public final class ACPHarness: Harness {
         toolEntryIndex.removeAll()
         subagentEntryIndex.removeAll()
         subagentStepIndex.removeAll()
+        compactionIndex.removeAll()
         turnTouched = []
         persistNewEntries()
         notify(.phaseChanged)
@@ -2096,6 +2103,9 @@ public final class ACPHarness: Harness {
             case .agentCommand(var command) where command.isRunning:
                 command.state = .stopped
                 replace(index, .agentCommand(command))
+            case .agentCompaction(var compaction) where compaction.isRunning:
+                compaction.isRunning = false
+                replace(index, .agentCompaction(compaction))
             case .subagent(var subagent) where subagent.isRunning:
                 subagent.state = .stopped
                 subagent.steps = subagent.steps.map { step in
@@ -2107,6 +2117,31 @@ public final class ACPHarness: Harness {
             default: continue
             }
         }
+    }
+
+    // MARK: Compaction
+
+    /// Claude Code's compaction (toolName "compact"): an entry of its own, compacting until its
+    /// counts arrive (`rawOutput`, in an update after the one saying "completed").
+    private func handleCompactionUpdate(_ update: [String: Any], isNew: Bool) -> Bool {
+        let id = update["toolCallId"] as? String ?? ""
+        let claude = (update["_meta"] as? [String: Any])?["claudeCode"] as? [String: Any]
+        if isNew, claude?["toolName"] as? String == "compact" {
+            streamingIndex = nil
+            thinkingIndex = nil
+            compactionIndex[id] = append(.agentCompaction(CompactionPresentation(isRunning: true)))
+            return true
+        }
+        guard let index = compactionIndex[id], case .agentCompaction(var compaction) = entries[index].kind else { return false }
+        if let output = update["rawOutput"] as? [String: Any] {
+            compaction.automatic = output["trigger"] as? String == "auto"
+            compaction.tokensBefore = (output["preTokens"] as? NSNumber)?.intValue
+            compaction.tokensAfter = (output["postTokens"] as? NSNumber)?.intValue
+            compaction.isRunning = false
+        }
+        if update["status"] as? String == "failed" { compaction.isRunning = false }
+        replace(index, .agentCompaction(compaction))
+        return true
     }
 
     // MARK: Subagents

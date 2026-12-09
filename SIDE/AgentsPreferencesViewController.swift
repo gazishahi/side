@@ -263,6 +263,12 @@ final class AgentsPreferencesViewController: NSViewController {
             }
             rows.append(SettingsForm.row("Sign in with", detail: note, popup))
         }
+        if agent.offersChrome {
+            let toggle = SettingsForm.toggle(agent.controlsChrome, self, #selector(chromeToggled(_:)))
+            toggle.identifier = NSUserInterfaceItemIdentifier(agent.id)
+            toggle.setAccessibilityLabel("Let \(agent.displayName) control Chrome")
+            rows.append(SettingsForm.row("Control Chrome", detail: "Claude can open pages, click, type and read them in Chrome, through the Claude in Chrome extension (signed in with your claude login, not an API key). Each site asks first. Conversations not working now restart to pick it up.", toggle))
+        }
         return SettingsForm.section(rows)
     }
 
@@ -308,6 +314,13 @@ final class AgentsPreferencesViewController: NSViewController {
     }
 
     // MARK: Actions
+
+    @objc private func chromeToggled(_ sender: NSSwitch) {
+        guard let id = sender.identifier?.rawValue, let agent = ACPAgent.agent(id: id) else { return }
+        agent.controlsChrome = sender.state == .on
+        // As a sign-in change does: idle conversations restart with it, busy ones on their next start.
+        announce(id)
+    }
 
     @objc private func signInChanged(_ sender: NSPopUpButton) {
         guard let id = sender.identifier?.rawValue, let agent = ACPAgent.agent(id: id),

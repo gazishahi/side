@@ -11,7 +11,7 @@ import Foundation
 /// base64, so it goes wherever the record goes (ADR 0003).
 enum OutsideSessionLog {
     struct Record: Codable, Equatable {
-        enum Kind: String, Codable { case header, user, image, question, cursor, assistant, thinking, tool, meta, failure, checkpoint, command, subagent }
+        enum Kind: String, Codable { case header, user, image, question, cursor, assistant, thinking, tool, meta, failure, checkpoint, command, subagent, compaction }
         var kind: Kind
         var text: String = ""
         var detail: String?
@@ -39,6 +39,10 @@ enum OutsideSessionLog {
         var steps: [Record]?
         /// On a command: started to run on in the background.
         var background: Bool?
+        /// On a compaction: what the context went from and to, and whether it was automatic.
+        var tokensBefore: Int?
+        var tokensAfter: Int?
+        var automatic: Bool?
         var at = Date()
     }
 
@@ -226,6 +230,12 @@ enum OutsideSessionLog {
             case .failed(let code): record.outcome = "failed"; record.exitCode = code
             case .stopped: record.outcome = "stopped"
             }
+        case .agentCompaction(let compaction):
+            guard !compaction.isRunning else { return nil }
+            record = Record(kind: .compaction)
+            record.tokensBefore = compaction.tokensBefore
+            record.tokensAfter = compaction.tokensAfter
+            record.automatic = compaction.automatic ? true : nil
         case .subagent(let subagent):
             guard !subagent.isRunning else { return nil }
             record = Record(kind: .subagent, text: subagent.title, detail: redact(subagent.report))
@@ -276,6 +286,9 @@ enum OutsideSessionLog {
             var command = AgentCommandPresentation(command: record.text, output: record.detail ?? "", state: state)
             command.runsInBackground = record.background == true
             return .agentCommand(command)
+        case .compaction:
+            return .agentCompaction(CompactionPresentation(isRunning: false, automatic: record.automatic == true,
+                                                           tokensBefore: record.tokensBefore, tokensAfter: record.tokensAfter))
         case .subagent:
             let steps = (record.steps ?? []).compactMap { step -> SubagentPresentation.Step? in
                 switch entryKind(step) {

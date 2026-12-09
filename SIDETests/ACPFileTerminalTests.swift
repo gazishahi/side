@@ -177,6 +177,17 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertEqual(subagent.report, "")
     }
 
+    /// Claude Code's compaction is the conversation's, not a tool: an entry of its own that is
+    /// compacting until its counts arrive, then says what it went from and to.
+    func testCompactionIsItsOwnEntryWithItsCounts() throws {
+        let h = try harness()
+        defer { h.teardown() }
+        _ = run(h, "compact")
+        let compactions = h.entries.compactMap { if case .agentCompaction(let c) = $0.kind { return c } else { return nil } }
+        XCTAssertEqual(compactions, [CompactionPresentation(isRunning: false, automatic: false, tokensBefore: 33075, tokensAfter: 14026)], "\(h.entries.map(\.kind))")
+        XCTAssertFalse(h.entries.contains { if case .agentTool = $0.kind { return true } else { return false } }, "not a tool line")
+    }
+
     /// The notice can come after the first message has gone out (seen at claude-agent-acp
     /// 0.114.0, 1.8 s into the turn): it still isn't the reply.
     func testRemoteControlsNoticeInTheFirstTurnIsntTheReply() throws {
@@ -601,6 +612,19 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertEqual(agent.launchEnvironment(from: base), ["PATH": "/bin", "PRIMARY_KEY": "from-env"], "no stored key: the environment's")
         agent.setAPIKey("stored")
         XCTAssertEqual(agent.launchEnvironment(from: base), ["PATH": "/bin", "PRIMARY_KEY": "stored"])
+    }
+
+    /// Settings › Agents › "Let Claude control Chrome": Claude Code started with the Claude in
+    /// Chrome tools (CLAUDE_CODE_ENABLE_CFC, checked at claude-agent-acp 0.114.0), off unless chosen.
+    func testClaudeCodeControlsChromeOnlyWhenChosen() throws {
+        let agent = try XCTUnwrap(ACPAgent.agent(id: "claude-code"))
+        let saved = agent.controlsChrome
+        defer { agent.controlsChrome = saved }
+        agent.controlsChrome = false
+        XCTAssertNil(agent.launchEnvironment(from: ["PATH": "/bin"])["CLAUDE_CODE_ENABLE_CFC"])
+        agent.controlsChrome = true
+        XCTAssertEqual(agent.launchEnvironment(from: ["PATH": "/bin"])["CLAUDE_CODE_ENABLE_CFC"], "1")
+        XCTAssertFalse(try XCTUnwrap(ACPAgent.agent(id: "codex")).offersChrome, "Claude Code's alone")
     }
 
     /// Codex's and Gemini's real method lists (read from their packages, 2026-09-23).
@@ -1092,6 +1116,14 @@ for line in sys.stdin:
             up({"sessionUpdate": "tool_call_update", "toolCallId": "ag2", "status": "completed", "_meta": cc({"toolName": "Agent"}),
                 "rawOutput": [{"type": "text", "text": "Async agent launched successfully."}]})
             say("Started it.")
+        elif scenario == "compact":
+            # /compact, as claude-agent-acp 0.114.0 reports it: a tool call, "completed", then
+            # the counts in an update of their own.
+            def cc(extra): return {"claudeCode": extra}
+            up({"sessionUpdate": "tool_call", "toolCallId": "k1", "title": "Compact conversation", "kind": "think", "status": "in_progress", "_meta": cc({"toolName": "compact"})})
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "k1", "status": "completed", "_meta": cc({"toolName": "compact"})})
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "k1", "_meta": cc({"toolName": "compact"}),
+                "rawOutput": {"trigger": "manual", "preTokens": 33075, "postTokens": 14026, "durationMs": 10010}})
         elif scenario == "late-remote-control":
             # Claude Code opens the session and takes the first message at once: Remote Control's
             # notice, sent as the session opens, can land in the turn, before the reply.

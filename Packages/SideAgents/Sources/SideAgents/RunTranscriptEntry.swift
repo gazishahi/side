@@ -68,6 +68,25 @@ public struct RunTranscriptEntry: Identifiable {
         /// A subagent an outside agent started (Claude Code's Agent tool): its task, the steps it
         /// takes, nested here rather than among the conversation's own, and its report.
         case subagent(SubagentPresentation)
+        /// An outside agent compacting its context (Claude Code's /compact, or automatically):
+        /// the conversation's own event, drawn as a divider, not a tool line.
+        case agentCompaction(CompactionPresentation)
+    }
+}
+
+/// A compaction: in progress until the agent reports what the context went from and to.
+public struct CompactionPresentation: Equatable {
+    public var isRunning: Bool
+    /// The agent compacted on its own, its context nearly full.
+    public var automatic: Bool
+    public var tokensBefore: Int?
+    public var tokensAfter: Int?
+
+    public init(isRunning: Bool, automatic: Bool = false, tokensBefore: Int? = nil, tokensAfter: Int? = nil) {
+        self.isRunning = isRunning
+        self.automatic = automatic
+        self.tokensBefore = tokensBefore
+        self.tokensAfter = tokensAfter
     }
 }
 

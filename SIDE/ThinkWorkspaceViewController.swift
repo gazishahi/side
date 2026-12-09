@@ -2478,11 +2478,32 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             }
         }
         currentWorkGroup = nil
+        fadeBeforeCompaction(animated: false)
         refreshEmptyState()
         updateSendButton()
         scrollToBottom()
         scheduleJumpRailRefresh()
     }
+
+    /// What came before the last compaction, faded: still there to read, but the agent works
+    /// from its summary now, not from it (the owner, 2026-12-08).
+    static let compactedAlpha: CGFloat = 0.55
+
+    private func fadeBeforeCompaction(animated: Bool) {
+        guard let entries = runner?.entries else { return }
+        let last = entries.lastIndex { if case .agentCompaction(let c) = $0.kind { return !c.isRunning } else { return false } }
+        for block in blocks {
+            let target: CGFloat = last.map { cut in block.entries.first.map { $0 < cut } ?? false } == true ? Self.compactedAlpha : 1
+            guard block.slot.alphaValue != target else { continue }
+            if animated {
+                DS.Motion.fade(duration: DS.Motion.recedeDuration) { block.slot.animator().alphaValue = target }
+            } else {
+                block.slot.alphaValue = target
+            }
+        }
+    }
+
+    var fadedBlocksForTesting: Int { blocks.filter { $0.slot.alphaValue < 1 }.count }
 
     private func appendEntryView(at index: Int) {
         guard let entries = runner?.entries, entries.indices.contains(index) else { return }
@@ -2619,6 +2640,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             showCommandResolution(card, presentation.command, resolution)
         case .subagent(let subagent):
             (entryViews[index] as? SubagentCardView)?.update(subagent)
+        case .agentCompaction(let compaction):
+            (entryViews[index] as? CompactionDividerView)?.update(compaction)
+            if !compaction.isRunning { fadeBeforeCompaction(animated: true) }
         case .agentCommand(let presentation):
             guard let card = entryViews[index] as? CommandProposalView else { return }
             let clip = transcriptScroll.contentView
@@ -2826,6 +2850,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             return CommandProposalView(agentCommand: presentation)
         case .subagent(let subagent):
             return SubagentCardView(subagent: subagent)
+        case .agentCompaction(let compaction):
+            return CompactionDividerView(compaction: compaction)
         case .commandProposal(let presentation):
             let card = CommandProposalView(command: presentation.command)
             if let resolution = presentation.resolution {
@@ -2871,6 +2897,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private static func spacing(before kind: RunTranscriptEntry.Kind) -> CGFloat {
         switch kind {
         case .meta, .checkpoint, .compaction, .userText, .userImage, .assistantText, .proposal, .commandProposal, .permissionRequest, .question, .agentCommand, .subagent: return 8
+        case .agentCompaction: return 16
         case .toolCall, .agentTool, .toolResult, .failure, .thinking: return 4
         }
     }
@@ -6097,6 +6124,56 @@ private final class CheckpointLineButton: NSButton {
 }
 
 /// "Conversation compacted…", and Undo beside it.
+/// An outside agent's compaction: a rule across the column, "Compacting conversation…" with a
+/// ring while it runs, then what the context went from and to.
+final class CompactionDividerView: NSStackView {
+    private let label = NSTextField(labelWithString: "")
+    private let ring = ProgressRing()
+
+    init(compaction: CompactionPresentation) {
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = DS.Spacing.s
+        translatesAutoresizingMaskIntoConstraints = false
+        let rules = (0..<2).map { _ -> NSView in
+            let rule = NSView()
+            rule.translatesAutoresizingMaskIntoConstraints = false
+            rule.bindLayerBackground(DS.Color.hairline)
+            rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            rule.setContentHuggingPriority(.init(1), for: .horizontal)
+            return rule
+        }
+        label.font = DS.Text.caption(.medium)
+        label.textColor = .secondaryLabelColor
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for view in [rules[0], ring, label, rules[1]] as [NSView] { addArrangedSubview(view) }
+        rules[0].widthAnchor.constraint(equalTo: rules[1].widthAnchor).isActive = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        update(compaction)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(_ compaction: CompactionPresentation) {
+        ring.isHidden = !compaction.isRunning
+        if compaction.isRunning {
+            label.stringValue = "Compacting conversation\u{2026}"
+        } else {
+            var text = compaction.automatic ? "Compacted automatically" : "Compacted"
+            if let before = compaction.tokensBefore, let after = compaction.tokensAfter {
+                text += " \u{00B7} \(UsageFormatting.tokens(before)) \u{2192} \(UsageFormatting.tokens(after)) tokens"
+            }
+            label.stringValue = text
+            toolTip = "The agent works from a summary of the conversation above."
+        }
+        setAccessibilityLabel(label.stringValue)
+    }
+
+    var textForTesting: String { label.stringValue }
+}
+
 private final class CompactionLineView: NSStackView {
     var onUndo: (() -> Void)?
 

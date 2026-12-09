@@ -1052,6 +1052,9 @@ enum DS {
         /// and going back into it; `easeOut` both ways (SIDE_DESIGN_POLISH_0.5.md §1).
         static let presentDuration: TimeInterval = 0.22
         static let dismissDuration: TimeInterval = 0.18
+        /// What came before a compaction fading back: slower than a fade, so it reads as the
+        /// conversation settling, not a flicker.
+        static let recedeDuration: TimeInterval = 0.4
         static var fadeCurve: CAMediaTimingFunction { CAMediaTimingFunction(name: .easeOut) }
         /// A view of the same content changing form (the editor and its Markdown preview, Writer
         /// mode): just enough to soften the cut, short enough to barely register.

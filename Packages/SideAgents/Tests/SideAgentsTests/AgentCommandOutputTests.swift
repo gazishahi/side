@@ -121,4 +121,15 @@ final class AgentCommandOutputTests: XCTestCase {
         guard case .agentCommand(let read)? = OutsideSessionLog.read(url).entries.first?.kind else { return XCTFail("no command") }
         XCTAssertTrue(read.runsInBackground)
     }
+
+    /// A compaction is kept with its counts once it's done; one in progress isn't.
+    func testACompactionIsKeptWithItsCounts() throws {
+        XCTAssertNil(OutsideSessionLog.record(for: RunTranscriptEntry(kind: .agentCompaction(CompactionPresentation(isRunning: true)))))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("compaction-log-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let done = CompactionPresentation(isRunning: false, automatic: true, tokensBefore: 180_000, tokensAfter: 21_000)
+        OutsideSessionLog.append([try XCTUnwrap(OutsideSessionLog.record(for: RunTranscriptEntry(kind: .agentCompaction(done))))], to: url)
+        guard case .agentCompaction(let read)? = OutsideSessionLog.read(url).entries.first?.kind else { return XCTFail("no compaction") }
+        XCTAssertEqual(read, done)
+    }
 }

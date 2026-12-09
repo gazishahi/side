@@ -121,6 +121,17 @@ public struct ACPAgent: Equatable, Sendable, Codable {
     }
 
     private static func signInKey(_ id: String) -> String { "SideACPSignIn.\(id)" }
+    private static func chromeKey(_ id: String) -> String { "SideACPChrome.\(id)" }
+
+    /// Claude Code can drive Chrome through the Claude in Chrome extension; no other agent can.
+    public var offersChrome: Bool { id == "claude-code" }
+
+    /// Settings › Agents › "Let Claude control Chrome", off unless chosen: Claude Code starts
+    /// with the Claude in Chrome tools (`CLAUDE_CODE_ENABLE_CFC`; `--chrome` is the CLI's own).
+    public var controlsChrome: Bool {
+        get { offersChrome && Self.defaults.bool(forKey: Self.chromeKey(id)) }
+        nonmutating set { Self.defaults.set(newValue, forKey: Self.chromeKey(id)) }
+    }
     static func keychainAccount(_ id: String) -> String { "acp.\(id)" }
 
     /// Until the person chooses: the subscription, except for an agent whose key is already in
@@ -161,6 +172,7 @@ public struct ACPAgent: Equatable, Sendable, Codable {
         if signIn == .apiKey, let variable = apiKeyVariables.first, let key = storedAPIKey ?? inherited {
             environment[variable] = key
         }
+        if controlsChrome { environment["CLAUDE_CODE_ENABLE_CFC"] = "1" }
         return environment
     }
 }

@@ -225,4 +225,14 @@ final class WorkGroupViewTests: XCTestCase {
         XCTAssertEqual(strip.linesForTesting, ["python3 -m http.server 8765localhost:8765"])
         XCTAssertEqual(strip.accessibilityLabel(), "1 server the agent started")
     }
+
+    /// Compaction is a divider: compacting while it runs, then what it went from and to.
+    func testCompactionReadsAsADivider() {
+        let divider = CompactionDividerView(compaction: CompactionPresentation(isRunning: true))
+        XCTAssertEqual(divider.textForTesting, "Compacting conversation\u{2026}")
+        divider.update(CompactionPresentation(isRunning: false, automatic: false, tokensBefore: 33075, tokensAfter: 14026))
+        XCTAssertEqual(divider.textForTesting, "Compacted \u{00B7} 33.1K \u{2192} 14.0K tokens")
+        divider.update(CompactionPresentation(isRunning: false, automatic: true, tokensBefore: 180_000, tokensAfter: 21_000))
+        XCTAssertEqual(divider.textForTesting, "Compacted automatically \u{00B7} 180.0K \u{2192} 21.0K tokens")
+    }
 }
