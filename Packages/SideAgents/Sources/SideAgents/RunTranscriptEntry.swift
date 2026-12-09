@@ -65,7 +65,49 @@ public struct RunTranscriptEntry: Identifiable {
         /// Any other tool an outside agent calls (ACP `tool_call`): a read, a search, an edit…,
         /// on which files, and how it went (SIDE_RFC_AGENT_STAGE_POLISH.md, step 4).
         case agentTool(AgentToolPresentation)
+        /// A subagent an outside agent started (Claude Code's Agent tool): its task, the steps it
+        /// takes, nested here rather than among the conversation's own, and its report.
+        case subagent(SubagentPresentation)
     }
+}
+
+/// A subagent: what it was asked, its steps (tool calls naming it as their parent), and what it
+/// reported. Claude Code runs one beside the agent that started it, so its steps can arrive while
+/// that agent's reply streams; among the reply's own they cut it in two (the owner, 2026-12-08).
+public struct SubagentPresentation {
+    public enum State: Equatable {
+        case running, finished, failed
+        /// The turn ended before it reported back.
+        case stopped
+    }
+
+    public enum Step {
+        case command(AgentCommandPresentation)
+        case tool(AgentToolPresentation)
+    }
+
+    /// Its task, as the agent described it ("Run ls and echo").
+    public var title: String
+    /// Claude Code's `subagent_type` ("general-purpose", "Explore").
+    public var agentType: String?
+    public var prompt: String
+    public var state: State
+    public var report: String
+    public var steps: [Step]
+    /// Launched to run beside the agent (Claude Code's `isAsync`): the call's "completed" means
+    /// started, and it's done when it hands back.
+    public var isAsync = false
+
+    public init(title: String, agentType: String? = nil, prompt: String = "", state: State = .running, report: String = "", steps: [Step] = []) {
+        self.title = title
+        self.agentType = agentType
+        self.prompt = prompt
+        self.state = state
+        self.report = report
+        self.steps = steps
+    }
+
+    public var isRunning: Bool { state == .running }
 }
 
 /// A tool an outside agent called, other than a command: what kind, on which files (relative to
@@ -146,6 +188,9 @@ public struct AgentCommandPresentation {
     public private(set) var output: String
     public private(set) var isTruncated: Bool
     public var state: State
+    /// Started to run on after its call (Claude Code's `run_in_background`, a dev server): its
+    /// call ending says it started, not that it ran.
+    public var runsInBackground = false
 
     public init(command: String, output: String = "", isTruncated: Bool = false, state: State = .running) {
         self.command = command

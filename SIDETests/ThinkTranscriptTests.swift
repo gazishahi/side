@@ -293,7 +293,8 @@ for line in sys.stdin:
         waitUntil(30) { harness.phase == .finishedTurn }
         waitUntil(0.5) { false }
         XCTAssertTrue(think.view.allDescendants(of: AgentEditCard.self).count == 1, "an edit card is in the transcript")
-        XCTAssertEqual(think.columnWidthForTesting, "column \(Int(ThinkWorkspaceViewController.columnWidth)) of 1100")
+        // Of the window's width less a scroll bar's, when one shows (a mouse connected).
+        XCTAssertTrue(think.columnWidthForTesting.hasPrefix("column \(Int(ThinkWorkspaceViewController.columnWidth)) of "), think.columnWidthForTesting)
     }
 
     /// Switching to a track shows that track's conversation's title, not the one left (an empty

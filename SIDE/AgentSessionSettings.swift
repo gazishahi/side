@@ -382,6 +382,16 @@ final class AgentSessionSettingsViewController: NSViewController {
                 on.toolTip = "Continue this session from claude.ai/code or the Claude app."
                 facts.append(("Remote Control", on))
             }
+            // What the agent left serving (a dev server it ran in the background), as the strip
+            // above the composer shows it.
+            if let pid = (harness as? ACPHarness)?.agentProcessID {
+                for server in RunningServers.shared.agentServers.filter({ $0.agentPID == pid }) {
+                    let value = label("\(server.program) \u{00B7} \(server.address)", font: DS.Text.caption(), color: .secondaryLabelColor)
+                    value.lineBreakMode = .byTruncatingMiddle
+                    value.toolTip = server.command
+                    facts.append(("Running", value))
+                }
+            }
         }
         if let folder {
             let value = label((folder as NSString).abbreviatingWithTildeInPath, font: DS.Text.caption(), color: .secondaryLabelColor)

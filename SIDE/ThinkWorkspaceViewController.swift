@@ -221,9 +221,19 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     func showPlusMenuForTesting() { showPlusMenu() }
     /// Every "Worked for…" group opened, and the tool lines they show, one a line.
     func expandWorkGroupsForTesting() {
+        let started = CACurrentMediaTime()
         for block in blocks where block.isGroup {
             if let group = block.slot.content as? WorkGroupView, !group.isExpanded { group.toggle() }
         }
+        // And the subagents in them, open to their steps and reports.
+        func open(_ view: NSView) {
+            if let card = view as? SubagentCardView, !card.isOpenForTesting { card.toggle() }
+            view.subviews.forEach(open)
+        }
+        open(view)
+        // How long opening took, laid out (the owner found a long turn's list slow to open).
+        transcriptContainer.layoutSubtreeIfNeeded()
+        FileHandle.standardError.write(Data("[groups-expand] \(Int((CACurrentMediaTime() - started) * 1000)) ms\n".utf8))
     }
     var toolLinesForTesting: String {
         var seen = Set<ObjectIdentifier>()
@@ -421,6 +431,10 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             self?.refreshQueue()
         }
         queueStrip.onResume = { [weak self] in self?.resumeQueue() }
+        queueStrip.onOpenServer = { server in
+            if let url = URL(string: "http://\(server.address)") { NSWorkspace.shared.open(url) }
+        }
+        queueStrip.onStopServer = { server in RunningServers.shared.stop(server) }
         view.addSubview(queueStrip)
         latestPill.glassBackdrop = latestPillGlass
         // The words without `setLabel`'s padding spaces: the leading one widened the gap after the
@@ -688,6 +702,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         detach()
         attachedTrackKey = trackKey
         refreshFileIndex()
+        refreshAgentServers()
         // Agent belongs to the project (SIDE_RFC_AGENTS_ANYWHERE.md, phase 1): with no track,
         // the conversation is the base's, in the project's own folder; no track or git needed.
         runner = nil
@@ -792,6 +807,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             renderFull()
             refreshConversationTitle()
         case .appended(let index):
+            if case .agentCommand = runner?.entries[safe: index]?.kind { RunningServers.shared.agentRan() }
             // A message sent (or steered in): it goes near the top, the reply below it, and the
             // transcript follows again (step 6).
             if case .userText = runner?.entries[safe: index]?.kind {
@@ -821,6 +837,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             refreshEditAffordances()
             refreshPermissionKeys()
             if runner?.phase.isBusy != true {
+                // What the turn left running (a server it started in the background).
+                RunningServers.shared.agentRan()
                 currentWorkGroup?.finish()
                 currentWorkGroup = nil
                 if let open = blocks.last, open.isGroup { open.finished = true }
@@ -1447,6 +1465,17 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         refreshQueue()
     }
 
+    /// The servers this conversation's agent started, above the composer with Open and Stop.
+    private func refreshAgentServers() {
+        guard isViewLoaded, let projectPath else { return }
+        let servers = RunningServers.shared.agentServers(inProject: URL(fileURLWithPath: projectPath), trackKey: attachedTrackKey ?? "")
+        let wasHidden = queueStrip.isHidden
+        queueStrip.show(servers: servers)
+        if wasHidden, !queueStrip.isHidden { DS.Motion.appear(queueStrip) }
+        placeLatestPill()
+        view.needsLayout = true
+    }
+
     private func refreshQueue() {
         defer { placeLatestPill() }
         guard editingTurnId == nil else { return }
@@ -1986,6 +2015,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         switch kind {
         case .agentCommand(let command): if case .failed = command.state { return true } else { return false }
         case .agentTool(let tool): return tool.status == .failed
+        case .subagent(let subagent): return subagent.state == .failed
         case .toolResult(_, let isError): return isError
         default: return false
         }
@@ -1997,9 +2027,12 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     private func foldFinishedCommands() {
         guard let entries = runner?.entries else { return }
         func isCommand(_ block: TranscriptBlock) -> Bool {
-            guard !block.isGroup, block.entries.count == 1, entries.indices.contains(block.entries[0]),
-                  case .agentCommand(let command) = entries[block.entries[0]].kind else { return false }
-            return !command.isRunning
+            guard !block.isGroup, block.entries.count == 1, entries.indices.contains(block.entries[0]) else { return false }
+            switch entries[block.entries[0]].kind {
+            case .agentCommand(let command): return !command.isRunning
+            case .subagent(let subagent): return !subagent.isRunning
+            default: return false
+            }
         }
         func foldable(_ block: TranscriptBlock) -> Bool { block.isGroup || isCommand(block) }
         // Every block, not just the turn's since the last message: one steered in mid-turn sits
@@ -2060,6 +2093,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         var isStep = false, isThinking = false
         if case .toolCall = entry.kind { isStep = true }
         if case .agentCommand = entry.kind { isStep = true }
+        if case .subagent = entry.kind { isStep = true }
         // Reasoning isn't a step: counting it would inflate "3 steps" into "4" for a turn that
         // called three tools, and the count is how someone judges how much the agent did.
         if case .thinking = entry.kind { isThinking = true }
@@ -2481,6 +2515,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         // A command shows on its own while it runs; one that's finished (a conversation opened
         // again, say) is a line in the work it was part of.
         case .agentCommand(let command): isToolLine = !command.isRunning
+        // A subagent too: on its own while it works, a line in the group once it's done.
+        case .subagent(let subagent): isToolLine = !subagent.isRunning
         // An edit with its diff is a card of its own; any other tool is a line in the group.
         case .agentTool(let tool): isToolLine = tool.diffs.isEmpty
         default: isToolLine = false
@@ -2581,6 +2617,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         case .commandProposal(let presentation):
             guard let card = entryViews[index] as? CommandProposalView, let resolution = presentation.resolution else { return }
             showCommandResolution(card, presentation.command, resolution)
+        case .subagent(let subagent):
+            (entryViews[index] as? SubagentCardView)?.update(subagent)
         case .agentCommand(let presentation):
             guard let card = entryViews[index] as? CommandProposalView else { return }
             let clip = transcriptScroll.contentView
@@ -2786,6 +2824,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
             return card
         case .agentCommand(let presentation):
             return CommandProposalView(agentCommand: presentation)
+        case .subagent(let subagent):
+            return SubagentCardView(subagent: subagent)
         case .commandProposal(let presentation):
             let card = CommandProposalView(command: presentation.command)
             if let resolution = presentation.resolution {
@@ -2830,7 +2870,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
 
     private static func spacing(before kind: RunTranscriptEntry.Kind) -> CGFloat {
         switch kind {
-        case .meta, .checkpoint, .compaction, .userText, .userImage, .assistantText, .proposal, .commandProposal, .permissionRequest, .question, .agentCommand: return 8
+        case .meta, .checkpoint, .compaction, .userText, .userImage, .assistantText, .proposal, .commandProposal, .permissionRequest, .question, .agentCommand, .subagent: return 8
         case .toolCall, .agentTool, .toolResult, .failure, .thinking: return 4
         }
     }
@@ -3833,8 +3873,18 @@ final class WorkGroupView: NSView {
             outer.leadingAnchor.constraint(equalTo: leadingAnchor),
             outer.trailingAnchor.constraint(equalTo: trailingAnchor),
             outer.bottomAnchor.constraint(equalTo: bottomAnchor),
+            content.widthAnchor.constraint(equalTo: outer.widthAnchor),
         ])
         refreshHeader()
+    }
+
+    /// A line in the open group. A command's card is the group's width: it has none of its own,
+    /// and its command (a wrapping label) gave way to nothing, leaving "Ran >" (2026-12-08).
+    private func arrange(_ view: NSView) {
+        content.addArrangedSubview(view)
+        if view is CommandProposalView || view is SubagentCardView {
+            view.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -(content.edgeInsets.left + content.edgeInsets.right)).isActive = true
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -3912,7 +3962,7 @@ final class WorkGroupView: NSView {
 
     func addLine(_ view: NSView, isStep: Bool, isThinking: Bool = false, at date: Date) {
         trailingRun = nil
-        content.addArrangedSubview(view)
+        arrange(view)
         count(isStep: isStep, isThinking: isThinking, at: date)
     }
 
@@ -3922,7 +3972,7 @@ final class WorkGroupView: NSView {
     func addLine(building build: @escaping () -> NSView, released release: @escaping () -> Void, isStep: Bool, isThinking: Bool = false, at date: Date) {
         trailingRun = nil
         lazyLines.append((build, release))
-        if expanded { content.addArrangedSubview(build()) }
+        if expanded { arrange(build()) }
         count(isStep: isStep, isThinking: isThinking, at: date)
     }
 
@@ -3949,7 +3999,7 @@ final class WorkGroupView: NSView {
     private func buildOrReleaseLazyLines() {
         guard !lazyLines.isEmpty else { return }
         if expanded {
-            for line in lazyLines { content.addArrangedSubview(line.build()) }
+            for line in lazyLines { arrange(line.build()) }
         } else {
             let eager = content.arrangedSubviews.count - lazyLines.count
             for view in content.arrangedSubviews.suffix(from: max(0, eager)) { content.removeArrangedSubview(view); view.removeFromSuperview() }
@@ -5721,6 +5771,10 @@ extension ThinkWorkspaceViewController {
         })
         panelObservers.append(NotificationCenter.default.addObserver(forName: TerminalSessionManager.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshBranchPanelTerminals() }
+        })
+        // A server the agent started, or one that stopped: the strip above the composer.
+        panelObservers.append(NotificationCenter.default.addObserver(forName: RunningServers.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAgentServers() }
         })
     }
 

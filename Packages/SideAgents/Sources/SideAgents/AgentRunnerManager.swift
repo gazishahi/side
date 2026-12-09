@@ -125,6 +125,11 @@ public final class AgentRunnerManager {
         runners[trackKey]
     }
 
+    /// Every track's runner that exists, without creating any.
+    public var existingRunners: [(trackKey: String, runner: any Harness)] {
+        runners.map { ($0.key, $0.value) }
+    }
+
     /// An agent's sign-in changed (Settings › Agents): its idle conversations are put away so the
     /// next message launches it with the new account. Busy ones are left to finish. Returns the
     /// track keys that were restarted.

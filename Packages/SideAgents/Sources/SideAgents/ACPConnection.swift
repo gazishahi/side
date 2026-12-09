@@ -60,6 +60,8 @@ public final class ACPConnection {
     }
 
     public var isRunning: Bool { !exited && process.isRunning }
+    /// The agent's process, while it runs: what it starts (a dev server) is under it.
+    public var processID: pid_t? { isRunning ? process.processIdentifier : nil }
 
     public func request(_ method: String, params: [String: Any], completion: @escaping (Result<Any, Error>) -> Void) {
         let id = nextId

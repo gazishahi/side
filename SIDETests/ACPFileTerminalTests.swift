@@ -125,6 +125,67 @@ final class ACPFileTerminalTests: XCTestCase {
         XCTAssertTrue(h.entries.isEmpty, "\(h.entries.map(\.kind))")
     }
 
+    /// Claude Code reports a command's output twice: as Markdown in `content` (a ```console
+    /// fence, which a card showed as text) and plain in `rawOutput`, a failure's led by "Exit
+    /// code N" (claude-agent-acp 0.114.0). The card takes the plain one, the code as the exit.
+    func testACommandsOutputIsClaudeCodesPlainTextAndItsExitCode() {
+        var ran = AgentCommandPresentation(command: "echo done")
+        ACPHarness.apply(["status": "completed", "rawOutput": "done",
+                          "content": [["type": "content", "content": ["type": "text", "text": "```console\ndone\n```"]]]], to: &ran)
+        XCTAssertEqual(ran.output, "done")
+        XCTAssertEqual(ran.state, .finished(exitCode: nil))
+        var failed = AgentCommandPresentation(command: "ls /nonexistent")
+        ACPHarness.apply(["status": "failed", "rawOutput": "Exit code 1\nls: /nonexistent: No such file or directory",
+                          "content": [["type": "content", "content": ["type": "text", "text": "```\nExit code 1\nls: /nonexistent: No such file or directory\n```"]]]], to: &failed)
+        XCTAssertEqual(failed.output, "ls: /nonexistent: No such file or directory")
+        XCTAssertEqual(failed.state, .failed(exitCode: 1))
+        // Without rawOutput, the fence is still not the output.
+        var fenced = AgentCommandPresentation(command: "date")
+        ACPHarness.apply(["status": "completed", "content": [["type": "content", "content": ["type": "text", "text": "```console\nTue Dec  8\n```"]]]], to: &fenced)
+        XCTAssertEqual(fenced.output, "Tue Dec  8")
+    }
+
+    /// A subagent's steps go in its card, not among the agent's: a step arriving mid-reply cut
+    /// the reply in two, its rest in a new bubble after the step (the owner, 2026-12-08).
+    func testASubagentsStepsAreItsOwnAndDontCutTheReply() throws {
+        let h = try harness()
+        defer { h.teardown() }
+        XCTAssertEqual(run(h, "subagent"), "The subagent is looking around.")
+        let subagents = h.entries.compactMap { if case .subagent(let s) = $0.kind { return s } else { return nil } }
+        XCTAssertEqual(subagents.count, 1, "\(h.entries.map(\.kind))")
+        let subagent = try XCTUnwrap(subagents.first)
+        XCTAssertEqual(subagent.title, "Look around")
+        XCTAssertEqual(subagent.agentType, "general-purpose")
+        XCTAssertEqual(subagent.prompt, "List the files.")
+        XCTAssertEqual(subagent.state, .finished, "launched isn't done; its handback is")
+        XCTAssertEqual(subagent.report, "Found a.txt.")
+        XCTAssertEqual(subagent.steps.count, 1, "the handback is its report, not a step")
+        guard case .command(let ls)? = subagent.steps.first else { return XCTFail("\(subagent.steps)") }
+        XCTAssertEqual(ls.command, "ls")
+        XCTAssertEqual(ls.output, "a.txt")
+        XCTAssertFalse(h.entries.contains { if case .agentCommand = $0.kind { return true } else { return false } }, "no step among the agent's own")
+    }
+
+    /// Launched isn't done: a subagent that never hands back before the turn ends was stopped,
+    /// not finished, and "Async agent launched" is no report.
+    func testALaunchedSubagentIsntDoneUntilItReportsBack() throws {
+        let h = try harness()
+        defer { h.teardown() }
+        _ = run(h, "subagent-launched")
+        let subagent = try XCTUnwrap(h.entries.lazy.compactMap { if case .subagent(let s) = $0.kind { return s } else { return nil } }.first)
+        XCTAssertEqual(subagent.state, .stopped)
+        XCTAssertEqual(subagent.report, "")
+    }
+
+    /// The notice can come after the first message has gone out (seen at claude-agent-acp
+    /// 0.114.0, 1.8 s into the turn): it still isn't the reply.
+    func testRemoteControlsNoticeInTheFirstTurnIsntTheReply() throws {
+        let h = try harness()
+        defer { h.teardown() }
+        XCTAssertEqual(run(h, "late-remote-control"), "The reply.")
+        XCTAssertTrue(h.remoteControl)
+    }
+
     /// The agent's own commands are read as its session opens, and replaced whole when it lists
     /// them again; a new conversation keeps the old list until the new session sends its own.
     func testTheAgentsCommandsAreReadAndKeptCurrent() throws {
@@ -918,7 +979,7 @@ for line in sys.stdin:
         # Claude Code with Remote Control on says so as a message as each session opens, outside any turn.
         # Or the file's own text, any message outside a turn.
         note = os.path.join(p["cwd"], "note-on-open")
-        if os.path.exists(note): say(open(note).read() or "Remote Control connected: Continue this session from claude.ai/code or the Claude mobile app")
+        if os.path.exists(note): say(open(note).read() or "\n\n> **Remote Control connected:** Continue this session from claude.ai/code or the Claude mobile app: https://claude.ai/code/session_x\n> Run /remote-control off to disconnect.\n\n")
         up({"sessionUpdate": "available_commands_update", "availableCommands": [
             {"name": "compact", "description": "Clear history but keep a summary", "input": {"hint": "<optional custom summarization instructions>"}},
             {"name": "review", "description": "Review a pull request"},
@@ -1005,6 +1066,37 @@ for line in sys.stdin:
         elif scenario == "images":
             # What came: each block's type (an image's with its type and size), in order.
             say(",".join(b["type"] + (":" + b["mimeType"] + ":" + str(len(b["data"])) if b["type"] == "image" else "") for b in p["prompt"]))
+        elif scenario == "subagent":
+            # Claude Code's Agent tool (claude-agent-acp 0.114.0): the subagent runs beside the
+            # agent, its steps naming it as their parent, while the agent's reply streams.
+            def cc(extra): return {"claudeCode": extra}
+            up({"sessionUpdate": "tool_call", "toolCallId": "ag1", "title": "Task", "kind": "think", "status": "pending", "rawInput": {}, "_meta": cc({"toolName": "Agent"})})
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "ag1", "title": "Look around", "_meta": cc({"toolName": "Agent"}),
+                "rawInput": {"description": "Look around", "prompt": "List the files.", "subagent_type": "general-purpose"}})
+            # Launched in the background: said in one update, "completed" in the next.
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "ag1", "_meta": cc({"toolName": "Agent", "toolResponse": {"isAsync": True, "status": "async_launched"}})})
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "ag1", "status": "completed", "_meta": cc({"toolName": "Agent"}),
+                "rawOutput": [{"type": "text", "text": "Async agent launched successfully."}]})
+            sayas("The subagent is ", "m1")
+            up({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute", "status": "pending", "rawInput": {"command": "ls"}, "_meta": cc({"toolName": "Bash", "parentToolUseId": "ag1"})})
+            sayas("looking around.", "m1")
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": "a.txt", "_meta": cc({"toolName": "Bash", "parentToolUseId": "ag1"})})
+            up({"sessionUpdate": "tool_call", "toolCallId": "h1", "title": "SubagentHandback", "kind": "other", "status": "pending",
+                "rawInput": {"message": "Found a.txt."}, "_meta": cc({"toolName": "SubagentHandback", "parentToolUseId": "ag1"})})
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "h1", "status": "completed", "_meta": cc({"toolName": "SubagentHandback", "parentToolUseId": "ag1"})})
+        elif scenario == "subagent-launched":
+            # Launched in the background, and the turn ends before it hands back.
+            def cc(extra): return {"claudeCode": extra}
+            up({"sessionUpdate": "tool_call", "toolCallId": "ag2", "title": "Task", "kind": "think", "status": "pending", "rawInput": {"description": "Wander"}, "_meta": cc({"toolName": "Agent"})})
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "ag2", "_meta": cc({"toolName": "Agent", "toolResponse": {"isAsync": True}})})
+            up({"sessionUpdate": "tool_call_update", "toolCallId": "ag2", "status": "completed", "_meta": cc({"toolName": "Agent"}),
+                "rawOutput": [{"type": "text", "text": "Async agent launched successfully."}]})
+            say("Started it.")
+        elif scenario == "late-remote-control":
+            # Claude Code opens the session and takes the first message at once: Remote Control's
+            # notice, sent as the session opens, can land in the turn, before the reply.
+            say("\n\n> **Remote Control connected:** Continue this session from claude.ai/code\n> Run /remote-control off to disconnect.")
+            sayas("The reply.", "msg_1")
         elif scenario == "system-prompt":
             # What Side added to the agent's instructions.
             say(json.dumps(state.get("systemPrompt")))

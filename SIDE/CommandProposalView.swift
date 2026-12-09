@@ -11,8 +11,10 @@ final class CommandProposalView: NSView {
     private let headerLabel = NSTextField(labelWithString: "")
     private let commandLabel = NSTextField(wrappingLabelWithString: "")
     private let warningLabel = NSTextField(wrappingLabelWithString: "")
-    private let applyButton = NSButton(title: "Run", target: nil, action: nil)
-    private let rejectButton = NSButton(title: "Reject", target: nil, action: nil)
+    // Made only for a proposal, which decides: an agent's command, one per line of a long turn's
+    // group, has none, and a titled button's sizing was most of a card's making (2026-12-08).
+    private lazy var applyButton = NSButton(title: "Run", target: nil, action: nil)
+    private lazy var rejectButton = NSButton(title: "Reject", target: nil, action: nil)
     private let resolutionLabel = NSTextField(labelWithString: "")
     private let buttonRow = NSStackView()
     /// The terminal's last lines once the command has run (Direction 02 §5.1) — what it printed,
@@ -38,8 +40,6 @@ final class CommandProposalView: NSView {
     /// asked, so there's nothing to decide; the card shows what it prints as it reports it.
     convenience init(agentCommand: AgentCommandPresentation) {
         self.init(header: "Run in terminal", command: agentCommand.command, warning: nil, compact: true)
-        applyButton.isHidden = true
-        rejectButton.isHidden = true
         update(agentCommand)
     }
 
@@ -77,27 +77,9 @@ final class CommandProposalView: NSView {
             warningLabel.heightAnchor.constraint(equalToConstant: 0).isActive = true
         }
 
-        applyButton.bezelStyle = .rounded
-        applyButton.controlSize = .small
-        applyButton.keyEquivalent = "\r"
-        applyButton.target = self
-        applyButton.action = #selector(applyTapped)
-        rejectButton.bezelStyle = .rounded
-        rejectButton.controlSize = .small
-        rejectButton.target = self
-        rejectButton.action = #selector(rejectTapped)
-
         resolutionLabel.font = DS.Text.caption(.medium)
         resolutionLabel.isHidden = true
-
-        buttonRow.orientation = .horizontal
-        buttonRow.spacing = DS.Spacing.m
-        buttonRow.addArrangedSubview(applyButton)
-        buttonRow.addArrangedSubview(rejectButton)
         runningRing.isHidden = true
-        buttonRow.addArrangedSubview(runningRing)
-        buttonRow.addArrangedSubview(resolutionLabel)
-        buttonRow.translatesAutoresizingMaskIntoConstraints = false
 
         tailStack.orientation = .vertical
         tailStack.alignment = .trailing
@@ -109,6 +91,24 @@ final class CommandProposalView: NSView {
             layOutAsOneLine()
             return
         }
+
+        applyButton.bezelStyle = .rounded
+        applyButton.controlSize = .small
+        applyButton.keyEquivalent = "\r"
+        applyButton.target = self
+        applyButton.action = #selector(applyTapped)
+        rejectButton.bezelStyle = .rounded
+        rejectButton.controlSize = .small
+        rejectButton.target = self
+        rejectButton.action = #selector(rejectTapped)
+
+        buttonRow.orientation = .horizontal
+        buttonRow.spacing = DS.Spacing.m
+        buttonRow.addArrangedSubview(applyButton)
+        buttonRow.addArrangedSubview(rejectButton)
+        buttonRow.addArrangedSubview(runningRing)
+        buttonRow.addArrangedSubview(resolutionLabel)
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
         addSubview(headerLabel)
         addSubview(commandLabel)
         addSubview(warningLabel)
@@ -305,7 +305,8 @@ final class CommandProposalView: NSView {
     private var outputShown = false
     private var outputChosen = false
     private var outputSurface: NSView?
-    private let outputToggle = NSButton(title: "", target: nil, action: nil)
+    /// Untitled (one line) or titled in `showLiveOutput`: made without a title to size.
+    private let outputToggle = NSButton(frame: .zero)
     private let latestLine = NSTextField(labelWithString: "")
     private var outputLines = 0
     private var isRunningNow = false
@@ -328,6 +329,11 @@ final class CommandProposalView: NSView {
             resolutionLabel.textColor = .secondaryLabelColor
             refreshElapsed()
             if elapsedTimer == nil, window != nil { startElapsedTimer() }
+        case .finished where presentation.runsInBackground:
+            // It runs on: the strip above the composer says while it serves.
+            stopElapsed()
+            resolutionLabel.stringValue = "In background"
+            resolutionLabel.textColor = .secondaryLabelColor
         case .finished(let code):
             stopElapsed()
             resolutionLabel.stringValue = code.map { $0 == 0 ? "Ran" : "Ran · exit \($0)" } ?? "Ran"
@@ -347,8 +353,9 @@ final class CommandProposalView: NSView {
 
     var commandLineForTesting: String { commandLabel.stringValue }
     var agentStatusForTesting: String { resolutionLabel.stringValue }
-    var liveOutputForTesting: String? { liveText?.string }
+    var liveOutputForTesting: String? { liveText?.string ?? (outputText.isEmpty ? nil : outputText) }
     var outputShownForTesting: Bool { outputSurface.map { !$0.isHidden } ?? false }
+    var outputViewBuiltForTesting: Bool { liveText != nil }
     var latestLineForTesting: String? { latestLine.isHidden ? nil : latestLine.stringValue }
     var outputToggleForTesting: String { isOneLine ? (outputToggle.accessibilityLabel() ?? "") : outputToggle.title }
     func toggleOutputForTesting() { outputToggleTapped() }
@@ -369,7 +376,9 @@ final class CommandProposalView: NSView {
         } else {
             outputToggle.title = words
         }
-        let last = liveText?.string.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        // Opened for the first time: its output's view is built now (see `showLiveOutput`).
+        if outputShown, liveText == nil, !outputText.isEmpty { return buildOutputView() }
+        let last = outputText.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         latestLine.stringValue = last
         latestLine.isHidden = outputShown || !isRunningNow || last.isEmpty
         if isOneLine {
@@ -404,12 +413,26 @@ final class CommandProposalView: NSView {
         if newWindow != nil, runningSince != nil { startElapsedTimer() }
     }
 
+    /// What the command has printed, as the card holds it; its view is built when first shown.
+    private var outputText = ""
+    private var outputTruncated = false
+
+    private static func outputHeight(lines: Int) -> CGFloat {
+        CGFloat(min(lines, 14)) * ceil(DS.Text.code(11).boundingRectForFont.height) + 18
+    }
+
     private func showLiveOutput(_ output: String, truncated: Bool) {
         let text = output.trimmingCharacters(in: .newlines)
         guard !text.isEmpty else { return }
         let lineHeight = ceil(DS.Text.code(11).boundingRectForFont.height)
         let lines = text.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
-        let height = CGFloat(min(lines, 14)) * lineHeight + 18
+        let height = Self.outputHeight(lines: lines)
+        outputText = text
+        outputTruncated = truncated
+        outputLines = lines
+        // Folded, it isn't built: a long turn's group opened every card's text view at once,
+        // and most stay folded (512 ms for 130 commands, the owner, 2026-12-08).
+        if liveText == nil, isOneLine, !outputShown { return refreshOutputFold() }
         if let liveText, let scroll = liveText.enclosingScrollView {
             let clip = scroll.contentView
             let atEnd = clip.bounds.maxY >= liveText.frame.height - lineHeight * 2
@@ -423,10 +446,17 @@ final class CommandProposalView: NSView {
             }
             liveHeight?.constant = height
             if atEnd { liveText.scrollToEndOfDocument(nil) }
-            outputLines = lines
             refreshOutputFold()
             return
         }
+        buildOutputView()
+    }
+
+    /// The output's scrolling text, on its surface, below the command.
+    private func buildOutputView() {
+        let text = outputText
+        let truncated = outputTruncated
+        let height = Self.outputHeight(lines: outputLines)
         tailTop.constant = 8
         let textView = NSTextView()
         textView.isEditable = false
@@ -481,7 +511,6 @@ final class CommandProposalView: NSView {
         liveText = textView
         liveHeight = heightConstraint
         outputSurface = surface
-        outputLines = lines
         refreshOutputFold()
         DispatchQueue.main.async { textView.scrollToEndOfDocument(nil) }
     }

@@ -80,4 +80,45 @@ final class AgentCommandOutputTests: XCTestCase {
         guard case .toolCall(let name, let summary)? = entries.last?.kind else { return XCTFail("no old tool line") }
         XCTAssertEqual(name + summary, "Read README.md · ✓ done")
     }
+
+    /// A subagent is kept with its task, type, report and steps, once it has ended.
+    func testASubagentIsKeptWithItsSteps() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("subagent-log-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var subagent = SubagentPresentation(title: "Look around", agentType: "general-purpose", prompt: "List the files.")
+        XCTAssertNil(OutsideSessionLog.record(for: RunTranscriptEntry(kind: .subagent(subagent))), "written once it ends")
+        subagent.steps = [.command(AgentCommandPresentation(command: "ls", output: "a.txt", state: .finished(exitCode: 0))),
+                          .tool(AgentToolPresentation(kind: .read, title: "Read a.txt", locations: [.init(path: "a.txt")], status: .completed))]
+        subagent.state = .finished
+        subagent.report = "Found a.txt."
+        OutsideSessionLog.append([try XCTUnwrap(OutsideSessionLog.record(for: RunTranscriptEntry(kind: .subagent(subagent))))], to: url)
+        guard case .subagent(let read)? = OutsideSessionLog.read(url).entries.first?.kind else { return XCTFail("no subagent") }
+        XCTAssertEqual(read.title, "Look around")
+        XCTAssertEqual(read.agentType, "general-purpose")
+        XCTAssertEqual(read.prompt, "List the files.")
+        XCTAssertEqual(read.report, "Found a.txt.")
+        XCTAssertEqual(read.state, .finished)
+        XCTAssertEqual(read.steps.count, 2)
+        guard case .command(let command) = read.steps[0], case .tool(let tool) = read.steps[1] else { return XCTFail("steps") }
+        XCTAssertEqual(command.command, "ls")
+        XCTAssertEqual(command.output, "a.txt")
+        XCTAssertEqual(tool.title, "Read a.txt")
+        XCTAssertEqual(tool.locations.map(\.path), ["a.txt"])
+    }
+
+    /// A command started in the background (Claude Code's run_in_background) is reported done at
+    /// once, its output where it went: it's marked as running on, with no output, and kept so.
+    func testABackgroundCommandRunsOnAndIsKeptSo() throws {
+        var command = AgentCommandPresentation(command: "python3 -m http.server 8765")
+        ACPHarness.apply(["rawInput": ["command": "python3 -m http.server 8765", "run_in_background": true]], to: &command)
+        ACPHarness.apply(["status": "completed", "rawOutput": "Command running in background with ID: bnzc05ar8. Output is being written to: /tmp/x.output"], to: &command)
+        XCTAssertTrue(command.runsInBackground)
+        XCTAssertEqual(command.output, "")
+        XCTAssertEqual(command.state, .finished(exitCode: nil))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("background-log-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        OutsideSessionLog.append([try XCTUnwrap(OutsideSessionLog.record(for: RunTranscriptEntry(kind: .agentCommand(command))))], to: url)
+        guard case .agentCommand(let read)? = OutsideSessionLog.read(url).entries.first?.kind else { return XCTFail("no command") }
+        XCTAssertTrue(read.runsInBackground)
+    }
 }

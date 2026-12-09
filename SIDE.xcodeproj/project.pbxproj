@@ -190,6 +190,7 @@
 		A000000000000000000057A5 /* ToolLines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A4 /* ToolLines.swift */; };
 		A000000000000000000057B1 /* QuestionCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057B0 /* QuestionCardView.swift */; };
 		A000000000000000000057B5 /* AgentReportCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057B4 /* AgentReportCards.swift */; };
+		A000000000000000000057C1 /* SubagentCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057C0 /* SubagentCardView.swift */; };
 		A000000000000000000057A7 /* ToolLinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A6 /* ToolLinesTests.swift */; };
 		A000000000000000000057A9 /* MessageQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057A8 /* MessageQueue.swift */; };
 		A000000000000000000057AD /* StreamProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000057AC /* StreamProbe.swift */; };
@@ -290,6 +291,7 @@
 		A000000000000000000057A4 /* ToolLines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLines.swift; sourceTree = "<group>"; };
 		A000000000000000000057B0 /* QuestionCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionCardView.swift; sourceTree = "<group>"; };
 		A000000000000000000057B4 /* AgentReportCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentReportCards.swift; sourceTree = "<group>"; };
+		A000000000000000000057C0 /* SubagentCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentCardView.swift; sourceTree = "<group>"; };
 		A000000000000000000057A6 /* ToolLinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolLinesTests.swift; sourceTree = "<group>"; };
 		A000000000000000000057A8 /* MessageQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageQueue.swift; sourceTree = "<group>"; };
 		A000000000000000000057AC /* StreamProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamProbe.swift; sourceTree = "<group>"; };
@@ -530,6 +532,7 @@
 				A000000000000000000057A4 /* ToolLines.swift */,
 				A000000000000000000057B0 /* QuestionCardView.swift */,
 				A000000000000000000057B4 /* AgentReportCards.swift */,
+				A000000000000000000057C0 /* SubagentCardView.swift */,
 				A000000000000000000057A8 /* MessageQueue.swift */,
 				A000000000000000000057AC /* StreamProbe.swift */,
 				A0000000000000000000061C /* mermaid.min.js */,
@@ -900,6 +903,7 @@
 				A000000000000000000057A5 /* ToolLines.swift in Sources */,
 				A000000000000000000057B1 /* QuestionCardView.swift in Sources */,
 				A000000000000000000057B5 /* AgentReportCards.swift in Sources */,
+				A000000000000000000057C1 /* SubagentCardView.swift in Sources */,
 				A000000000000000000057A9 /* MessageQueue.swift in Sources */,
 				A000000000000000000057AD /* StreamProbe.swift in Sources */,
 				A00000000000000000000611 /* ProjectSwitcher.swift in Sources */,

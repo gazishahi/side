@@ -11,7 +11,7 @@ import Foundation
 /// base64, so it goes wherever the record goes (ADR 0003).
 enum OutsideSessionLog {
     struct Record: Codable, Equatable {
-        enum Kind: String, Codable { case header, user, image, question, cursor, assistant, thinking, tool, meta, failure, checkpoint, command }
+        enum Kind: String, Codable { case header, user, image, question, cursor, assistant, thinking, tool, meta, failure, checkpoint, command, subagent }
         var kind: Kind
         var text: String = ""
         var detail: String?
@@ -32,6 +32,13 @@ enum OutsideSessionLog {
         /// An edit's diffs, kept while they're small (`toolDiffsKept`); a larger edit reads back
         /// as its line.
         var diffs: [ToolDiff]?
+        /// On a subagent: its type, what it was asked, and its steps (tools and commands) as
+        /// records of their own. Its task is `text`, its report `detail`.
+        var subagentType: String?
+        var prompt: String?
+        var steps: [Record]?
+        /// On a command: started to run on in the background.
+        var background: Bool?
         var at = Date()
     }
 
@@ -212,11 +219,24 @@ enum OutsideSessionLog {
             let output = command.output.utf8.count > commandOutputKept
                 ? String(decoding: command.output.utf8.suffix(commandOutputKept), as: UTF8.self) : command.output
             record = Record(kind: .command, text: command.command, detail: redact(output))
+            if command.runsInBackground { record.background = true }
             switch command.state {
             case .running: return nil
             case .finished(let code): record.outcome = "finished"; record.exitCode = code
             case .failed(let code): record.outcome = "failed"; record.exitCode = code
             case .stopped: record.outcome = "stopped"
+            }
+        case .subagent(let subagent):
+            guard !subagent.isRunning else { return nil }
+            record = Record(kind: .subagent, text: subagent.title, detail: redact(subagent.report))
+            record.subagentType = subagent.agentType
+            record.prompt = subagent.prompt
+            record.outcome = subagent.state == .failed ? "failed" : subagent.state == .stopped ? "stopped" : "finished"
+            record.steps = subagent.steps.compactMap { step in
+                switch step {
+                case .command(let command): return Self.record(for: RunTranscriptEntry(kind: .agentCommand(command), createdAt: entry.createdAt))
+                case .tool(let tool): return Self.record(for: RunTranscriptEntry(kind: .agentTool(tool), createdAt: entry.createdAt))
+                }
             }
         default:
             return nil
@@ -253,7 +273,20 @@ enum OutsideSessionLog {
             case "stopped": state = .stopped
             default: state = .finished(exitCode: record.exitCode)
             }
-            return .agentCommand(AgentCommandPresentation(command: record.text, output: record.detail ?? "", state: state))
+            var command = AgentCommandPresentation(command: record.text, output: record.detail ?? "", state: state)
+            command.runsInBackground = record.background == true
+            return .agentCommand(command)
+        case .subagent:
+            let steps = (record.steps ?? []).compactMap { step -> SubagentPresentation.Step? in
+                switch entryKind(step) {
+                case .agentCommand(let command)?: return .command(command)
+                case .agentTool(let tool)?: return .tool(tool)
+                default: return nil
+                }
+            }
+            let state: SubagentPresentation.State = record.outcome == "failed" ? .failed : record.outcome == "stopped" ? .stopped : .finished
+            return .subagent(SubagentPresentation(title: record.text, agentType: record.subagentType, prompt: record.prompt ?? "",
+                                                  state: state, report: record.detail ?? "", steps: steps))
         }
     }
 }

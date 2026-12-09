@@ -78,7 +78,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": sid, "configOptions": options}})
         # FAKE_ACP_REMOTE_CONTROL=1: as Claude Code with Remote Control on, outside any turn.
         if os.environ.get("FAKE_ACP_REMOTE_CONTROL"):
-            text(sid, "agent_message_chunk", "Remote Control connected: Continue this session from claude.ai/code or the Claude mobile app")
+            text(sid, "agent_message_chunk", "\n\n> **Remote Control connected:** Continue this session from claude.ai/code or the Claude mobile app: https://claude.ai/code/session_x\n> Run /remote-control off to disconnect.\n\n")
         # Claude Code's own commands, as claude-agent-acp lists them once a session is open.
         up(sid, {"sessionUpdate": "available_commands_update", "availableCommands": [
             {"name": "compact", "description": "Clear conversation history but keep a summary in context", "input": {"hint": "<optional custom summarization instructions>"}},
@@ -131,6 +131,25 @@ for line in sys.stdin:
             continue
         if "FAIL" in said:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "The stand-in failed on purpose."}})
+            continue
+        if "REPLAY" in said and os.environ.get("FAKE_ACP_REPLAY"):
+            # A real agent's turn, recorded at the adapter (a JSON list of its messages, each with
+            # "_t", seconds since the prompt), played back with its timing.
+            last = None
+            started = set()
+            for rec in json.load(open(os.environ["FAKE_ACP_REPLAY"])):
+                if rec.get("method") != "session/update": continue
+                if last is not None: time.sleep(max(0, rec.get("_t", last) - last))
+                last = rec.get("_t", last)
+                u = rec["params"]["update"]
+                # A command it ran in the background (a server) runs for real, under this process.
+                cmd = (u.get("rawInput") or {}).get("command") if (u.get("rawInput") or {}).get("run_in_background") else None
+                if cmd and cmd not in started:
+                    started.add(cmd)
+                    import subprocess
+                    subprocess.Popen(cmd, shell=True, cwd=folders.get(sid) or ".", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                up(sid, u)
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         if "WIDE" in said:
             # A diagram drawn in text characters, wider than the bubble, and code that fits.

@@ -81,6 +81,53 @@ final class RunningServers {
 
     private(set) var servers: [Server] = []
 
+    /// A server an agent started for the project (a dev server Claude Code ran in the
+    /// background): under the agent's own process, not a terminal's, so nothing showed it was
+    /// running or on which port (the owner, 2026-12-08). Shown above the composer, with Stop.
+    struct AgentServer: Equatable {
+        let trackKey: String
+        let project: String
+        /// The agent's process it runs under.
+        let agentPID: pid_t
+        let pid: pid_t
+        let program: String
+        /// What it runs, as its arguments say ("python3 -m http.server 8765").
+        let command: String
+        let ports: [Int]
+        var address: String { "localhost:\(ports[0])" }
+    }
+
+    private(set) var agentServers: [AgentServer] = []
+    /// The kernel says when each agent server exits (no terminal tells, and no timer looks).
+    private var exitWatches: [pid_t: DispatchSourceProcess] = [:]
+
+    func agentServers(inProject project: URL, trackKey: String) -> [AgentServer] {
+        let path = project.standardizedFileURL.path
+        return agentServers.filter { $0.project == path && $0.trackKey == trackKey }
+    }
+
+    /// An agent ran something (a command started or ended): look as a terminal change does.
+    func agentRan() { terminalsChanged() }
+
+    /// Stops an agent's server: SIGTERM, as ^C would; its exit is seen and it leaves the list.
+    func stop(_ server: AgentServer) {
+        kill(server.pid, SIGTERM)
+    }
+
+    private func watchExits(of next: [AgentServer]) {
+        let pids = Set(next.map(\.pid))
+        for (pid, source) in exitWatches where !pids.contains(pid) {
+            source.cancel()
+            exitWatches[pid] = nil
+        }
+        for pid in pids where exitWatches[pid] == nil {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+            source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.scan() } }
+            source.resume()
+            exitWatches[pid] = source
+        }
+    }
+
     /// A server that stopped while its tab stayed open and out of sight: the activity list says
     /// so, with the last line it printed, until dismissed or it serves again.
     struct Stopped: Equatable {
@@ -139,14 +186,32 @@ final class RunningServers {
     /// Looks now: the kernel off the main thread, the screens on it.
     func scan(completion: (@MainActor @Sendable () -> Void)? = nil) {
         var shells: [(session: UUID, project: String, shell: pid_t)] = []
+        var agents: [(trackKey: String, project: String, pid: pid_t)] = []
         for context in ProjectContextRegistry.openContexts() {
             for session in context.terminals.everySession() {
                 guard let shell = session.viewController.shellProcessID else { continue }
                 shells.append((session.id, context.projectRoot.standardizedFileURL.path, shell))
             }
+            for (trackKey, runner) in context.runnerManager.existingRunners {
+                guard let pid = (runner as? ACPHarness)?.agentProcessID else { continue }
+                agents.append((trackKey, context.projectRoot.standardizedFileURL.path, pid))
+            }
         }
         DispatchQueue.global(qos: .utility).async {
             let parents = ListeningPorts.parents()
+            var foundForAgents: [AgentServer] = []
+            for agent in agents {
+                for pid in ListeningPorts.descendants(of: agent.pid, parents: parents) {
+                    let ports = ListeningPorts.tcp(of: pid).filter { !Self.ignoredPorts.contains($0) }
+                    guard !ports.isEmpty else { continue }
+                    let arguments = ForegroundProgram.arguments(of: pid)
+                    let program = ForegroundProgram.name(arguments: arguments) ?? "process \(pid)"
+                    guard !Self.isAgentsOwn(program: program, arguments: arguments) else { continue }
+                    let command = ([arguments.first.map { ($0 as NSString).lastPathComponent }].compactMap { $0 } + arguments.dropFirst()).joined(separator: " ")
+                    foundForAgents.append(AgentServer(trackKey: agent.trackKey, project: agent.project, agentPID: agent.pid, pid: pid, program: program,
+                                                      command: command.isEmpty ? program : command, ports: ports))
+                }
+            }
             var found: [(session: UUID, project: String, pid: pid_t, program: String, ports: [Int])] = []
             for shell in shells {
                 for pid in ListeningPorts.descendants(of: shell.shell, parents: parents) {
@@ -170,8 +235,10 @@ final class RunningServers {
                         return Server(session: entry.session, project: entry.project, pid: entry.pid, program: entry.program, ports: ports, url: url)
                     }
                     self.noteStopped(previous: self.servers, next: next)
-                    if next != self.servers {
+                    self.watchExits(of: foundForAgents)
+                    if next != self.servers || foundForAgents != self.agentServers {
                         self.servers = next
+                        self.agentServers = foundForAgents
                         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
                     }
                     completion?()

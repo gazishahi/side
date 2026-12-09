@@ -178,4 +178,51 @@ final class WorkGroupViewTests: XCTestCase {
         // The chevron image and the title text field are parts of the one element, not siblings.
         XCTAssertTrue(header.views.allSatisfy { !$0.isAccessibilityElement() })
     }
+
+    /// An opened group's commands are as wide as the group: a card in it had no width of its
+    /// own, its command (a wrapping label) gave way to nothing, and each line read "Ran >" with
+    /// a failure's output one character wide (the owner, 2026-12-08).
+    func testAnOpenedGroupsCommandsTakeItsWidth() {
+        let group = WorkGroupView(startedAt: Date())
+        let ran = CommandProposalView(agentCommand: AgentCommandPresentation(command: "ls -la", output: "total 0", state: .finished(exitCode: 0)))
+        let failed = CommandProposalView(agentCommand: AgentCommandPresentation(command: "ls /nonexistent", output: "ls: /nonexistent: No such file or directory", state: .failed(exitCode: 1)))
+        group.addLine(ran, isStep: true, at: Date())
+        group.addLine(failed, isStep: true, at: Date())
+        group.widthAnchor.constraint(equalToConstant: 600).isActive = true
+        group.setExpandedWithoutAnimation(true)
+        group.layoutSubtreeIfNeeded()
+        for card in [ran, failed] {
+            XCTAssertGreaterThanOrEqual(card.frame.width, 560, "\(card.commandLineForTesting): \(card.frame.width) pt")
+        }
+    }
+
+    /// Opening a long turn's group was slow (the owner, 2026-12-08: 512 ms for 130 commands):
+    /// every card built its output's text view, though a card that ran opens folded. The view is
+    /// built when the output is first shown.
+    func testAFoldedCommandBuildsNoOutputView() {
+        let card = CommandProposalView(agentCommand: AgentCommandPresentation(command: "cat big.txt", output: String(repeating: "line\n", count: 300), state: .finished(exitCode: 0)))
+        XCTAssertFalse(card.outputViewBuiltForTesting)
+        XCTAssertEqual(card.outputToggleForTesting, "Show Output (300 lines)")
+        card.toggleOutputForTesting()
+        XCTAssertTrue(card.outputViewBuiltForTesting)
+        XCTAssertTrue(card.outputShownForTesting)
+        let failed = CommandProposalView(agentCommand: AgentCommandPresentation(command: "false", output: "oops", state: .failed(exitCode: 1)))
+        XCTAssertTrue(failed.outputShownForTesting, "a failure opens its output")
+    }
+
+    /// A command started in the background says so, not "Ran"; the strip above the composer
+    /// lists what the agent left serving, with Open and Stop, above any queued message.
+    func testABackgroundCommandAndTheServerItLeftRunning() {
+        var command = AgentCommandPresentation(command: "python3 -m http.server 8765", state: .finished(exitCode: nil))
+        command.runsInBackground = true
+        XCTAssertEqual(CommandProposalView(agentCommand: command).agentStatusForTesting, "In background")
+        let strip = MessageQueueStrip()
+        strip.show(servers: [])
+        XCTAssertTrue(strip.isHidden)
+        let server = RunningServers.AgentServer(trackKey: "", project: "/p", agentPID: 1, pid: 2, program: "http.server", command: "python3 -m http.server 8765", ports: [8765])
+        strip.show(servers: [server])
+        XCTAssertFalse(strip.isHidden)
+        XCTAssertEqual(strip.linesForTesting, ["python3 -m http.server 8765localhost:8765"])
+        XCTAssertEqual(strip.accessibilityLabel(), "1 server the agent started")
+    }
 }

@@ -59,12 +59,17 @@ public final class ACPHarness: Harness {
     private var observers: [UUID: (AgentRunEvent) -> Void] = [:]
     private var hasUnseenCompletion = false
     private var connection: ACPConnection?
+    /// The agent's process: the servers it starts for the project run under it (RunningServers).
+    public var agentProcessID: pid_t? { connection?.processID }
     private var sessionId: String?
     private var streamingIndex: Int?
     /// The line saying the agent is retrying its provider, updated in place; one per turn.
     private var retryIndex: Int?
     private var thinkingIndex: Int?
     private var toolEntryIndex: [String: Int] = [:]
+    /// Subagents by their Agent tool call's id, and their steps' places by the steps' ids.
+    private var subagentEntryIndex: [String: Int] = [:]
+    private var subagentStepIndex: [String: Int] = [:]
     /// Command cards whose output changed since the last redraw.
     private var pendingCommandRedraws: Set<Int> = []
     /// Permission cards waiting for an answer: entry id → the agent's request, and the files its
@@ -277,6 +282,7 @@ public final class ACPHarness: Harness {
             case .question(let q) where q.outcome == nil: break
             case .proposal(let p) where p.resolution == nil: break
             case .agentCommand(let c) where c.isRunning: break
+            case .subagent(let s) where s.isRunning: break
             default:
                 if let record = OutsideSessionLog.record(for: entry) { records.append(record) }
                 if let handle = entry.sourceTurnId, let cursor = cursors[handle] { records.append(.init(kind: .cursor, text: cursor)) }
@@ -871,9 +877,11 @@ public final class ACPHarness: Harness {
             availableCommands = Self.commands(update["availableCommands"])
         case "agent_message_chunk":
             guard let text = Self.text(update["content"]) else { return }
-            // Claude Code with Remote Control on says so as each session opens, outside any turn:
-            // the session's state, shown in its popover, not a reply (the owner, 2026-12-07).
-            if !phase.isBusy, streamingIndex == nil, text.hasPrefix("Remote Control connected") {
+            // Claude Code with Remote Control on says so as each session opens: the session's
+            // state, shown in its popover, not a reply (the owner, 2026-12-07). One chunk of
+            // Markdown with no message id ("> **Remote Control connected:** …"), which can land
+            // after the first message went out, in its turn (claude-agent-acp 0.114.0).
+            if update["messageId"] == nil, Self.isRemoteControlNotice(text) {
                 remoteControl = true
                 notify(.phaseChanged)
                 return
@@ -913,6 +921,8 @@ public final class ACPHarness: Harness {
                 thinkingIndex = append(.thinking(text))
             }
         case "tool_call":
+            // A subagent's step is its own, and leaves the reply streaming alone.
+            if handleSubagentUpdate(update, isNew: true) { return }
             streamingIndex = nil
             thinkingIndex = nil
             let id = update["toolCallId"] as? String ?? UUID().uuidString
@@ -931,6 +941,7 @@ public final class ACPHarness: Harness {
             }
             if phase == .streaming { setPhase(.runningTools) }
         case "tool_call_update":
+            if handleSubagentUpdate(update, isNew: false) { return }
             let id = update["toolCallId"] as? String ?? ""
             noteToolCall(id: id, update)
             if update["status"] as? String == "completed" { markTouched(byToolCall: id) }
@@ -1284,6 +1295,8 @@ public final class ACPHarness: Harness {
     private func clearEntries() {
         entries.removeAll()
         toolEntryIndex.removeAll()
+        subagentEntryIndex.removeAll()
+        subagentStepIndex.removeAll()
         streamingIndex = nil
         thinkingIndex = nil
         retryIndex = nil
@@ -1425,6 +1438,8 @@ public final class ACPHarness: Harness {
         bases.removeAll()
         toolCalls.removeAll()
         toolEntryIndex.removeAll()
+        subagentEntryIndex.removeAll()
+        subagentStepIndex.removeAll()
         turnTouched = []
         persistNewEntries()
         notify(.phaseChanged)
@@ -1999,6 +2014,7 @@ public final class ACPHarness: Harness {
     /// result as text content, which stands in for the output when the call completes.
     static func apply(_ update: [String: Any], to command: inout AgentCommandPresentation) {
         let meta = update["_meta"] as? [String: Any] ?? [:]
+        if (update["rawInput"] as? [String: Any])?["run_in_background"] as? Bool == true { command.runsInBackground = true }
         var streamed = false
         if let delta = (meta["terminal_output_delta"] as? [String: Any])?["data"] as? String {
             command.appendOutput(delta)
@@ -2012,11 +2028,20 @@ public final class ACPHarness: Harness {
         let exit = meta["terminal_exit"] as? [String: Any]
         if let exit { exitCode = (exit["exit_code"] as? NSNumber)?.intValue }
         let status = update["status"] as? String
-        if !streamed, status == "completed" || status == "failed", command.output.isEmpty {
-            let text = (update["content"] as? [[String: Any]] ?? []).compactMap { item -> String? in
+        // Started in the background, its output is only where it went ("Command running in
+        // background with ID: …"): not what it printed.
+        if !streamed, status == "completed" || status == "failed", command.output.isEmpty, !command.runsInBackground {
+            // Claude Code's output plain in rawOutput, and as Markdown (a fenced block) in content.
+            var text = update["rawOutput"] as? String ?? (update["content"] as? [[String: Any]] ?? []).compactMap { item -> String? in
                 guard item["type"] as? String == "content" else { return nil }
-                return Self.text(item["content"])
+                return Self.text(item["content"]).map(Self.unfenced)
             }.joined(separator: "\n")
+            // A failure's output leads with "Exit code N" (claude-agent-acp 0.114.0): the card says it.
+            let firstLine = text.prefix { $0 != "\n" }
+            if exitCode == nil, firstLine.hasPrefix("Exit code "), let code = Int(firstLine.dropFirst(10)) {
+                exitCode = code
+                text = String(text.dropFirst(firstLine.count + 1))
+            }
             if !text.isEmpty { command.replaceOutput(text) }
         }
         if status == "failed" || (exitCode ?? 0) != 0 || (exit != nil && exitCode == nil && exit?["signal"] is String) {
@@ -2024,6 +2049,20 @@ public final class ACPHarness: Harness {
         } else if status == "completed" || exit != nil {
             command.state = .finished(exitCode: exitCode)
         }
+    }
+
+    /// Text inside one Markdown fence (```console … ```), without it; any other text as it is.
+    static func unfenced(_ text: String) -> String {
+        var lines = text.trimmingCharacters(in: .newlines).components(separatedBy: "\n")
+        guard lines.count >= 2, lines[0].hasPrefix("```"), lines[lines.count - 1] == "```" else { return text }
+        lines.removeFirst()
+        lines.removeLast()
+        return lines.joined(separator: "\n")
+    }
+
+    /// Claude Code's Remote Control notice, its Markdown (quote, bold) set aside.
+    static func isRemoteControlNotice(_ text: String) -> Bool {
+        text.drop { $0.isWhitespace || $0 == ">" || $0 == "*" }.hasPrefix("Remote Control connected")
     }
 
     /// The command a tool call runs, from its raw input: a string, or an argument list whose
@@ -2053,9 +2092,113 @@ public final class ACPHarness: Harness {
     /// A turn that ends with commands still reported running: the agent won't report them now.
     private func settleRunningCommands() {
         for index in entries.indices {
-            guard case .agentCommand(var command) = entries[index].kind, command.isRunning else { continue }
-            command.state = .stopped
-            replace(index, .agentCommand(command))
+            switch entries[index].kind {
+            case .agentCommand(var command) where command.isRunning:
+                command.state = .stopped
+                replace(index, .agentCommand(command))
+            case .subagent(var subagent) where subagent.isRunning:
+                subagent.state = .stopped
+                subagent.steps = subagent.steps.map { step in
+                    guard case .command(var command) = step, command.isRunning else { return step }
+                    command.state = .stopped
+                    return .command(command)
+                }
+                replace(index, .subagent(subagent))
+            default: continue
+            }
+        }
+    }
+
+    // MARK: Subagents
+
+    /// A subagent's own tool call (Claude Code's Agent), or a step of one (a tool call whose
+    /// `parentToolUseId` names it), or its report (SubagentHandback): kept on its entry. False
+    /// for anything else, which is the agent's own.
+    private func handleSubagentUpdate(_ update: [String: Any], isNew: Bool) -> Bool {
+        let id = update["toolCallId"] as? String ?? ""
+        let claude = (update["_meta"] as? [String: Any])?["claudeCode"] as? [String: Any]
+        let toolName = claude?["toolName"] as? String
+        if let index = subagentEntryIndex[id], case .subagent(var subagent) = entries[index].kind {
+            Self.apply(update, claude: claude, to: &subagent)
+            replace(index, .subagent(subagent))
+            return true
+        }
+        if isNew, toolName == "Agent" || toolName == "Task" {
+            streamingIndex = nil
+            thinkingIndex = nil
+            var subagent = SubagentPresentation(title: "")
+            Self.apply(update, claude: claude, to: &subagent)
+            subagentEntryIndex[id] = append(.subagent(subagent))
+            return true
+        }
+        guard let parent = claude?["parentToolUseId"] as? String, let index = subagentEntryIndex[parent],
+              case .subagent(var subagent) = entries[index].kind else { return false }
+        noteToolCall(id: id, update)
+        if update["status"] as? String == "completed" { markTouched(byToolCall: id) }
+        let input = update["rawInput"] as? [String: Any]
+        if toolName == "SubagentHandback" {
+            if let message = input?["message"] as? String, !message.isEmpty { subagent.report = message }
+            if update["status"] as? String == "completed", subagent.isRunning { subagent.state = .finished }
+            replace(index, .subagent(subagent))
+            return true
+        }
+        let title = update["title"] as? String
+        if let step = subagentStepIndex[id], subagent.steps.indices.contains(step) {
+            switch subagent.steps[step] {
+            case .command(var command):
+                if let line = Self.commandLine(input) { command.command = line }
+                Self.apply(update, to: &command)
+                subagent.steps[step] = .command(command)
+            case .tool(var tool):
+                if let title { tool.title = title }
+                if update["kind"] != nil { tool.kind = Self.toolKind(update["kind"]) }
+                let locations = toolLocations(update)
+                if !locations.isEmpty { tool.locations = locations }
+                if let status = (update["status"] as? String).flatMap(AgentToolPresentation.Status.init(rawValue:)) { tool.status = status }
+                if tool.isFinished, update["content"] != nil || tool.result.isEmpty { tool.result = Self.resultSummary(update["content"]) }
+                subagent.steps[step] = .tool(tool)
+            }
+        } else if update["kind"] as? String == "execute" {
+            var command = AgentCommandPresentation(command: Self.commandLine(input) ?? title ?? "Command")
+            Self.apply(update, to: &command)
+            subagentStepIndex[id] = subagent.steps.count
+            subagent.steps.append(.command(command))
+        } else {
+            var tool = AgentToolPresentation(kind: Self.toolKind(update["kind"]), title: title ?? "Working", locations: toolLocations(update), diffs: toolDiffs(update))
+            if let status = (update["status"] as? String).flatMap(AgentToolPresentation.Status.init(rawValue:)) { tool.status = status }
+            if tool.isFinished { tool.result = Self.resultSummary(update["content"]) }
+            subagentStepIndex[id] = subagent.steps.count
+            subagent.steps.append(.tool(tool))
+        }
+        replace(index, .subagent(subagent))
+        return true
+    }
+
+    /// The Agent call's own updates: its task, prompt and type as they arrive, and how it ended.
+    /// Claude Code launches a subagent asynchronously and reports the call completed at once
+    /// (`toolResponse.isAsync`): it's running until it hands back.
+    static func apply(_ update: [String: Any], claude: [String: Any]?, to subagent: inout SubagentPresentation) {
+        let input = update["rawInput"] as? [String: Any]
+        if let description = input?["description"] as? String, !description.isEmpty {
+            subagent.title = description
+        } else if let title = update["title"] as? String, title != "Task", title != "Agent" {
+            subagent.title = title
+        }
+        if let prompt = input?["prompt"] as? String { subagent.prompt = prompt }
+        if let type = input?["subagent_type"] as? String { subagent.agentType = type }
+        // Said in an update of its own, before the one saying "completed" (claude-agent-acp 0.114.0).
+        if (claude?["toolResponse"] as? [String: Any])?["isAsync"] as? Bool == true { subagent.isAsync = true }
+        switch update["status"] as? String {
+        case "failed":
+            subagent.state = .failed
+        case "completed":
+            guard !subagent.isAsync else { break }
+            subagent.state = .finished
+            if subagent.report.isEmpty {
+                let raw = update["rawOutput"]
+                subagent.report = (raw as? String) ?? (raw as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            }
+        default: break
         }
     }
 

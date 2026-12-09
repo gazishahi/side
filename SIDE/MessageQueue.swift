@@ -63,9 +63,15 @@ struct MessageQueue {
     }
 }
 
-/// The queue above the composer: each message on a line with Send Now, Edit and Remove, and,
-/// while paused, a line saying so with Resume.
+/// What waits above the composer: the servers the agent started (each with Open and Stop), then
+/// the queue, each message on a line with Send Now, Edit and Remove, and, while paused, a line
+/// saying so with Resume.
 final class MessageQueueStrip: NSView {
+    var onOpenServer: ((RunningServers.AgentServer) -> Void)?
+    var onStopServer: ((RunningServers.AgentServer) -> Void)?
+    private var servers: [RunningServers.AgentServer] = []
+    private var queue = MessageQueue()
+
     var onSendNow: ((UUID) -> Void)?
     var onEdit: ((UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
@@ -95,10 +101,30 @@ final class MessageQueueStrip: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func show(_ queue: MessageQueue) {
+    func show(_ queue: MessageQueue) { show(queue, servers: servers) }
+
+    func show(servers: [RunningServers.AgentServer]) { show(queue, servers: servers) }
+
+    func show(_ queue: MessageQueue, servers: [RunningServers.AgentServer]) {
+        self.queue = queue
+        self.servers = servers
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        isHidden = queue.isEmpty
-        guard !queue.isEmpty else { return }
+        isHidden = queue.isEmpty && servers.isEmpty
+        for server in servers {
+            let dot = Self.symbol("circle.fill")
+            dot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 7, weight: .regular)
+            dot.contentTintColor = DS.Color.statusVerified
+            let text = Self.label(server.command, color: .labelColor, font: DS.Text.code(12, weight: .regular))
+            text.lineBreakMode = .byTruncatingMiddle
+            text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            text.toolTip = server.command
+            let address = Self.label(server.address, color: .secondaryLabelColor, font: DS.Text.caption(.medium))
+            address.setContentCompressionResistancePriority(.required, for: .horizontal)
+            addRow([dot, text, address, NSView(),
+                    Self.button("Open", symbol: "safari", label: "Open \(server.address) in the browser") { [weak self] in self?.onOpenServer?(server) },
+                    Self.button("Stop", symbol: "stop.fill", label: "Stop \(server.program)") { [weak self] in self?.onStopServer?(server) }])
+        }
+        guard !queue.isEmpty else { return finishAccessibility() }
         if queue.isPaused {
             let note = Self.label("Paused after the turn stopped", color: .secondaryLabelColor, font: DS.Text.caption(.medium))
             addRow([Self.symbol("pause.circle"), note, NSView(), Self.button("Resume", symbol: "play.fill", label: "Resume sending the queue") { [weak self] in self?.onResume?() }])
@@ -117,9 +143,16 @@ final class MessageQueueStrip: NSView {
         if queue.items.count > Self.shownItems {
             addRow([Self.label("+\(queue.items.count - Self.shownItems) more", color: .tertiaryLabelColor, font: DS.Text.caption())])
         }
+        finishAccessibility()
+    }
+
+    private func finishAccessibility() {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("\(queue.items.count) queued message\(queue.items.count == 1 ? "" : "s")\(queue.isPaused ? ", paused" : "")")
+        var parts: [String] = []
+        if !servers.isEmpty { parts.append("\(servers.count) server\(servers.count == 1 ? "" : "s") the agent started") }
+        if !queue.isEmpty { parts.append("\(queue.items.count) queued message\(queue.items.count == 1 ? "" : "s")\(queue.isPaused ? ", paused" : "")") }
+        setAccessibilityLabel(parts.joined(separator: ", "))
     }
 
     /// The strip's lines, for tests: "paused", then each message.
