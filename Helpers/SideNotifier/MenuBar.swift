@@ -170,15 +170,13 @@ final class MenuBar: NSObject, NSMenuDelegate, UNUserNotificationCenterDelegate 
         return "Side: " + counts.joined(separator: ", ")
     }
 
-    /// A terminal's glyph, and what's going on: a turning arc while working, a dot when something
+    /// Side's mark, and what's going on: a turning arc while working, a dot when something
     /// needs you, "!" when something failed, nothing when all have finished. A template image.
     static func icon(_ state: BackgroundSessions.State?, angle: CGFloat) -> NSImage {
         let size = NSSize(width: 20, height: 16)
         let image = NSImage(size: size, flipped: false) { _ in
-            let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-            if let glyph = NSImage(systemSymbolName: "apple.terminal", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-                glyph.draw(in: NSRect(x: 0, y: (size.height - glyph.size.height) / 2, width: glyph.size.width, height: glyph.size.height))
-            }
+            NSColor.black.set()
+            mark(in: NSRect(x: 0.5, y: 1.5, width: 13, height: 13)).fill()
             let badge = NSRect(x: size.width - 7, y: 0, width: 7, height: 7)
             // A clear ring around the badge, so it doesn't run into the glyph.
             if state != nil, state != .finished {
@@ -208,6 +206,28 @@ final class MenuBar: NSObject, NSMenuDelegate, UNUserNotificationCenterDelegate 
         }
         image.isTemplate = true
         return image
+    }
+
+    /// Side's mark as AppIcon.icon/Assets/side-mark-1024.svg draws it: two right triangles facing
+    /// each other across a diagonal gap, scaled into `rect`. Each triangle's corners are given in
+    /// the SVG's 1024 grid (where the mark spans 192...832, y growing down) with their rounding.
+    static func mark(in rect: NSRect) -> NSBezierPath {
+        let corners: [(x: CGFloat, y: CGFloat, radius: CGFloat)] = [(192, 192, 64), (775.43, 192, 16), (192, 775.43, 16)]
+        let path = NSBezierPath()
+        for turned in [false, true] { // the second half is the first turned 180°
+            let points = corners.map { corner -> (point: NSPoint, radius: CGFloat) in
+                let x = turned ? 1024 - corner.x : corner.x, y = turned ? 1024 - corner.y : corner.y
+                return (NSPoint(x: rect.minX + (x - 192) / 640 * rect.width, y: rect.maxY - (y - 192) / 640 * rect.height),
+                        corner.radius / 640 * rect.width)
+            }
+            path.move(to: NSPoint(x: (points[0].point.x + points[1].point.x) / 2, y: (points[0].point.y + points[1].point.y) / 2))
+            for i in 0..<3 {
+                let corner = points[(i + 1) % 3]
+                path.appendArc(from: corner.point, to: points[(i + 2) % 3].point, radius: corner.radius)
+            }
+            path.close()
+        }
+        return path
     }
 
     // MARK: - The menu
