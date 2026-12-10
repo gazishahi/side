@@ -169,6 +169,7 @@ final class AgentNowView: NSView {
             let text = Self.wrapping(item.content, color: color, font: DS.Text.body(weight), lines: 3)
             let row = Self.row([mark, text], spacing: DS.Spacing.m, alignment: .top)
             row.setAccessibilityElement(true)
+            row.setAccessibilityRole(.staticText)
             row.setAccessibilityLabel("\(item.content), \(item.status == .completed ? "done" : item.status == .inProgress ? "in progress" : "to do")")
             views.append(row)
         }
@@ -200,6 +201,7 @@ final class AgentNowView: NSView {
             text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let row = Self.row([dot, text], spacing: DS.Spacing.m)
             row.setAccessibilityElement(true)
+            row.setAccessibilityRole(.staticText)
             row.setAccessibilityLabel("Subagent \(name), running")
             views.append(row)
         }
@@ -538,6 +540,7 @@ final class AgentOutlineView: NSView {
         let row = AgentNowView.row([text, rule], spacing: DS.Spacing.s)
         row.edgeInsets = NSEdgeInsets(top: DS.Spacing.s, left: DS.Spacing.s, bottom: DS.Spacing.s, right: 0)
         row.setAccessibilityElement(true)
+        row.setAccessibilityRole(.staticText)
         row.setAccessibilityLabel("The conversation was compacted here")
         return row
     }

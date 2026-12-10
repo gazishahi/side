@@ -469,6 +469,12 @@ for line in sys.stdin:
         let rebuilds = now.rebuildsForTesting
         now.show(content)
         XCTAssertEqual(now.rebuildsForTesting, rebuilds, "the same content: nothing redrawn")
+        // VoiceOver says what each row is: a row with no role read as "unknown" (2026-12-09).
+        func unroled(_ view: NSView) -> [String] {
+            let own = view.isAccessibilityElement() && (view.accessibilityRole() ?? .unknown) == .unknown ? [view.accessibilityLabel() ?? "?"] : []
+            return own + view.subviews.flatMap(unroled)
+        }
+        XCTAssertEqual(unroled(now), [])
         XCTAssertEqual(AgentNowView.elapsed(since: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 134)), "2m 14s")
     }
 
@@ -494,6 +500,11 @@ for line in sys.stdin:
             compaction
             message 7 failed Why did the tests fail?
             """)
+        func unroled(_ view: NSView) -> [String] {
+            let own = view.isAccessibilityElement() && (view.accessibilityRole() ?? .unknown) == .unknown ? [view.accessibilityLabel() ?? "?"] : []
+            return own + view.subviews.flatMap(unroled)
+        }
+        XCTAssertEqual(unroled(outline), [], "every row says what it is")
         outline.clickChangeForTesting(message: 0)
         XCTAssertEqual(opened, checkpoint)
         let rebuilds = outline.rebuildsForTesting
