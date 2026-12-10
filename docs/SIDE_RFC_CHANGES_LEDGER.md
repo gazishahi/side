@@ -1,0 +1,189 @@
+# Changes, rebuilt: the record of work
+
+Status: agreed (2026-12-09: the owner took every decision below, the layout after trying the
+prototype in `prototypes/changes-ledger/`; phase 1 in progress). Replaces the
+"Changes, rebuilt as review" section of `SIDE_RFC_SESSIONS.md` and its phase 4. Decision record:
+`docs/adr/0004-changes-records-work.md`.
+
+## Why
+
+The owner almost never opens Changes (2026-12-08). Reading the stage against how work happens
+in this repository says why:
+
+- **It waits for a ritual nobody performs.** The review queue (`ReviewQueue.swift`) holds a
+  checkout's *uncommitted* hunks, grouped by author, to approve and then commit. Agents commit
+  their own work. In the nine days to 2026-12-09 this repository took 71 commits, all on `main`,
+  all made by agents from a shell command. When a session finishes there is nothing in the
+  queue; the stage says nothing changed, or shows one flat diff against the upstream.
+- **It is three designs in one view.** `ReviewWorkspaceViewController.swift` (2,082 lines) holds
+  the track era (intent, checkpoint timeline, Promote, Publish, verification, sibling overlap),
+  the sessions era (the queue, approvals, Ask for Changes) and the plain-folder history.
+- **Its jobs moved.** An agent's edits are diff cards in Agent, with a changes pill; the agent's
+  account of its work is in the conversation; what needs you is in the activity pill.
+- **Its unit is the hunk.** One change here is typically 100–1,100 lines over 3–18 files. Nobody
+  reads that hunk by hunk, several times a day, across sessions.
+- **The field has the same panel.** T3 Code, Orca, Antigravity and Grok Build all show a diff by
+  turn, uncommitted or branch, with line comments back and commit or PR
+  (`SIDE_RESEARCH_AGENT_LANDSCAPE_2026-12.md`). It is table stakes, and it is the panel described
+  above.
+
+The question a person has is no longer "do I accept these lines?". It is: **what happened to my
+project, and can I stand behind it?**
+
+## Thesis
+
+**Changes is the record of work: every change made to the project, by any session, with what was
+asked, what the agent says it did, what was run to check it, and what it touched. It reads at
+three depths, so attention goes where the risk is, and any change can be questioned or undone.**
+
+It records; it doesn't gate. Nothing waits in Changes for approval.
+
+## What the prototype's data showed
+
+`prototypes/changes-ledger/build.py` builds the ledger for this repository from Claude Code's
+transcripts and git (nine days, three sessions, 129 requests, 71 commits):
+
+1. **A request is not a change.** Work runs "do it", "now fix this", "yes, commit" over several
+   requests: one request per change gave 74 entries titled "Yes" and "Try now", with the tests in
+   one entry and the commit in another. Grouped from one commit to the next there are 56, each
+   with a real title (the commit's) and its evidence in one place.
+2. **Edit events miss most edits.** One session made 1,608 shell calls and 86 Edit or Write
+   calls. What a change touched has to come from git (its commits, or a snapshot), not from
+   edit events.
+3. **Commits can be tied to sessions without the agent's help.** A commit's output seldom names
+   it (`-q`, scripts). All 71 commits were matched to a session by one rule: the commit was made
+   while that session's `git commit` command was running.
+4. **Evidence is there to read.** 50 of 56 changes ran tests after their last edit; 2 ran
+   nothing; 1 was edited after its last test run.
+5. **Risk flags need calibrating.** Flagging the project file and `scripts/` marked 10 of the
+   latest 14 changes; a list nobody trusts. Narrowed to dependencies, entitlements, CI, release
+   scripts and size, 6 of 14, still too many to be a signal.
+
+## The model
+
+- **Change:** one session's work in one checkout from one commit to the next. What follows its
+  last commit is the change **in progress**. It has:
+  - **requests:** what was asked, in order;
+  - **account:** what the agent says it did: its commit message, else its last reply;
+  - **evidence:** the commands run that check work (tests, builds, checks), each with whether it
+    succeeded and when, and whether edits followed it;
+  - **footprint:** the files it touched, by area, with lines added and removed;
+  - **content:** its commits, or for work in progress the difference between two snapshots;
+  - **state:** in progress, committed, pushed; and whether you have seen it, and marked it
+    understood.
+- **Work nobody's session explains** (a commit from another tool, your own commit) is a change
+  too, with the commit's author and no requests or evidence. The ledger is complete or it is not
+  a record.
+- **Evidence says only what happened:** "tests ran 4 times; the last succeeded at 14:02, after
+  the last edit". Never "correct" or "verified".
+
+### Where it comes from
+
+| Part | Source | Have it? |
+|---|---|---|
+| Session, requests | hooks (`UserPromptSubmit`), Side's own Agent sessions | yes (`HookInbox`, `AgentSessionStore`) |
+| Commands and their outcome | hooks (`PostToolUse`, `PostToolUseFailure` on Bash) | yes (`ChangeLedgerStore`) |
+| Commits of a change | `git log` + the time the session's `git commit` ran | yes (`ChangeLedger.build`) |
+| Account | commit message; else the turn's last reply (`Stop`, or the transcript it names) | new; the `Stop` field is not checked yet |
+| Content in progress | a snapshot at each turn's start and end | plain folders only (`ShadowHistory`); new for repositories |
+| Who wrote a line | `Attribution` | yes |
+| Pushed | `git branch -r --contains` | trivial |
+
+The record is kept per checkout beside the attribution (`<git dir>/side/changes.jsonl`; a plain
+folder's in Application Support), never in the project's files. Side reads hooks, not
+transcripts; the prototype reads transcripts only because it looks backwards.
+
+## The stage
+
+Three depths, the same for every change:
+
+1. **Glance** (a line): when, the title, the evidence in two words, its size, a flag if one.
+2. **Brief** (a page): asked, what it says it did, evidence, footprint. Enough to decide whether
+   to read further. No diff.
+3. **Read:** the diff, in the real editor (`DiffDocumentView`), flagged files first, moved and
+   mechanical changes folded. Comment on lines; the comment goes to the session.
+
+Actions on a change: **Ask** (a reply to its session, or a new session given the change as
+context when that one is gone), **Undo** (revert its commits, or restore its snapshot; refused
+when later work touches the same lines, saying which, as `ShadowHistory` does today),
+**Mark understood**. An uncommitted change adds **Commit** with the account as the message.
+
+Above the list, one line for the checkout: "4 changes not on origin/main · Push · Open Pull
+Request".
+
+The layout is the prototype's question. Three were built, on real data:
+
+- **A, Ledger:** every change in time order, by day, a "seen up to here" line; a row opens its
+  brief in place.
+- **B, Reader:** a list beside a page; j and k move through changes.
+- **C, Digest:** "since you last looked": a sentence of totals, the changes that deserve a look
+  with the reason, the routine ones folded.
+
+Chosen (2026-12-09): **A's list with C's opening sentence above it, and B's page taking the
+canvas when a change opens** (one task owns the canvas; a permanent list beside the page is the
+rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (finding 5).
+
+## What goes, and where
+
+| Today | Becomes |
+|---|---|
+| Review queue by author, hunk approval, Commit Approved, viewed checkmarks | Removed (`ReviewQueue`, `ReviewQueueRail`, `ReviewViewedStore`, approvals). Seen and understood are per change. |
+| Checkpoint timeline, range selection | Removed. A checkpoint is a commit; it shows inside its change. |
+| Summary card: intent, verification line, sibling overlap | Removed. Evidence replaces verification; overlap becomes a flag on a change ("also touched by another session's change in progress"). |
+| Promote (merge a track into its base), restack | Moves to Branches, where the checkout and its base are. |
+| Publish (push, pull request) | The one line above the list. |
+| Ask for Changes, comments on lines, `read_review` | Kept: Ask, and comments in Read. |
+| `request_review` | Kept: marks the session's change in progress "asks for a look" and puts it first. |
+| Plain-folder history, Mark Reviewed, Undo a Turn | The same ledger: Mark Reviewed is "seen"; Undo a Turn is Undo on a change. |
+| `DiffDocumentView`, `Attribution`, `ShadowHistory`, `ReviewGit` | Unchanged foundations. |
+
+## Phases
+
+1. **The record.** `ChangeLedger`: a pure model built from hook events and git (requests,
+   commands, the commit rule, snapshots), kept per checkout, tested without a window. Includes
+   keeping the hook events it needs and snapshots in repositories. No UI.
+   *Built 2026-12-09 (first slice):* `ChangeLedger.swift`: `LedgerEvent` (a request, a command
+   and how it ended, an edit, a turn's end, from Claude Code's hooks), kept per checkout in
+   `<git dir>/side/changes.jsonl` by `ChangeLedgerStore`, fed from `HookInbox`; `ChangeLedger.build`
+   groups them into changes with the commit rule (the command's `duration_ms` gives its window;
+   a failed command arrives as `PostToolUseFailure`, both checked against Claude Code 2.1.339),
+   evidence and a literal verdict. Not yet: snapshots in repositories (a change in progress has
+   only the files edits were seen in), the footprint read from commits, Side's own Agent
+   sessions and other agents as sources, the account (whether `Stop` carries the last reply is
+   unchecked), and trimming an old ledger.
+2. **The stage.** The list and the page on the record; Read on `DiffDocumentView`. The old stage
+   stays reachable behind a default until phase 4.
+3. **Acting on a change.** Ask, Undo with its refusal, Mark understood, Commit for work in
+   progress, the push and pull request line. Promote moves to Branches.
+4. **Removal.** The queue, approvals, the timeline, the summary card, their tests and UI checks.
+5. **Attention.** Flags calibrated on real projects; "since you last looked" in the activity
+   pill; then C's digest if the flags hold up.
+6. **Later:** explain it back (you explain a change, the agent corrects you); a summary by your
+   own agent on demand.
+
+## Risks
+
+- **False comfort.** "Tested" on a change whose tests don't cover it reads as safe. The wording
+  stays literal, the commands are one click away, and no green tick stands alone.
+- **The commit rule.** Two sessions committing in the same second, an amend, a rebase or a
+  squash break "made while its command ran". A commit that matches no command, or two, is shown
+  as not attributed rather than guessed. Rewritten history needs its own handling (the reflog).
+- **Sessions without hooks** give changes with no requests or evidence. The ledger says so
+  ("by commit only") and offers the hooks.
+- **Snapshots in large repositories** cost time and disk at every turn; `ShadowHistory`'s limits
+  apply, and it should be measured on a large project before it ships.
+- **Unstable sources.** Hook fields change between Claude Code versions; each field read has a
+  fallback and a test with a recorded event. Codex and ACP agents need their own mapping.
+- **Size.** The stage, its tests (`ReviewQueueTests`, `ReviewLayoutTests`, `ReviewBudgetTests`,
+  `check-review-queue.sh`) and the callers of Promote are all touched; phases 2 and 4 are kept
+  apart so the old stage works until the new one does.
+
+## Decisions (2026-12-09)
+
+1. **Rebuild as the record of work**, not delete the stage and leave diffs to Agent and Editor.
+2. **No approval gate.** "Approve, then Commit Approved" goes; Commit is an action on a change
+   in progress. Rewrites constitution article 5 (ADR 0004).
+3. **Explain it back comes later** (phase 6).
+4. **Layout:** the ledger with the digest's sentence above it; a change opens as a page.
+5. **Promote moves to Branches.**
+6. **Several commits made before the next request are one change**, related or not.

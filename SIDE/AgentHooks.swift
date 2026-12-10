@@ -332,6 +332,8 @@ final class HookInbox {
                 let pid = Self.agentPID(fromHookParent: event.parentPID)
                 sessions.apply(event, agentPID: HookSessions.isAlive(pid) ? pid : 0)
                 attribute(event)
+                // What it asked, ran and edited, into its checkout's ledger (Changes).
+                ChangeLedgerStore.shared.note(event)
                 // A turn starting or ending in a folder whose history Side keeps: its snapshots.
                 ShadowHistory.note(event, request: sessions.sessions[event.sessionID]?.request ?? "")
             }

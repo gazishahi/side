@@ -16,7 +16,7 @@ The primary unit is a **track**: a meaningful unit of work with an intent, a cur
 2. **Tracks are primary; threads are nested.** An agent thread is a workstream within a track, never the user's top-level navigation model.
 3. **Attention is explicit.** A user can always identify what is waiting on them, what changed, what failed, and what was last learned.
 4. **Work is durable.** A track preserves its intent, decisions, files, commands, tests, prompts, instructions, and review checkpoints so it can be safely resumed.
-5. **Agents propose; people promote.** Agents create scoped, inspectable checkpoints. Applying, publishing, or merging consequential changes remains an explicit human action.
+5. **Agents act; people stay in command.** An agent may edit and commit in its checkout. Side records every change (what was asked, what was run to check it, what it touched) and makes it undoable. Publishing and merging remain an explicit human action. (Was "Agents propose; people promote" until 2026-12-09: `adr/0004-changes-records-work.md`. Changes still works the old way until `SIDE_RFC_CHANGES_LEDGER.md` is built.)
 6. **Git is the compatibility substrate, not the mental model.** SIDE presents track change streams anchored to canonical `main`; it interoperates cleanly with ordinary commits, branches, remotes, and pull requests.
 7. **`main` is canonical.** Tracks are temporary and reviewable paths back toward `main`, not competing permanent universes.
 8. **No accidental surveillance.** Agent commands, tool access, instruction sources, and produced changes are visible and attributable.
