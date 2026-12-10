@@ -1,7 +1,7 @@
 # Agent's margins: the side space beside the conversation
 
-Status: agreed 2026-12-08; step 1 built (2026-12-08); step 2 built (2026-12-09). Replaces SIDE_RFC_AGENT_PANEL.md.
-Symbols: `AgentNowView`, `AgentOutlineView` (SIDE/AgentMargins.swift), `ThinkWorkspaceViewController.layoutMargins`.
+Status: agreed 2026-12-08; step 1 built (2026-12-08); step 2 and step 3 built (2026-12-09). Replaces SIDE_RFC_AGENT_PANEL.md.
+Symbols: `AgentNowView`, `AgentOutlineView`, `AgentMarginGlyphs` (SIDE/AgentMargins.swift), `ThinkWorkspaceViewController.layoutMargins`.
 Decision record: docs/adr/0004-the-conversation-column-never-moves.md.
 
 ## Why
@@ -57,8 +57,24 @@ C (sidenotes) and the mockups: https://claude.ai/artifact/Nzp2ExNfUYXyBpgwo1BTeS
   to it; click a change to open its checkpoint's sheet, where it can be undone (Restore lives
   there, not on hover: one place to undo). The message on screen is drawn stronger, kept in view.
 - Checkpoints have no line in the conversation (`CheckpointPlaceholder`: a block of no height, so
-  entries and blocks stay in step). On a narrow window they're in Review until step 3.
+  entries and blocks stay in step).
 - The jump rail shows only when the margins don't; the outline says what it did, and more.
   ⌥⌘↑/↓ work either way. (Settled 2026-12-09, the recommendation the owner was offered.)
 - Both margins' preferred width (480) gives way to the column's (490): at equal priority, two
   margins narrowed the column 80 pt.
+
+## As built, step 3
+
+- Too narrow for the margins but with about 100 pt beside the column (about 1,056 to 1,396 pt),
+  each margin folds to glyphs (`AgentMarginGlyphs`), clear of the jump rail: on the right a
+  status dot, the plan as "2/3", running subagents, context as a percentage (amber, red as it
+  fills); on the left, how many messages and how many files the turns changed.
+- A click opens the whole margin in a popover beside the glyphs, toward the conversation, kept up
+  to date while it's open: the now margin, or the outline (a message goes to it and closes the
+  popover; a change opens its checkpoint's sheet).
+- Folded, the servers stay in the strip above the composer, where they have Open and Stop.
+- Narrower still, no glyphs: the session pill (context) and the server strip are what's left.
+- The jump rail shows whenever the outline doesn't, so it's the outline's ticks on a narrow
+  window.
+- UI check: `scripts/uitest/check-agent-margins.sh` (15 checks); `snapshot-above` captures the
+  window with its popover.

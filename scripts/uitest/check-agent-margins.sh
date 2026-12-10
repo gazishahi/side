@@ -2,8 +2,8 @@
 # Agent's margins (SIDE_RFC_AGENT_MARGINS.md): beside the conversation on a wide window, what the
 # agent is doing now (here, its plan), and before it, the outline of the conversation (each
 # message and what its turn changed, in place of checkpoint lines in the conversation), without
-# moving the column; on a narrow window, no margins, the jump rail instead, and the column centred
-# as before.
+# moving the column; on a narrow window, the margins folded to glyphs that open them in a popover,
+# the jump rail instead of the outline, and the column centred as before.
 # Claude Code is a stand-in (fake-acp.py), never the real one.
 #
 #   scripts/uitest/uitest.sh build && scripts/uitest/check-agent-margins.sh
@@ -43,10 +43,24 @@ m=$(margin)
 check "no margin on a narrow window" '[[ $(field shown) == false && $(field visible) == false ]]' "$m"
 check "the jump rail there instead" '[[ $(field outline-visible) == false && $(field rail-shown) == true ]]' "$m"
 check "the column centred there too" '[[ $(field column-x) == 120 ]]' "$m"
+check "folded to glyphs there" '[[ $(field glyphs-now) == *"Plan, 2 of 3 done"* && $(field glyphs-outline) == "2 messages | 2 changes" ]]' "$m"
 $U shot $OUT/narrow.png > /dev/null
+$U post "agent-margin-open outline"; sleep 1
+m=$(margin)
+check "the outline opens from its glyphs" '[[ $(field popover) == *"message 0 - Fix the pill [1 +3 -0]"* ]]' "$m"
+$U post "snapshot-above $OUT/narrow-outline.png"; sleep 1
+$U post "agent-margin-open now"; sleep 1
+m=$(margin)
+check "the now margin opens from its glyphs" '[[ $(field popover) == *"plan completed Fix its width"* ]]' "$m"
+$U post "snapshot-above $OUT/narrow-now.png"; sleep 1
+
+$U post "window-size 980 760"; sleep 1.5
+m=$(margin)
+check "too narrow even for glyphs" '[[ $(field glyphs-now) == hidden && $(field glyphs-outline) == hidden && $(field popover) == closed ]]' "$m"
 
 $U post "window-size 1440 900"; sleep 1.5
-check "wide again: back" '[[ $(field visible) == true && $(field outline-visible) == true && $(field column-x) == 290 ]]' "$(margin)"
+m=$(margin)
+check "wide again: back, no glyphs" '[[ $(field visible) == true && $(field outline-visible) == true && $(field column-x) == 290 && $(field glyphs-now) == hidden ]]' "$m"
 
 $U quit
 echo "$failures failed; captures in $OUT"

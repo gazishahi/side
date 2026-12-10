@@ -53,6 +53,13 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     /// changes, its compactions.
     private let outlineView = AgentOutlineView()
     private var outlineBottom: NSLayoutConstraint!
+    /// On a window too narrow for the margins: each folded to glyphs, opening in a popover.
+    private let nowGlyphs = AgentMarginGlyphs(label: "Shows what the agent is doing")
+    private let outlineGlyphs = AgentMarginGlyphs(label: "Shows the conversation's outline")
+    private var glyphsShown = false
+    private var marginPopover: NSPopover?
+    private weak var popoverNow: AgentNowView?
+    private weak var popoverOutline: AgentOutlineView?
     /// The checkpoints the outline names, read once each (they're never rewritten in a way it
     /// shows).
     private var outlineCheckpoints: [UUID: Checkpoint] = [:]
@@ -465,6 +472,7 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
         installJumpRail(beside: column)
         installNowMargin(beside: column)
         installOutlineMargin(beside: column)
+        installMarginGlyphs(beside: column)
         NSLayoutConstraint.activate([
             stageGuide.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             stageGuide.topAnchor.constraint(equalTo: view.topAnchor),
@@ -5929,9 +5937,10 @@ extension ThinkWorkspaceViewController {
     /// The outline from the conversation's entries: each message, what its turn changed (the
     /// checkpoints up to the next message), and the compactions between them.
     fileprivate func refreshOutline(messages marks: [JumpRail.Mark]) {
-        guard marginsShown, let entries = runner?.entries, !marks.isEmpty else {
+        guard marginsShown || glyphsShown, let entries = runner?.entries, !marks.isEmpty else {
             outlineView.show(.init())
             outlineView.isHidden = true
+            outlineGlyphs.show([])
             return
         }
         let ids = entries.compactMap { entry -> UUID? in if case .checkpoint(let id, _) = entry.kind { return id } else { return nil } }
@@ -5970,13 +5979,120 @@ extension ThinkWorkspaceViewController {
             }
         }
         close()
-        outlineView.show(.init(items: items))
+        let content = AgentOutlineView.Content(items: items)
+        if let popoverOutline { popoverOutline.show(content); sizeMarginPopover() }
+        outlineGlyphs.show(glyphsShown ? content.glyphs : [])
+        guard marginsShown else {
+            outlineView.show(.init())
+            outlineView.isHidden = true
+            return
+        }
+        outlineView.show(content)
         if outlineView.isHidden, view.window != nil {
             outlineView.isHidden = false
             DS.Motion.appear(outlineView, distance: 0)
         } else {
             outlineView.isHidden = false
         }
+    }
+
+    /// From the column's edge to the glyphs: clear of the jump rail.
+    static let glyphInset: CGFloat = DS.Spacing.s + JumpRail.width + DS.Spacing.m
+
+    /// Room beside the column for the glyphs, though not for the margins: about 1,056 pt and
+    /// wider. Narrower, the session pill and the server strip are what's left.
+    private var hasRoomForGlyphs: Bool {
+        let margin = (view.bounds.width - column.frame.width) / 2
+        return margin >= Self.glyphInset + AgentMarginGlyphs.width + Self.marginOuterInset
+    }
+
+    fileprivate func installMarginGlyphs(beside column: NSLayoutGuide) {
+        for glyphs in [nowGlyphs, outlineGlyphs] { view.addSubview(glyphs) }
+        let top = ChromeHost.rowHeight + DS.Spacing.section - DS.Spacing.m
+        NSLayoutConstraint.activate([
+            nowGlyphs.leadingAnchor.constraint(equalTo: column.trailingAnchor, constant: Self.glyphInset),
+            nowGlyphs.topAnchor.constraint(equalTo: view.topAnchor, constant: top),
+            outlineGlyphs.trailingAnchor.constraint(equalTo: column.leadingAnchor, constant: -Self.glyphInset),
+            outlineGlyphs.topAnchor.constraint(equalTo: view.topAnchor, constant: top),
+        ])
+        nowGlyphs.onClick = { [weak self] in self?.openFoldedNow() }
+        outlineGlyphs.onClick = { [weak self] in self?.openFoldedOutline() }
+    }
+
+    /// The now margin, whole, beside its glyphs; it keeps up while open.
+    private func openFoldedNow() {
+        let now = AgentNowView()
+        now.onOpenServer = nowView.onOpenServer
+        now.onStopServer = nowView.onStopServer
+        presentMarginPopover(now, from: nowGlyphs, edge: .minX)
+        popoverNow = now
+        refreshNowNow()
+    }
+
+    /// The outline, whole, beside its glyphs: a message goes to it, a change opens its sheet.
+    private func openFoldedOutline() {
+        let outline = AgentOutlineView()
+        outline.onJump = { [weak self] index in
+            self?.marginPopover?.close()
+            self?.jump(toEntry: index)
+        }
+        outline.onOpenChange = { [weak self] id in
+            self?.marginPopover?.close()
+            self?.onOpenCheckpointRequested?(id)
+        }
+        outline.current = outlineView.current ?? jumpRail.current
+        presentMarginPopover(outline, from: outlineGlyphs, edge: .maxX)
+        popoverOutline = outline
+        refreshOutline(messages: jumpRail.marks.isEmpty ? outlineMessagesForPopover() : jumpRail.marks)
+    }
+
+    /// The rail holds no marks for one message; the outline still has a row for it.
+    private func outlineMessagesForPopover() -> [JumpRail.Mark] {
+        (runner?.entries ?? []).enumerated().compactMap { index, entry in
+            if case .userText(let text) = entry.kind { return .init(id: index, fraction: 0, text: text, state: nil) } else { return nil }
+        }
+    }
+
+    /// Opens toward the conversation: the glyphs sit at the window's edges.
+    private func presentMarginPopover(_ content: NSView, from anchor: NSView, edge: NSRectEdge) {
+        marginPopover?.close()
+        popoverNow = nil
+        popoverOutline = nil
+        let host = NSView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: host.topAnchor, constant: DS.Spacing.xl),
+            content.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -DS.Spacing.xl),
+            content.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: DS.Spacing.xl),
+            content.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -DS.Spacing.xl),
+        ])
+        let controller = NSViewController()
+        controller.view = host
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = !DS.Motion.reduceMotion
+        popover.contentViewController = controller
+        popover.contentSize = NSSize(width: Self.marginWidth + DS.Spacing.xl * 2, height: 200)
+        marginPopover = popover
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
+        sizeMarginPopover()
+    }
+
+    /// As tall as what it holds, up to most of the window.
+    private func sizeMarginPopover() {
+        guard let popover = marginPopover, let content: NSView = popoverNow ?? popoverOutline else { return }
+        let height: CGFloat
+        if let now = content as? AgentNowView { height = now.contentHeight } else if let outline = content as? AgentOutlineView { height = outline.contentHeight } else { return }
+        let limit = max(200, view.bounds.height * 0.7)
+        popover.contentSize = NSSize(width: Self.marginWidth + DS.Spacing.xl * 2, height: min(limit, height + DS.Spacing.xl * 2))
+    }
+
+    var glyphsForTesting: String { "now \(nowGlyphs.stateForTesting)\noutline \(outlineGlyphs.stateForTesting)" }
+    func openFoldedForTesting(_ which: String) { which == "now" ? openFoldedNow() : openFoldedOutline() }
+    var marginPopoverForTesting: String {
+        guard marginPopover?.isShown == true else { return "closed" }
+        return popoverNow?.stateForTesting ?? popoverOutline?.stateForTesting ?? "empty"
     }
 
     var outlineForTesting: String { outlineView.isHidden ? "hidden" : outlineView.stateForTesting }
@@ -6004,6 +6120,13 @@ extension ThinkWorkspaceViewController {
             // The outline and the jump rail trade places.
             scheduleJumpRailRefresh()
         }
+        let glyphs = runner != nil && !shown && hasRoomForGlyphs
+        if glyphs != glyphsShown {
+            glyphsShown = glyphs
+            if !glyphs { marginPopover?.close() }
+            refreshNowNow()
+            scheduleJumpRailRefresh()
+        }
         applyNowVisibility(animated: false)
     }
 
@@ -6028,15 +6151,17 @@ extension ThinkWorkspaceViewController {
     /// Cheap: what the runner and `RunningServers` already hold, no git or disk.
     private func refreshNowNow() {
         guard isViewLoaded else { return }
-        guard marginsShown, let runner else {
+        guard marginsShown || glyphsShown, let runner else {
             nowView.show(.init())
+            nowGlyphs.show([])
             applyNowVisibility(animated: false)
             return
         }
         var content = AgentNowView.Content()
         content.status = Self.nowStatus(runner)
         content.plan = (runner as? ACPHarness)?.plan ?? []
-        if let projectPath {
+        // Folded, the servers stay in the strip above the composer, with their buttons.
+        if marginsShown, let projectPath {
             content.servers = RunningServers.shared.agentServers(inProject: URL(fileURLWithPath: projectPath), trackKey: attachedTrackKey ?? "")
         }
         content.subagents = runner.entries.compactMap { entry in
@@ -6048,7 +6173,9 @@ extension ThinkWorkspaceViewController {
         if hasSentMessage, runner.harnessName != nil, usage.windowTokens > 0 {
             content.context = .init(used: usage.usedTokens, window: usage.windowTokens, status: usage.status)
         }
-        nowView.show(content)
+        nowView.show(marginsShown ? content : .init())
+        nowGlyphs.show(glyphsShown ? content.glyphs : [])
+        if let popoverNow { popoverNow.show(content); sizeMarginPopover() }
         applyNowVisibility(animated: true)
     }
 
@@ -6095,7 +6222,8 @@ extension ThinkWorkspaceViewController {
     var marginStateForTesting: String {
         view.layoutSubtreeIfNeeded()
         return (["shown \(marginsShown)", "visible \(!nowView.isHidden)", "column-x \(Int(column.frame.minX))",
-                 "column-width \(Int(column.frame.width))", "outline-visible \(!outlineView.isHidden)", "rail-shown \(!jumpRail.isHidden)"]
+                 "column-width \(Int(column.frame.width))", "outline-visible \(!outlineView.isHidden)", "rail-shown \(!jumpRail.isHidden)",
+                 "glyphs-now \(nowGlyphs.stateForTesting)", "glyphs-outline \(outlineGlyphs.stateForTesting)", "popover \(marginPopoverForTesting.replacingOccurrences(of: "\n", with: " / "))"]
                  + [nowView.stateForTesting].filter { !$0.isEmpty }
                  + (outlineView.isHidden ? [] : outlineView.stateForTesting.split(separator: "\n").map { "outline \($0)" }))
             .joined(separator: "\n")

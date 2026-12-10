@@ -192,6 +192,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     // With what's behind the window composited under it (Translucent background):
                     // "snapshot-screen <path>".
                     if command.hasPrefix("snapshot-screen ") { Self.snapshot(window, to: String(command.dropFirst(16)), withBackground: true) }
+                    // With what floats over the window (a popover, a menu): "snapshot-above <path>".
+                    if command.hasPrefix("snapshot-above "), let screen = NSScreen.screens.first {
+                        let frame = window.frame
+                        let bounds = CGRect(x: frame.minX, y: screen.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
+                        Self.snapshot(windowNumber: UInt32(window.windowNumber), to: String(command.dropFirst(15)), bounds: bounds,
+                                      list: CGWindowListOption.optionOnScreenAboveWindow.rawValue | CGWindowListOption.optionIncludingWindow.rawValue)
+                    }
                     // "snapshot-last <path>": the newest window (one opened from Finder, say).
                     if command.hasPrefix("snapshot-last "), let last = self.shellViewControllers.last?.view.window { Self.snapshot(last, to: String(command.dropFirst(14))) }
                     // Every window on screen (Settings, popovers, sheets): "snapshot-all <dir>".
@@ -254,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command == "rich-dump" { FileHandle.standardError.write(Data("[rich]\n\(shell.richBlocksForTesting)\n[rich-end]\n".utf8)) }
                     if command.hasPrefix("rich-action ") { shell.richBlockActionForTesting(String(command.dropFirst(12))) }
                     if command == "agent-margin-dump" { FileHandle.standardError.write(Data("[agent-margin]\n\(shell.agentMarginForTesting)\n[agent-margin-end]\n".utf8)) }
+                    if command.hasPrefix("agent-margin-open ") { shell.agentMarginOpenForTesting(String(command.dropFirst(18))) }
                     if command == "agent-chats-show" { shell.agentChatsShowForTesting() }
                     if command.hasPrefix("agent-open-chat ") { shell.agentOpenChatForTesting(String(command.dropFirst(16))) }
                     if command == "agent-continue-terminal" { shell.agentContinueInTerminalForTesting() }

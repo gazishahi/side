@@ -502,6 +502,28 @@ for line in sys.stdin:
         XCTAssertEqual(AgentOutlineView.time(Date(timeIntervalSince1970: 86_400 * 10), now: Date(timeIntervalSince1970: 86_400 * 13)).contains("Jan"), true, "another day: its date too")
     }
 
+    /// Step 3: on a narrow window each margin folds to glyphs. The now margin: a status dot, the
+    /// plan's progress, subagents, context (servers stay in the strip, with their buttons). The
+    /// outline: messages and changes. Nothing to say, no glyphs.
+    func testAFoldedMarginSaysItsGistInGlyphs() {
+        var now = AgentNowView.Content()
+        XCTAssertTrue(now.glyphs.isEmpty)
+        now.status = .working(since: nil, step: nil)
+        now.plan = [.init(content: "A", status: .completed), .init(content: "B", status: .pending)]
+        now.context = .init(used: 180_000, window: 200_000, status: .critical)
+        XCTAssertEqual(now.glyphs.map(\.spoken), ["Working", "Plan, 1 of 2 done", "Context 90% used"])
+        XCTAssertEqual(now.glyphs.map(\.text), ["", "1/2", "90%"])
+
+        let change = AgentOutlineView.Content.Change(checkpoint: UUID(), intent: "", files: 3, added: 1, removed: 1)
+        let outline = AgentOutlineView.Content(items: [
+            .message(id: 0, text: "a", sentAt: Date(), state: nil, changes: [change]),
+            .message(id: 4, text: "b", sentAt: Date(), state: nil, changes: [change]),
+        ])
+        XCTAssertEqual(outline.glyphs.map(\.spoken), ["2 messages", "2 changes"])
+        XCTAssertEqual(outline.glyphs.map(\.text), ["2", "6"])
+        XCTAssertTrue(AgentOutlineView.Content().glyphs.isEmpty)
+    }
+
     /// With room for the margins, the outline shows and the jump rail doesn't (it says less);
     /// without, the other way round. Neither moves the column.
     func testTheOutlineAndTheJumpRailTradePlaces() throws {

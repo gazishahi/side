@@ -1127,6 +1127,7 @@ final class ShellViewController: NSViewController {
     func agentContinueInTerminalForTesting() { thinkVC.continueInTerminalForTesting() }
 
     var agentMarginForTesting: String { thinkVC.marginStateForTesting }
+    func agentMarginOpenForTesting(_ which: String) { thinkVC.openFoldedForTesting(which) }
     var jumpRailForTesting: String { thinkVC.jumpRailForTesting }
     func jumpForTesting(next: Bool) { thinkVC.jumpToMessage(next: next) }
     var richBlocksForTesting: String { thinkVC.richBlocksForTesting }

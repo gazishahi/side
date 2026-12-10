@@ -327,6 +327,12 @@ final class AgentNowView: NSView {
         return button
     }
 
+    /// Its content's height at its current width: a popover's size.
+    var contentHeight: CGFloat {
+        layoutSubtreeIfNeeded()
+        return stack.fittingSize.height
+    }
+
     // MARK: Testing
 
     /// What it shows, a line each: the status, the plan, what runs, the context.
@@ -543,6 +549,11 @@ final class AgentOutlineView: NSView {
             : date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 
+    var contentHeight: CGFloat {
+        layoutSubtreeIfNeeded()
+        return stack.fittingSize.height
+    }
+
     // MARK: Testing
 
     var stateForTesting: String {
@@ -637,4 +648,148 @@ private final class OutlineMessageRow: NSView {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}
+
+// MARK: - Narrow windows (SIDE_RFC_AGENT_MARGINS.md, step 3)
+
+/// A margin folded to a few glyphs, on a window too narrow for it: the now margin as a status
+/// dot, "2/3" for the plan, running subagents, context used; the outline as how many messages
+/// and how many files changed. Click to open the margin in a popover.
+final class AgentMarginGlyphs: NSView {
+    struct Glyph: Equatable {
+        enum Mark: Equatable {
+            case symbol(String)
+            case dot(DS.StatusState)
+        }
+        let mark: Mark
+        let text: String
+        let tint: NSColor
+        /// What VoiceOver says for it.
+        let spoken: String
+    }
+
+    static let width: CGFloat = 44
+    var onClick: (() -> Void)?
+    private(set) var glyphs: [Glyph] = []
+    private let stack = NSStackView()
+    private var hovered = false {
+        didSet { if hovered != oldValue { bindLayerBackground(hovered ? DS.Color.hoverCapsule : .clear) } }
+    }
+
+    init(label: String) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = DS.Radius.control
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = DS.Spacing.m
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.width),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: DS.Spacing.m),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -DS.Spacing.m),
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityHelp(label)
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Hidden with none to show; redrawn only on change.
+    func show(_ glyphs: [Glyph]) {
+        isHidden = glyphs.isEmpty
+        guard glyphs != self.glyphs else { return }
+        self.glyphs = glyphs
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for glyph in glyphs {
+            var views: [NSView] = []
+            switch glyph.mark {
+            case .symbol(let name):
+                let image = NSImageView(image: NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage())
+                image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+                image.contentTintColor = glyph.tint
+                views.append(image)
+            case .dot(let state):
+                views.append(DS.StatusDot(state: state))
+            }
+            if !glyph.text.isEmpty {
+                let label = AgentNowView.label(glyph.text, color: glyph.tint, font: DS.Text.caption(.medium))
+                label.setContentCompressionResistancePriority(.required, for: .horizontal)
+                views.append(label)
+            }
+            let item = NSStackView(views: views)
+            item.orientation = .vertical
+            item.alignment = .centerX
+            item.spacing = DS.Spacing.xxs
+            stack.addArrangedSubview(item)
+        }
+        setAccessibilityLabel(glyphs.map(\.spoken).joined(separator: ", "))
+    }
+
+    override func accessibilityPerformPress() -> Bool { onClick?(); return true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    var stateForTesting: String { isHidden ? "hidden" : glyphs.map { $0.spoken }.joined(separator: " | ") }
+}
+
+extension AgentNowView.Content {
+    /// The now margin folded: status, plan, subagents, context. Servers stay in the strip above
+    /// the composer, where they have their buttons.
+    var glyphs: [AgentMarginGlyphs.Glyph] {
+        var glyphs: [AgentMarginGlyphs.Glyph] = []
+        switch status {
+        case .none: break
+        case .working: glyphs.append(.init(mark: .dot(.working), text: "", tint: .secondaryLabelColor, spoken: "Working"))
+        case .needsYou: glyphs.append(.init(mark: .dot(.needsYou), text: "", tint: .secondaryLabelColor, spoken: "Needs you"))
+        case .failed: glyphs.append(.init(mark: .dot(.failed), text: "", tint: .secondaryLabelColor, spoken: "Stopped"))
+        }
+        if !plan.isEmpty {
+            let done = plan.filter { $0.status == .completed }.count
+            glyphs.append(.init(mark: .symbol("checklist"), text: "\(done)/\(plan.count)", tint: .secondaryLabelColor, spoken: "Plan, \(done) of \(plan.count) done"))
+        }
+        if !subagents.isEmpty {
+            glyphs.append(.init(mark: .symbol("person.2"), text: "\(subagents.count)", tint: .secondaryLabelColor,
+                                spoken: subagents.count == 1 ? "1 subagent running" : "\(subagents.count) subagents running"))
+        }
+        if let context {
+            let tint: NSColor = context.status == .critical ? .systemRed : context.status == .approaching ? .systemOrange : .secondaryLabelColor
+            let percent = Int((context.fraction * 100).rounded())
+            glyphs.append(.init(mark: .symbol("gauge.with.dots.needle.33percent"), text: "\(percent)%", tint: tint, spoken: "Context \(percent)% used"))
+        }
+        return glyphs
+    }
+}
+
+extension AgentOutlineView.Content {
+    /// The outline folded: how many messages, how many files the turns changed.
+    var glyphs: [AgentMarginGlyphs.Glyph] {
+        guard messageCount > 0 else { return [] }
+        var glyphs: [AgentMarginGlyphs.Glyph] = [.init(mark: .symbol("text.bubble"), text: "\(messageCount)", tint: .secondaryLabelColor,
+                                                       spoken: messageCount == 1 ? "1 message" : "\(messageCount) messages")]
+        let changes = items.flatMap { item -> [Change] in if case .message(_, _, _, _, let changes) = item { return changes } else { return [] } }
+        if !changes.isEmpty {
+            let files = changes.reduce(0) { $0 + $1.files }
+            glyphs.append(.init(mark: .symbol("plusminus"), text: "\(files)", tint: .secondaryLabelColor,
+                                spoken: changes.count == 1 ? "1 change" : "\(changes.count) changes"))
+        }
+        return glyphs
+    }
 }
