@@ -1055,6 +1055,9 @@ enum DS {
         /// What came before a compaction fading back: slower than a fade, so it reads as the
         /// conversation settling, not a flicker.
         static let recedeDuration: TimeInterval = 0.4
+        /// How long a control stays lit to say "got it" before fading back (`recedeDuration`):
+        /// the mic, while macOS's dictation bubble takes about 400 ms to appear.
+        static let acknowledgeHold: TimeInterval = 0.3
         static var fadeCurve: CAMediaTimingFunction { CAMediaTimingFunction(name: .easeOut) }
         /// A view of the same content changing form (the editor and its Markdown preview, Writer
         /// mode): just enough to soften the cut, short enough to barely register.

@@ -191,6 +191,9 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
     var sendReplacementForTesting: String? { composer.sendReplacementForTesting }
     var suggestionsForTesting: String { plusMenu.isVisible ? plusMenu.rowsForTesting : composer.suggestionsForTesting }
     func composerTypeForTesting(_ text: String) { composer.typeForTesting(text) }
+    var composerMicTintForTesting: NSColor? { composer.micTintForTesting }
+    var composerMicDictationsForTesting: Int { composer.micDictationsForTesting }
+    func composerMicClickForTesting() { composer.micClickForTesting() }
     /// The waiting question's card: what it shows, and picking or typing on it.
     var questionForTesting: String { waitingQuestion?.stateForTesting ?? (runner?.entries.reversed().lazy.compactMap { entry -> String? in if case .question(let q) = entry.kind { return "settled \(q.outcomeText ?? "")" } else { return nil } }.first ?? "none") }
     func questionPickForTesting(_ title: String) { waitingQuestion?.pickForTesting(title) }
@@ -5285,6 +5288,7 @@ private final class ComposerView: NSView, NSTextViewDelegate {
         micButton.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "Dictate")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
         micButton.contentTintColor = .tertiaryLabelColor
+        micButton.wantsLayer = true
         micButton.target = self
         micButton.action = #selector(micTapped)
         micButton.toolTip = "Dictate"
@@ -5483,8 +5487,33 @@ private final class ComposerView: NSView, NSTextViewDelegate {
         isDictating = true
         textView.showsPlaceholder = false
         textView.needsDisplay = true
-        NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
+        acknowledgeMic()
+        startDictation()
     }
+
+    /// The click answered at once: macOS's dictation bubble takes about 400 ms to appear (in
+    /// TextEdit too), so the glyph lights in the accent and fades back as the bubble takes over.
+    /// A flash, not a state: AppKit says nothing public when dictation ends.
+    private func acknowledgeMic() {
+        micFadeBack?.cancel()
+        micButton.layer?.removeAnimation(forKey: "micAcknowledge")
+        micButton.contentTintColor = DS.Color.accent
+        let fadeBack = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            // A colour change, not movement, so it fades under Reduce Motion too.
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = DS.Motion.recedeDuration
+            fade.timingFunction = DS.Motion.fadeCurve
+            micButton.layer?.add(fade, forKey: "micAcknowledge")
+            micButton.contentTintColor = .tertiaryLabelColor
+        }
+        micFadeBack = fadeBack
+        DispatchQueue.main.asyncAfter(deadline: .now() + DS.Motion.acknowledgeHold, execute: fadeBack)
+    }
+    private var micFadeBack: DispatchWorkItem?
+    /// Edit › Start Dictation; a test stands in for it.
+    private var startDictation: () -> Void = { NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil) }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -5686,6 +5715,14 @@ private final class ComposerView: NSView, NSTextViewDelegate {
 
     /// The menu as shown, for UI tests.
     var suggestionsForTesting: String { mentionPopup.isVisible ? mentionPopup.rowsForTesting : "hidden" }
+
+    var micTintForTesting: NSColor? { micButton.contentTintColor }
+    private(set) var micDictationsForTesting = 0
+    /// Clicks the mic as a person would, with macOS's dictation left out.
+    func micClickForTesting() {
+        startDictation = { [weak self] in self?.micDictationsForTesting += 1 }
+        micButton.performClick(nil)
+    }
 
     /// Typed into the field a character at a time, as keys would.
     func typeForTesting(_ text: String) {

@@ -513,6 +513,24 @@ for line in sys.stdin:
         XCTAssertEqual(AgentOutlineView.time(Date(timeIntervalSince1970: 86_400 * 10), now: Date(timeIntervalSince1970: 86_400 * 13)).contains("Jan"), true, "another day: its date too")
     }
 
+    /// The mic answers the click at once (the owner, 2026-12-15: dictation felt slow to start).
+    /// macOS's bubble takes about 400 ms to appear, in TextEdit too, so the glyph lights in the
+    /// accent and fades back as the bubble takes over. A flash, not a state: AppKit says nothing
+    /// public when dictation ends, so a lit button could outlast it.
+    func testTheMicAnswersTheClickAtOnce() {
+        let think = ThinkWorkspaceViewController()
+        let window = Self.stageWindow(showing: think)
+        defer { window.close() }
+        XCTAssertEqual(think.composerMicTintForTesting, .tertiaryLabelColor)
+        think.composerMicClickForTesting()
+        XCTAssertEqual(think.composerMicDictationsForTesting, 1, "the click still starts dictation")
+        XCTAssertEqual(think.composerMicTintForTesting, DS.Color.accent, "lit at the click, before the bubble")
+        let settled = expectation(description: "the flash fades back")
+        DispatchQueue.main.asyncAfter(deadline: .now() + DS.Motion.acknowledgeHold + 0.1) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+        XCTAssertEqual(think.composerMicTintForTesting, .tertiaryLabelColor, "back once the bubble has taken over")
+    }
+
     /// Step 3: on a narrow window each margin folds to glyphs. The now margin: a status dot, the
     /// plan's progress, subagents, context (servers stay in the strip, with their buttons). The
     /// outline: messages and changes. Nothing to say, no glyphs.
