@@ -106,6 +106,7 @@
 		A00000000000000000000B07 /* Attribution.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B06 /* Attribution.swift */; };
 		A00000000000000000000B0B /* ReviewQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B0A /* ReviewQueue.swift */; };
 		A0000000000000000000CE02 /* ChangeLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE01 /* ChangeLedger.swift */; };
+		A0000000000000000000CE06 /* ChangeSnapshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE05 /* ChangeSnapshots.swift */; };
 		A00000000000000000000B0F /* ReviewQueueRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B0E /* ReviewQueueRail.swift */; };
 		A00000000000000000000B0D /* ReviewQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B0C /* ReviewQueueTests.swift */; };
 		A0000000000000000000CE04 /* ChangeLedgerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE03 /* ChangeLedgerTests.swift */; };
@@ -283,6 +284,7 @@
 		A00000000000000000000B06 /* Attribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attribution.swift; sourceTree = "<group>"; };
 		A00000000000000000000B0A /* ReviewQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewQueue.swift; sourceTree = "<group>"; };
 		A0000000000000000000CE01 /* ChangeLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangeLedger.swift; sourceTree = "<group>"; };
+		A0000000000000000000CE05 /* ChangeSnapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangeSnapshots.swift; sourceTree = "<group>"; };
 		A00000000000000000000B0E /* ReviewQueueRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewQueueRail.swift; sourceTree = "<group>"; };
 		A00000000000000000000B0C /* ReviewQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewQueueTests.swift; sourceTree = "<group>"; };
 		A0000000000000000000CE03 /* ChangeLedgerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangeLedgerTests.swift; sourceTree = "<group>"; };
@@ -528,6 +530,7 @@
 				A00000000000000000000B06 /* Attribution.swift */,
 				A00000000000000000000B0A /* ReviewQueue.swift */,
 				A0000000000000000000CE01 /* ChangeLedger.swift */,
+				A0000000000000000000CE05 /* ChangeSnapshots.swift */,
 				A00000000000000000000B0E /* ReviewQueueRail.swift */,
 				A00000000000000000000B02 /* side-hook */,
 				A0000000000000000000AC01 /* side-mcp */,
@@ -903,6 +906,7 @@
 				A00000000000000000000B07 /* Attribution.swift in Sources */,
 				A00000000000000000000B0B /* ReviewQueue.swift in Sources */,
 				A0000000000000000000CE02 /* ChangeLedger.swift in Sources */,
+				A0000000000000000000CE06 /* ChangeSnapshots.swift in Sources */,
 				A00000000000000000000B0F /* ReviewQueueRail.swift in Sources */,
 				A00000000000000000000625 /* SessionSwitcher.swift in Sources */,
 				A0000000000000000000061B /* RichBlocks.swift in Sources */,

@@ -85,7 +85,7 @@ transcripts and git (nine days, three sessions, 129 requests, 71 commits):
 | Commands and their outcome | hooks (`PostToolUse`, `PostToolUseFailure` on Bash) | yes (`ChangeLedgerStore`) |
 | Commits of a change | `git log` + the time the session's `git commit` ran | yes (`ChangeLedger.build`) |
 | Account | commit message; else the turn's last reply (`Stop`, or the transcript it names) | new; the `Stop` field is not checked yet |
-| Content in progress | a snapshot at each turn's start and end | plain folders only (`ShadowHistory`); new for repositories |
+| Content in progress | a snapshot at each turn's start and end | yes (`ChangeSnapshots`; a plain folder's are `ShadowHistory`'s, not joined yet) |
 | Who wrote a line | `Attribution` | yes |
 | Pushed | `git branch -r --contains` | trivial |
 
@@ -147,10 +147,20 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    `<git dir>/side/changes.jsonl` by `ChangeLedgerStore`, fed from `HookInbox`; `ChangeLedger.build`
    groups them into changes with the commit rule (the command's `duration_ms` gives its window;
    a failed command arrives as `PostToolUseFailure`, both checked against Claude Code 2.1.339),
-   evidence and a literal verdict. Not yet: snapshots in repositories (a change in progress has
-   only the files edits were seen in), the footprint read from commits, Side's own Agent
-   sessions and other agents as sources, the account (whether `Stop` carries the last reply is
-   unchecked), and trimming an old ledger.
+   evidence and a literal verdict.
+   *Built 2026-12-09 (second slice):* `ChangeSnapshots.swift`: the checkout's working tree as a
+   commit in a repository of Side's own (`<git dir>/side/snapshots.git`, borrowing the real
+   one's objects, so only uncommitted content is stored and the real repository gains no
+   objects or refs), taken with each request and each turn's end (on this repository: 39 ms
+   the first time, 25 ms after, 352 KB). A change in progress is measured between its first
+   request's snapshot and its last turn's end (now, while a turn is under way); a turn that
+   left the checkout as it found it isn't a change. `Footprint`: a change's files with lines
+   added and removed, by top-level folder, from its commits or its snapshots
+   (`ChangeLedgerStore.footprint`). Not yet: telling a change in progress apart from what
+   another session or you changed in the same checkout meanwhile; snapshots in a plain folder
+   (`ShadowHistory` has its own); Side's own Agent sessions and other agents as sources; the
+   account (whether `Stop` carries the last reply is unchecked); trimming an old ledger or
+   its snapshots.
 2. **The stage.** The list and the page on the record; Read on `DiffDocumentView`. The old stage
    stays reachable behind a default until phase 4.
 3. **Acting on a change.** Ask, Undo with its refusal, Mark understood, Commit for work in

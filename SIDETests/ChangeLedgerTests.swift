@@ -7,8 +7,8 @@ import SideAgents
 final class ChangeLedgerTests: XCTestCase {
     private func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: 1_000_000 + seconds) }
 
-    private func event(_ kind: LedgerEvent.Kind, _ text: String, _ seconds: TimeInterval, session: String = "s1", ok: Bool? = nil, duration: Double? = nil) -> LedgerEvent {
-        LedgerEvent(kind: kind, at: at(seconds), session: session, agent: "claude", text: text, ok: ok, duration: duration)
+    private func event(_ kind: LedgerEvent.Kind, _ text: String, _ seconds: TimeInterval, session: String = "s1", ok: Bool? = nil, duration: Double? = nil, snapshot: String? = nil) -> LedgerEvent {
+        LedgerEvent(kind: kind, at: at(seconds), session: session, agent: "claude", text: text, ok: ok, duration: duration, snapshot: snapshot)
     }
 
     private func commit(_ sha: String, _ seconds: TimeInterval, _ subject: String = "A subject") -> Change.Commit {
@@ -106,6 +106,34 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertFalse(ChangeLedger.isCommit("git log --oneline | grep commit"))
     }
 
+    /// A change in progress is measured between the checkout at its first request and at its
+    /// last turn's end; a turn that left the checkout as it found it changed nothing.
+    func testAChangeInProgressKeepsTheSnapshotsItIsMeasuredBetween() {
+        let asked = [event(.request, "What does this do?", 0, snapshot: "aaa"), event(.command, "grep -r login .", 5, ok: true), event(.turnEnd, "", 9, snapshot: "aaa")]
+        XCTAssertTrue(ChangeLedger.build(events: asked, commits: []).isEmpty, "a question isn't a change")
+
+        let edited = [event(.request, "Format everything", 0, snapshot: "aaa"), event(.command, "swift format -i .", 5, ok: true), event(.turnEnd, "", 9, snapshot: "bbb"),
+                      event(.request, "And the tests", 20, snapshot: "bbb")]
+        var change = ChangeLedger.build(events: edited, commits: []).first
+        XCTAssertEqual(change?.startSnapshot, "aaa", "the first request's")
+        XCTAssertNil(change?.endSnapshot, "a turn is under way")
+        change = ChangeLedger.build(events: edited + [event(.turnEnd, "", 30, snapshot: "ccc")], commits: []).first
+        XCTAssertEqual(change?.endSnapshot, "ccc")
+        XCTAssertEqual(change?.startSnapshot, "aaa")
+    }
+
+    func testAFootprintSumsItsFilesAndGroupsThemByFolder() {
+        var footprint = Footprint()
+        footprint.add(numstat: "10\t2\tSIDE/Pill.swift\n3\t0\tREADME.md\n-\t-\tSIDE/Assets/mark.png\n")
+        footprint.add(numstat: "5\t5\tSIDE/Pill.swift\n1\t0\tdocs/RFC.md")
+        XCTAssertEqual(footprint.files.map(\.path), ["SIDE/Pill.swift", "README.md", "SIDE/Assets/mark.png", "docs/RFC.md"])
+        XCTAssertEqual(footprint.files.first, Footprint.File(path: "SIDE/Pill.swift", added: 15, removed: 7))
+        XCTAssertEqual(footprint.added, 19)
+        XCTAssertEqual(footprint.removed, 7)
+        XCTAssertEqual(footprint.areas.map(\.name), ["SIDE", "", "docs"])
+        XCTAssertEqual(footprint.areas.first?.files.count, 2)
+    }
+
     // MARK: From hooks, into a checkout
 
     private func hook(_ name: String, at seconds: TimeInterval, cwd: String, _ body: [String: Any] = [:]) -> HookEvent {
@@ -155,5 +183,55 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertEqual(changes.first?.editedFiles.map { ($0 as NSString).lastPathComponent }, ["a.txt"])
         XCTAssertTrue(FileManager.default.fileExists(atPath: repo.appendingPathComponent(".git/side/changes.jsonl").path))
         XCTAssertFalse(GitPaths.runGitRaw(["status", "--porcelain"], cwd: repo.path).output.contains("side"), "nothing of Side's in the project's files")
+        XCTAssertEqual(store.footprint(of: try XCTUnwrap(changes.first), in: repo).files, [Footprint.File(path: "a.txt", added: 1, removed: 0)], "a committed change's files are its commits'")
+    }
+
+    /// Edits no event reports (a shell command's) are found between snapshots, and the real
+    /// repository gains nothing: no refs, no objects, nothing in its status.
+    func testAChangeInProgressIsMeasuredBetweenSnapshotsThatStayOutOfTheRepository() throws {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("ledger-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+        try "one\ntwo\n".write(to: repo.appendingPathComponent("Sources/a.txt"), atomically: true, encoding: .utf8)
+        try "ignored.log\n".write(to: repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        func git(_ arguments: [String]) -> String {
+            let result = GitPaths.runGitRaw(["-c", "user.email=t@t", "-c", "user.name=t"] + arguments, cwd: repo.path)
+            XCTAssertTrue(result.success, "\(arguments)")
+            return result.output
+        }
+        _ = git(["init", "-q", "-b", "main"])
+        _ = git(["add", "-A"])
+        _ = git(["commit", "-qm", "init"])
+        try "mine, not committed\n".write(to: repo.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        let objectsBefore = git(["count-objects"])
+        let store = ChangeLedgerStore()
+        func now() -> TimeInterval { Date().timeIntervalSince1970.rounded(.down) }
+
+        store.note(hook("UserPromptSubmit", at: now(), cwd: repo.path, ["prompt": "Rewrite the second line and add a helper"]))
+        _ = store.changes(in: repo)
+        // What a shell command would do: no edit event for any of it.
+        try "one\nTWO\nthree\n".write(to: repo.appendingPathComponent("Sources/a.txt"), atomically: true, encoding: .utf8)
+        try "helper\n".write(to: repo.appendingPathComponent("Sources/helper.txt"), atomically: true, encoding: .utf8)
+        try "noise\n".write(to: repo.appendingPathComponent("ignored.log"), atomically: true, encoding: .utf8)
+        store.note(hook("PostToolUse", at: now(), cwd: repo.path, ["tool_name": "Bash", "tool_input": ["command": "python3 rewrite.py"], "duration_ms": 10]))
+
+        var change = try XCTUnwrap(store.changes(in: repo).first)
+        XCTAssertTrue(change.inProgress)
+        XCTAssertNil(change.endSnapshot)
+        let underway = store.footprint(of: change, in: repo)
+        XCTAssertEqual(underway.files, [Footprint.File(path: "Sources/a.txt", added: 2, removed: 1), Footprint.File(path: "Sources/helper.txt", added: 1, removed: 0)],
+                       "against the checkout now; what was there before the request (notes.txt) and what git ignores aren't its")
+
+        store.note(hook("Stop", at: now(), cwd: repo.path))
+        change = try XCTUnwrap(store.changes(in: repo).first)
+        XCTAssertNotNil(change.endSnapshot)
+        XCTAssertNotEqual(change.endSnapshot, change.startSnapshot)
+        try "later, by someone else\n".write(to: repo.appendingPathComponent("later.txt"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(store.footprint(of: change, in: repo), underway, "a finished turn is measured to its end, not to now")
+
+        XCTAssertEqual(git(["for-each-ref"]).split(separator: "\n").count, 1, "only main")
+        XCTAssertEqual(git(["count-objects"]), objectsBefore, "no objects written to the repository")
+        XCTAssertEqual(Set(git(["status", "--porcelain"]).split(separator: "\n").map { String($0.dropFirst(3)) }), ["Sources/a.txt", "Sources/helper.txt", "notes.txt", "later.txt"])
+        XCTAssertEqual(git(["log", "--all", "--oneline"]).split(separator: "\n").count, 1)
     }
 }

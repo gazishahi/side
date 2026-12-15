@@ -17,6 +17,8 @@ struct LedgerEvent: Codable, Equatable {
     var ok: Bool?
     /// A command: how long it ran, in seconds.
     var duration: Double?
+    /// A request or a turn's end: the checkout then (`ChangeSnapshots`), when one was taken.
+    var snapshot: String?
 
     /// What a hook event adds to the ledger; most add nothing.
     static func from(_ event: HookEvent) -> [LedgerEvent] {
@@ -100,6 +102,10 @@ struct Change: Equatable {
     var startedAt: Date
     var endedAt: Date
     var lastEditAt: Date?
+    /// The checkout when the change's first request was made, and when its last turn ended (nil
+    /// while a turn is under way): what a change in progress is measured between.
+    var startSnapshot: String?
+    var endSnapshot: String?
 
     var inProgress: Bool { commits.isEmpty }
 
@@ -166,6 +172,8 @@ enum ChangeLedger {
             change.endedAt = event.at
             switch event.kind {
             case .request:
+                if change.requests.isEmpty { change.startSnapshot = event.snapshot }
+                change.endSnapshot = nil
                 change.requests.append(Change.Request(at: event.at, text: event.text))
             case .command:
                 if let made = commitsByEvent[index] {
@@ -178,11 +186,17 @@ enum ChangeLedger {
                 change.lastEditAt = event.at
             case .turnEnd:
                 if !event.text.isEmpty { change.account = event.text }
+                change.endSnapshot = event.snapshot
             }
             open[event.session] = change
         }
-        // A question that changed nothing isn't a change.
-        changes += open.values.filter { !$0.commits.isEmpty || !$0.editedFiles.isEmpty }
+        // A question that changed nothing isn't a change: no commit, no edit seen, and the
+        // checkout the same after its turn as before (while a turn is under way, nobody knows).
+        changes += open.values.filter { change in
+            if !change.commits.isEmpty || !change.editedFiles.isEmpty { return true }
+            guard let start = change.startSnapshot else { return false }
+            return change.endSnapshot != start
+        }
         changes += commits.filter { !claimed.contains($0.sha) }.map {
             Change(session: nil, agent: nil, commits: [$0], startedAt: $0.at, endedAt: $0.at)
         }
@@ -208,6 +222,51 @@ enum ChangeLedger {
     }
 }
 
+/// What a change touched: its files, with the lines added and removed in each.
+struct Footprint: Equatable {
+    struct File: Equatable {
+        let path: String
+        var added: Int
+        var removed: Int
+    }
+
+    struct Area: Equatable {
+        /// The top-level folder, or "" for files at the root.
+        let name: String
+        var files: [File]
+    }
+
+    var files: [File] = []
+    var added: Int { files.reduce(0) { $0 + $1.added } }
+    var removed: Int { files.reduce(0) { $0 + $1.removed } }
+
+    /// The files by top-level folder, the folder with the most files first.
+    var areas: [Area] {
+        var areas: [Area] = []
+        for file in files {
+            let name = file.path.contains("/") ? String(file.path.prefix { $0 != "/" }) : ""
+            if let index = areas.firstIndex(where: { $0.name == name }) { areas[index].files.append(file) } else { areas.append(Area(name: name, files: [file])) }
+        }
+        return areas.enumerated().sorted { ($1.element.files.count, $0.offset) < ($0.element.files.count, $1.offset) }.map(\.element)
+    }
+
+    /// Adds `git diff --numstat` lines: a file seen before has its counts summed (a change of
+    /// several commits); a binary file counts no lines.
+    mutating func add(numstat: String) {
+        for line in numstat.split(separator: "\n") {
+            let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 3, !parts[2].isEmpty else { continue }
+            let added = Int(parts[0]) ?? 0, removed = Int(parts[1]) ?? 0
+            if let index = files.firstIndex(where: { $0.path == parts[2] }) {
+                files[index].added += added
+                files[index].removed += removed
+            } else {
+                files.append(File(path: parts[2], added: added, removed: removed))
+            }
+        }
+    }
+}
+
 extension Attribution.Checkout {
     /// The checkout's ledger, beside its attribution: never in the project's files.
     var ledger: URL { gitDirectory.appendingPathComponent("side/changes.jsonl") }
@@ -222,12 +281,21 @@ final class ChangeLedgerStore: @unchecked Sendable {
     static let commitLimit = 500
     private let queue = DispatchQueue(label: "side.change-ledger", qos: .utility)
 
-    /// A hook event, into the ledger of the checkout its session is in.
+    /// How long after it happened an event still gets a snapshot: one read later (Side wasn't
+    /// running) would record the checkout as it is now, not as it was.
+    static let snapshotWindow: TimeInterval = 30
+
+    /// A hook event, into the ledger of the checkout its session is in. A request and a turn's
+    /// end take a snapshot of the checkout with them.
     func note(_ event: HookEvent) {
-        let events = LedgerEvent.from(event)
+        var events = LedgerEvent.from(event)
         guard !events.isEmpty, let cwd = event.cwd,
               let checkout = Attribution.checkout(of: URL(fileURLWithPath: cwd).appendingPathComponent("x")) else { return }
         queue.async {
+            if let index = events.firstIndex(where: { $0.kind == .request || $0.kind == .turnEnd }),
+               abs(event.at.timeIntervalSinceNow) < Self.snapshotWindow {
+                events[index].snapshot = ChangeSnapshots.take(checkout)
+            }
             Self.append(events, to: checkout)
             DispatchQueue.main.async { NotificationCenter.default.post(name: Self.didChangeNotification, object: nil) }
         }
@@ -239,6 +307,25 @@ final class ChangeLedgerStore: @unchecked Sendable {
             guard let checkout = Attribution.checkout(of: folder.appendingPathComponent("x")) else { return [] }
             let events = Self.events(in: checkout)
             return ChangeLedger.build(events: events, commits: Self.commits(in: checkout, since: events.map(\.at).min()))
+        }
+    }
+
+    /// What `change` touched in the checkout `folder` is in: its commits' files, or for a change
+    /// in progress what differs between the checkout when it began and when its last turn ended
+    /// (now, while a turn is under way). In progress, that includes what anyone else changed
+    /// there in the meantime.
+    func footprint(of change: Change, in folder: URL) -> Footprint {
+        queue.sync {
+            var footprint = Footprint()
+            guard let checkout = Attribution.checkout(of: folder.appendingPathComponent("x")) else { return footprint }
+            if !change.commits.isEmpty {
+                for commit in change.commits {
+                    footprint.add(numstat: GitPaths.runGitRaw(["show", "--numstat", "--no-renames", "--format=", commit.sha], cwd: checkout.root.path).output)
+                }
+            } else if let start = change.startSnapshot, let end = change.endSnapshot ?? ChangeSnapshots.take(checkout) {
+                footprint.add(numstat: ChangeSnapshots.numstat(checkout, from: start, to: end))
+            }
+            return footprint
         }
     }
 
