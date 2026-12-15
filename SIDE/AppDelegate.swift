@@ -471,6 +471,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command == "hooks-read" { HookInbox.shared.start(); HookInbox.shared.read() }
                     // Changes' review queue (phase 4): its entries, one chosen ("queue-select 1",
                     // "queue-select branch").
+                    // Changes as the record of work: its digest and rows, a change opened
+                    // ("ledger-open 0", "ledger-open back"), its brief or its diff.
+                    if command == "ledger-dump" { FileHandle.standardError.write(Data("[ledger]\n\(shell.ledgerForTesting)\n[ledger-end]\n".utf8)) }
+                    if command == "ledger-page" { FileHandle.standardError.write(Data("[ledger-page]\n\(shell.ledgerPageForTesting)\n[ledger-page-end]\n".utf8)) }
+                    if command.hasPrefix("ledger-open ") { shell.ledgerOpenForTesting(Int(command.dropFirst(12))) }
+                    if command.hasPrefix("ledger-mode ") { shell.ledgerModeForTesting(diff: command.hasSuffix("diff")) }
+                    if command == "ledger-reload" { shell.ledgerReloadForTesting() }
                     if command == "queue-dump" { FileHandle.standardError.write(Data("[queue]\n\(shell.reviewQueueForTesting.joined(separator: "\n"))\n[queue-end]\n".utf8)) }
                     if command.hasPrefix("queue-select ") { shell.selectReviewQueueForTesting(Int(command.dropFirst(13))) }
                     if command == "queue-approvals" { FileHandle.standardError.write(Data("[approvals] \(shell.reviewApprovalsForTesting)\n".utf8)) }

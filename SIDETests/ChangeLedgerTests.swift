@@ -72,8 +72,8 @@ final class ChangeLedgerTests: XCTestCase {
             event(.request, "What does this function do?", 50, session: "s3"),
             event(.command, "git commit -m failed", 60, session: "s3", ok: false, duration: 1),
         ]
-        let changes = ChangeLedger.build(events: events, commits: [commit("both", 10), commit("stray", 500), commit("failed", 60)])
-        XCTAssertEqual(changes.count, 3)
+        let changes = ChangeLedger.build(events: events, commits: [commit("both", 10), commit("stray", 500), commit("failed", 60), commit("history", -3600)])
+        XCTAssertEqual(changes.count, 3, "a commit from before the record began is history, not a change")
         XCTAssertTrue(changes.allSatisfy { $0.session == nil }, "\(changes.map(\.session))")
         XCTAssertEqual(Set(changes.flatMap(\.commits).map(\.sha)), ["both", "stray", "failed"])
     }
@@ -132,6 +132,82 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertEqual(footprint.removed, 7)
         XCTAssertEqual(footprint.areas.map(\.name), ["SIDE", "", "docs"])
         XCTAssertEqual(footprint.areas.first?.files.count, 2)
+    }
+
+    // MARK: In words (phase 2)
+
+    private func change(_ events: [LedgerEvent], commits: [Change.Commit] = []) -> Change {
+        ChangeLedger.build(events: [event(.request, "Do the thing that was asked for", 0), event(.edit, "/repo/a", 1)] + events, commits: commits)[0]
+    }
+
+    func testEvidenceIsSaidLiterally() {
+        let tested = change([event(.command, "npm test", 5, ok: false), event(.command, "npm test", 9, ok: true), event(.command, "npm run build", 12, ok: true)])
+        let lines = ChangeWords.evidence(tested) { _ in "14:02" }
+        XCTAssertEqual(lines.map(\.kind), ["Tests", "Builds"])
+        XCTAssertEqual(lines[0].text, "2 runs, 1 failed along the way; the last succeeded at 14:02")
+        XCTAssertEqual(lines[1].text, "1 run; it succeeded at 14:02")
+        XCTAssertEqual(lines[0].command, "npm test")
+        XCTAssertEqual(ChangeWords.verdict(tested).text, "In progress \u{00B7} Tested")
+
+        let stale = change([event(.command, "npm test", 5, ok: true), event(.edit, "/repo/a", 9)])
+        XCTAssertEqual(ChangeWords.evidence(stale) { _ in "14:02" }.first?.text, "1 run; it succeeded at 14:02, before the last edit")
+        XCTAssertEqual(ChangeWords.verdict(stale).state, .needsYou)
+        XCTAssertTrue(ChangeWords.evidence(change([])).isEmpty)
+        XCTAssertEqual(ChangeWords.verdict(change([])).text, "In progress \u{00B7} Nothing was run")
+    }
+
+    func testTheAccountIsTheCommitsOwnWordsThenTheLastReply() {
+        let committed = change([event(.command, "git commit -m x", 20, ok: true, duration: 1), event(.turnEnd, "Done, committed.", 22)],
+                               commits: [commit("abc", 20, "The pill counts its own: it summed every conversation's")])
+        XCTAssertEqual(ChangeWords.account(committed), "It summed every conversation's")
+        XCTAssertEqual(ChangeWords.verdict(committed).text, "Nothing was run")
+        XCTAssertEqual(ChangeWords.account(change([event(.turnEnd, "I renamed the helper.", 5)])), "I renamed the helper.")
+        XCTAssertEqual(ChangeWords.account(change([])), "It left no account.")
+        let stray = ChangeLedger.build(events: [], commits: [commit("abc", 20, "Bump the version")])[0]
+        XCTAssertEqual(ChangeWords.account(stray), "Committed by t outside any session Side saw.")
+        XCTAssertEqual(ChangeWords.verdict(stray).text, "By commit only")
+    }
+
+    func testTheDigestCountsWhatIsNewSinceYouLooked() {
+        let events = [
+            event(.request, "Fix the first thing that broke", 0, session: "s1"), event(.edit, "/repo/a", 1, session: "s1"), event(.command, "npm test", 5, session: "s1", ok: true),
+            event(.request, "Fix the second thing that broke", 100, session: "s2"), event(.edit, "/repo/b", 101, session: "s2"),
+        ]
+        let changes = ChangeLedger.build(events: events, commits: [commit("stray", 200)])
+        XCTAssertEqual(ChangeWords.digest(changes, since: nil), "3 changes from 2 sessions. 1 was tested after its last edit; 1 ran nothing.")
+        XCTAssertEqual(ChangeWords.digest(changes, since: at(50)), "Since you last looked: 2 changes from 1 session. 1 ran nothing.")
+        XCTAssertEqual(ChangeWords.digest(changes, since: at(500)), "Nothing new since you last looked.")
+        XCTAssertEqual(ChangeWords.digest([], since: nil), "")
+    }
+
+    func testChangesAreListedByDayAndSized() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let day: TimeInterval = 86_400
+        let changes = ChangeLedger.build(events: [], commits: [commit("c", 2 * day + 60), commit("b", day + 60), commit("a2", 120), commit("a1", 60)])
+        let days = ChangeWords.days(changes, now: at(2 * day + 3600), calendar: calendar)
+        XCTAssertEqual(days.map(\.changes.count), [1, 1, 2])
+        XCTAssertEqual(Array(days.map(\.title).prefix(2)), ["Today", "Yesterday"])
+        XCTAssertFalse(days[2].title.isEmpty)
+
+        var footprint = Footprint()
+        XCTAssertEqual(ChangeWords.size(footprint), "")
+        footprint.add(numstat: "-\t-\ta.png\n-\t-\tb.png")
+        XCTAssertEqual(ChangeWords.size(footprint), "2 files")
+        footprint.add(numstat: "1200\t3\ta.swift")
+        XCTAssertEqual(ChangeWords.size(footprint), "+1,200 \u{2212}3")
+    }
+
+    func testWhenYouLastLookedIsKeptPerCheckout() throws {
+        let name = "changes-seen-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let seen = ChangesSeen(defaults: defaults)
+        let here = URL(fileURLWithPath: "/tmp/a"), there = URL(fileURLWithPath: "/tmp/b")
+        XCTAssertNil(seen.date(for: here))
+        seen.look(at: here, now: at(10))
+        XCTAssertEqual(ChangesSeen(defaults: defaults).date(for: here), at(10))
+        XCTAssertNil(seen.date(for: there))
     }
 
     // MARK: From hooks, into a checkout

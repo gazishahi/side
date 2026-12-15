@@ -3,7 +3,7 @@ import SideAgents
 
 /// One thing a session did, as the ledger keeps it (SIDE_RFC_CHANGES_LEDGER.md, phase 1): a
 /// request, a shell command and how it ended, an edit, or a turn's end. One JSON line each.
-struct LedgerEvent: Codable, Equatable {
+struct LedgerEvent: Codable, Equatable, Sendable {
     enum Kind: String, Codable {
         case request, command, edit, turnEnd
     }
@@ -52,14 +52,14 @@ struct LedgerEvent: Codable, Equatable {
 /// A change: one session's work in a checkout from one commit to the next, with what was asked,
 /// what was run to check it and what it touched. What follows a session's last commit is its
 /// change in progress. A commit no session explains is a change of its own.
-struct Change: Equatable {
-    struct Request: Equatable {
+struct Change: Equatable, Sendable {
+    struct Request: Equatable, Sendable {
         let at: Date
         let text: String
     }
 
-    struct Evidence: Equatable {
-        enum Kind: String {
+    struct Evidence: Equatable, Sendable {
+        enum Kind: String, Sendable {
             case test, build, check
         }
         let kind: Kind
@@ -68,7 +68,7 @@ struct Change: Equatable {
         let at: Date
     }
 
-    struct Commit: Equatable {
+    struct Commit: Equatable, Sendable {
         let sha: String
         let at: Date
         let author: String
@@ -76,7 +76,7 @@ struct Change: Equatable {
     }
 
     /// What the evidence amounts to, said literally: nothing here means "correct".
-    enum Verdict: Equatable {
+    enum Verdict: Equatable, Sendable {
         /// Tests ran, the last run succeeded, and nothing was edited after it.
         case tested
         /// The last test run failed.
@@ -108,6 +108,9 @@ struct Change: Equatable {
     var endSnapshot: String?
 
     var inProgress: Bool { commits.isEmpty }
+
+    /// What it's known by while it's listed: its first commit, or its session and start.
+    var id: String { commits.first?.sha ?? "\(session ?? "")@\(startedAt.timeIntervalSince1970)" }
 
     var verdict: Verdict {
         guard let lastTest = evidence.last(where: { $0.kind == .test }) else {
@@ -197,7 +200,10 @@ enum ChangeLedger {
             guard let start = change.startSnapshot else { return false }
             return change.endSnapshot != start
         }
-        changes += commits.filter { !claimed.contains($0.sha) }.map {
+        // The record begins with its first event: commits from before it are the project's
+        // history, not changes Side saw being made.
+        let began = events.first?.at.addingTimeInterval(-slack)
+        changes += commits.filter { commit in !claimed.contains(commit.sha) && began.map { commit.at >= $0 } ?? true }.map {
             Change(session: nil, agent: nil, commits: [$0], startedAt: $0.at, endedAt: $0.at)
         }
         return changes.sorted { ($0.endedAt, $0.startedAt) > ($1.endedAt, $1.startedAt) }
@@ -223,14 +229,14 @@ enum ChangeLedger {
 }
 
 /// What a change touched: its files, with the lines added and removed in each.
-struct Footprint: Equatable {
-    struct File: Equatable {
+struct Footprint: Equatable, Sendable {
+    struct File: Equatable, Sendable {
         let path: String
         var added: Int
         var removed: Int
     }
 
-    struct Area: Equatable {
+    struct Area: Equatable, Sendable {
         /// The top-level folder, or "" for files at the root.
         let name: String
         var files: [File]
@@ -329,6 +335,25 @@ final class ChangeLedgerStore: @unchecked Sendable {
         }
     }
 
+    /// `change` as one `git diff`: its commits in order, or for a change in progress what
+    /// differs between the checkout when it began and when its last turn ended (now, while a
+    /// turn is under way).
+    func diff(of change: Change, in folder: URL) -> String {
+        queue.sync {
+            guard let checkout = Attribution.checkout(of: folder.appendingPathComponent("x")) else { return "" }
+            var text = ""
+            if !change.commits.isEmpty {
+                text = change.commits.map { GitPaths.runGitRaw(["show", "--no-color", "--no-ext-diff", "--format=", $0.sha], cwd: checkout.root.path).output }
+                    .filter { !$0.isEmpty }.joined(separator: "\n")
+            } else if let start = change.startSnapshot, let end = change.endSnapshot ?? ChangeSnapshots.take(checkout) {
+                text = ChangeSnapshots.diff(checkout, from: start, to: end)
+            }
+            // Without its last newline, as the diff's reader expects.
+            while text.hasSuffix("\n") { text.removeLast() }
+            return text
+        }
+    }
+
     private static func append(_ events: [LedgerEvent], to checkout: Attribution.Checkout) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
@@ -361,5 +386,24 @@ final class ChangeLedgerStore: @unchecked Sendable {
             guard parts.count == 4, let seconds = TimeInterval(parts[1]) else { return nil }
             return Change.Commit(sha: parts[0], at: Date(timeIntervalSince1970: seconds), author: parts[2], subject: parts[3])
         }
+    }
+}
+
+/// When you last looked at each checkout's changes: what came after is new.
+final class ChangesSeen: @unchecked Sendable {
+    static let shared = ChangesSeen(defaults: .standard)
+    private static let key = "changes.seen"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults) { self.defaults = defaults }
+
+    func date(for root: URL) -> Date? {
+        (defaults.dictionary(forKey: Self.key)?[root.standardizedFileURL.path] as? Double).map(Date.init(timeIntervalSince1970:))
+    }
+
+    func look(at root: URL, now: Date = Date()) {
+        var all = defaults.dictionary(forKey: Self.key) ?? [:]
+        all[root.standardizedFileURL.path] = now.timeIntervalSince1970
+        defaults.set(all, forKey: Self.key)
     }
 }

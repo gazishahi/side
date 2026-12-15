@@ -342,6 +342,9 @@ final class ShellViewController: NSViewController {
     private lazy var makeVC = MakeWorkspaceViewController()
     private lazy var thinkVC = ThinkWorkspaceViewController()
     private lazy var reviewVC = ReviewWorkspaceViewController()
+    /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md), in the review stage's place
+    /// while `changes.ledger` is set; the default once Promote and Publish have moved.
+    private lazy var ledgerVC = ChangesLedgerViewController()
     private lazy var runVC = RunWorkspaceViewController()
     private lazy var tracksVC = TracksWorkspaceViewController()
     private var current: Stage?
@@ -380,7 +383,7 @@ final class ShellViewController: NSViewController {
         // The stages not on screen follow a text-size change too, for when they come back.
         TextScaleFollower.addDetachedViews { [weak self] in
             guard let self else { return [] }
-            return [self.makeVC, self.runVC, self.thinkVC, self.reviewVC, self.tracksVC].filter { $0.isViewLoaded && $0.view.window == nil }.map(\.view)
+            return [self.makeVC, self.runVC, self.thinkVC, self.reviewVC, self.ledgerVC, self.tracksVC].filter { $0.isViewLoaded && $0.view.window == nil }.map(\.view)
         }
         LaunchSignposts.begin("shellViewDidLoad")
         buildLayout()
@@ -1374,6 +1377,12 @@ final class ShellViewController: NSViewController {
         return "tracks=\(rows.joined(separator: ",")) gone=\(store.goneTracksForTesting.map(\.branchName).sorted().joined(separator: ","))"
     }
     var changesForTesting: String { reviewVC.baseModeForTesting }
+    /// The ledger's digest and rows; an opened change's page.
+    var ledgerForTesting: String { ([ledgerVC.digestForTesting] + ledgerVC.rowsForTesting).joined(separator: "\n") }
+    var ledgerPageForTesting: String { ledgerVC.pageForTesting }
+    func ledgerOpenForTesting(_ index: Int?) { if let index { ledgerVC.openForTesting(index) } else { ledgerVC.backForTesting() } }
+    func ledgerModeForTesting(diff: Bool) { ledgerVC.setModeForTesting(diff) }
+    func ledgerReloadForTesting() { ledgerVC.reloadForTesting() }
     var boardForTesting: String { tracksVC.boardForTesting }
     func refreshTracksForTesting() { trackStore?.reconcile() }
     /// What `gh pr list --json …` would have said, taken in as if it had.
@@ -1715,7 +1724,7 @@ final class ShellViewController: NSViewController {
         switch stage {
         case .make: next = makeVC
         case .think: next = thinkVC
-        case .review: next = reviewVC
+        case .review: next = ChangesLedgerViewController.isEnabled ? ledgerVC : reviewVC
         case .run: next = runVC
         case .tracks: next = tracksVC
         }
@@ -2191,6 +2200,7 @@ final class ShellViewController: NSViewController {
         LaunchSignposts.begin("reviewConfigure")
         reviewVC.configure(trackStore: store, sessionStore: context.sessionStore, canonicalRoot: url)
         reviewVC.reloadForTrackSwitch(trackKey: currentTrackKey, workingDirectory: workingDirectory)
+        ledgerVC.show(checkout: workingDirectory)
         LaunchSignposts.end("reviewConfigure")
         // Registered rather than assigned: `store` may already be shared with another window
         // (same project, two windows), and a plain single-assignment `onChange` would let this
@@ -2249,6 +2259,7 @@ final class ShellViewController: NSViewController {
                     self.reloadProjectTasks()
                     self.thinkVC.reloadForTrackSwitch(trackKey: track.branchName)
                     self.reviewVC.reloadForTrackSwitch(trackKey: track.branchName, workingDirectory: workingDirectory)
+                    self.ledgerVC.show(checkout: workingDirectory)
                     self.show(landOn)
                     completion(outcome)
                 case .failure(let error):
@@ -2329,6 +2340,7 @@ final class ShellViewController: NSViewController {
         reloadProjectTasks()
         thinkVC.reloadForTrackSwitch(trackKey: nil)
         reviewVC.reloadForTrackSwitch(trackKey: nil, workingDirectory: workingDirectory)
+        ledgerVC.show(checkout: workingDirectory)
         show(landOn)
     }
 
@@ -2380,6 +2392,7 @@ final class ShellViewController: NSViewController {
         reloadProjectTasks()
         thinkVC.reloadForTrackSwitch(trackKey: target)
         reviewVC.reloadForTrackSwitch(trackKey: target, workingDirectory: workingDirectory)
+        ledgerVC.show(checkout: workingDirectory)
         trackPill.refresh()
         applyWindowChrome()
     }
@@ -2395,6 +2408,7 @@ final class ShellViewController: NSViewController {
         reloadProjectTasks()
         thinkVC.reloadForTrackSwitch(trackKey: branchName)
         reviewVC.reloadForTrackSwitch(trackKey: branchName, workingDirectory: workingDirectory)
+        ledgerVC.show(checkout: workingDirectory)
         show(.make)
     }
 

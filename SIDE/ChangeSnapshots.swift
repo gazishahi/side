@@ -77,6 +77,11 @@ enum ChangeSnapshots {
         return commit.output
     }
 
+    /// What differs between two snapshots, as one `git diff`.
+    static func diff(_ checkout: Attribution.Checkout, from: String, to: String) -> String {
+        GitPaths.runGitRaw(arguments(for: checkout) + ["diff", "--no-color", "--no-ext-diff", from, to], cwd: checkout.root.path).output
+    }
+
     /// What differs between two snapshots, as `git diff --numstat` says it.
     static func numstat(_ checkout: Attribution.Checkout, from: String, to: String) -> String {
         GitPaths.runGitRaw(arguments(for: checkout) + ["diff", "--numstat", "--no-renames", from, to], cwd: checkout.root.path).output

@@ -163,6 +163,18 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    its snapshots.
 2. **The stage.** The list and the page on the record; Read on `DiffDocumentView`. The old stage
    stays reachable behind a default until phase 4.
+   *Built 2026-12-15 (first slice):* `ChangesLedgerViewController`, shown in the review stage's
+   place while `changes.ledger` is set (`defaults write com.shahi.side changes.ledger -bool YES`;
+   off by default until Promote and Publish have moved, phase 3): the sentence ("Since you last
+   looked: 3 changes from 2 sessions. 2 were tested after their last edit; 1 ran nothing."),
+   the changes by day (time, title, the evidence in words, lines), "Seen up to here" between
+   what's new and what was listed when the stage was last left (`ChangesSeen`); a change opens
+   as a page (asked, what it says it did, evidence, footprint by folder) with Brief and Diff, the
+   diff in `DiffDocumentView`; Esc goes back. The words are `ChangeWords`, pure. Commits from
+   before the record's first event are history and aren't listed. Checked on screen:
+   `scripts/uitest/check-changes-ledger.sh`. Not yet: comments on the diff's lines, flagged
+   files first and mechanical changes folded in Read, keyboard movement through the list, the
+   push and pull request line, the account as Markdown.
 3. **Acting on a change.** Ask, Undo with its refusal, Mark understood, Commit for work in
    progress, the push and pull request line. Promote moves to Branches.
 4. **Removal.** The queue, approvals, the timeline, the summary card, their tests and UI checks.
