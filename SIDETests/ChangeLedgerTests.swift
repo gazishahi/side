@@ -163,6 +163,8 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertEqual(ChangeWords.verdict(committed).text, "Nothing was run")
         XCTAssertEqual(ChangeWords.account(change([event(.turnEnd, "I renamed the helper.", 5)])), "I renamed the helper.")
         XCTAssertEqual(ChangeWords.account(change([])), "It left no account.")
+        let reverted = ChangeLedger.build(events: [], commits: [commit("abc", 20, "Revert \"The pill counts its own: it summed every conversation's\"")])[0]
+        XCTAssertEqual(reverted.title, "Revert \u{201C}The pill counts its own\u{201D}")
         let stray = ChangeLedger.build(events: [], commits: [commit("abc", 20, "Bump the version")])[0]
         XCTAssertEqual(ChangeWords.account(stray), "Committed by t outside any session Side saw.")
         XCTAssertEqual(ChangeWords.verdict(stray).text, "By commit only")
@@ -208,6 +210,152 @@ final class ChangeLedgerTests: XCTestCase {
         seen.look(at: here, now: at(10))
         XCTAssertEqual(ChangesSeen(defaults: defaults).date(for: here), at(10))
         XCTAssertNil(seen.date(for: there))
+    }
+
+    // MARK: Acting on a change (phase 3)
+
+    func testACommitMadeFromSideIsItsSessionsAndAnUndoneChangeIsGone() {
+        let asked = [event(.request, "Add the logout helper to the session", 0), event(.edit, "/repo/a", 1), event(.turnEnd, "", 5)]
+        let committed = ChangeLedger.build(events: asked + [event(.commit, "abc", 900)], commits: [commit("abc", 900, "Add the logout helper")])
+        XCTAssertEqual(committed.count, 1, "not listed again as a commit nobody made")
+        XCTAssertEqual(committed.first?.session, "s1")
+        XCTAssertEqual(committed.first?.commits.map(\.sha), ["abc"])
+        XCTAssertEqual(committed.first?.requests.count, 1)
+
+        XCTAssertTrue(ChangeLedger.build(events: asked + [event(.undone, "", 10)], commits: []).isEmpty)
+        let after = ChangeLedger.build(events: asked + [event(.undone, "", 10), event(.request, "Try it another way instead", 20), event(.edit, "/repo/b", 21)], commits: [])
+        XCTAssertEqual(after.map(\.title), ["Try it another way instead"], "what the session does next is another change")
+    }
+
+    func testUnderstoodIsKeptPerCheckout() throws {
+        let name = "changes-understood-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let seen = ChangesSeen(defaults: defaults)
+        let here = URL(fileURLWithPath: "/tmp/a"), there = URL(fileURLWithPath: "/tmp/b")
+        seen.setUnderstood("abc", true, in: here)
+        seen.setUnderstood("def", true, in: here)
+        XCTAssertEqual(ChangesSeen(defaults: defaults).understood(in: here), ["abc", "def"])
+        XCTAssertTrue(seen.understood(in: there).isEmpty)
+        seen.setUnderstood("abc", false, in: here)
+        XCTAssertEqual(seen.understood(in: here), ["def"])
+    }
+
+    func testWhatGitCouldNotApplyToIsNamed() {
+        XCTAssertEqual(ChangeActions.failedPaths("error: patch failed: Sources/a.txt:3\nerror: Sources/a.txt: patch does not apply\nerror: b.txt: No such file or directory\nwarning: x"),
+                       ["Sources/a.txt", "b.txt"])
+    }
+
+    /// A repository with one file and one commit; `git` runs in it as a person would.
+    private func repository(_ body: (URL, ([String]) -> String) throws -> Void) throws {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("ledger-act-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try "one\ntwo\nthree\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let git: ([String]) -> String = { arguments in GitPaths.runGit(["-c", "user.email=t@t", "-c", "user.name=t"] + arguments, cwd: repo.path).output }
+        for arguments in [["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"], ["config", "commit.gpgsign", "false"], ["add", "-A"]] { _ = git(arguments) }
+        // Long before any record begins: history, not a change (a commit within the clock's
+        // slack of the first event would be listed).
+        let then = ["GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2020-01-01T00:00:00Z"]
+        XCTAssertTrue(GitPaths.runGit(["commit", "-qm", "init"], cwd: repo.path, extraEnvironment: then).success)
+        try body(repo, git)
+    }
+
+    /// Why it was refused; nil when it was done.
+    private func refusal(_ result: Result<Void, ChangeActions.Refusal>) -> ChangeActions.Refusal? {
+        if case .failure(let refusal) = result { return refusal }
+        return nil
+    }
+
+    private func read(_ repo: URL, _ name: String) -> String? { try? String(contentsOf: repo.appendingPathComponent(name), encoding: .utf8) }
+    private func write(_ repo: URL, _ name: String, _ text: String) throws { try text.write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+
+    func testUndoingACommittedChangeRevertsItOrRefusesWhole() throws {
+        try repository { repo, git in
+            let checkout = try XCTUnwrap(Attribution.checkout(of: repo.appendingPathComponent("a.txt")))
+            try write(repo, "a.txt", "one\nTWO\nthree\n")
+            _ = git(["commit", "-qam", "Shout the second line"])
+            let sha = git(["rev-parse", "HEAD"])
+            let change = Change(session: "s1", agent: "claude", commits: [Change.Commit(sha: sha, at: Date(), author: "t", subject: "Shout the second line")], startedAt: Date(), endedAt: Date())
+
+            // Work that isn't committed in a file it would rewrite: refused, the work kept.
+            try write(repo, "a.txt", "one\nTWO\nthree\nfour\n")
+            XCTAssertEqual(refusal(ChangeActions.undo(change, in: checkout)), .uncommitted(["a.txt"]))
+            XCTAssertEqual(read(repo, "a.txt"), "one\nTWO\nthree\nfour\n")
+            _ = git(["checkout", "-q", "--", "a.txt"])
+
+            // Later work on the same line: refused, and git isn't left mid-revert.
+            try write(repo, "a.txt", "one\nTWO!\nthree\n")
+            _ = git(["commit", "-qam", "Louder"])
+            let head = git(["rev-parse", "HEAD"])
+            XCTAssertEqual(refusal(ChangeActions.undo(change, in: checkout)), .builtOn(["a.txt"]))
+            XCTAssertEqual(git(["rev-parse", "HEAD"]), head)
+            XCTAssertEqual(git(["status", "--porcelain"]), "")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: repo.appendingPathComponent(".git/REVERT_HEAD").path))
+
+            // With that out of the way, it's reverted by a new commit; nothing is rewritten.
+            _ = git(["revert", "--no-edit", head])
+            XCTAssertNil(refusal(ChangeActions.undo(change, in: checkout)))
+            XCTAssertEqual(read(repo, "a.txt"), "one\ntwo\nthree\n")
+            XCTAssertEqual(git(["log", "-1", "--format=%s"]), "Revert \"Shout the second line\"")
+            XCTAssertEqual(git(["rev-list", "--count", "HEAD"]), "5")
+        }
+    }
+
+    func testAChangeInProgressIsCommittedAsItsSessionsWithOnlyItsFiles() throws {
+        try repository { repo, git in
+            try write(repo, "notes.txt", "mine\n")
+            let store = ChangeLedgerStore()
+            func now() -> TimeInterval { Date().timeIntervalSince1970.rounded(.down) }
+            store.note(hook("UserPromptSubmit", at: now(), cwd: repo.path, ["prompt": "Shout the second line and add a helper"]))
+            _ = store.changes(in: repo)
+            try write(repo, "a.txt", "one\nTWO\nthree\n")
+            try write(repo, "helper.txt", "helper\n")
+
+            var change = try XCTUnwrap(store.changes(in: repo).first)
+            XCTAssertEqual(refusal(store.commit(change, message: "Shout", in: repo)), .stillWorking)
+            store.note(hook("Stop", at: now(), cwd: repo.path))
+            change = try XCTUnwrap(store.changes(in: repo).first)
+            XCTAssertNil(refusal(store.commit(change, message: "Shout the second line", in: repo)))
+
+            XCTAssertEqual(git(["log", "-1", "--format=%s"]), "Shout the second line")
+            XCTAssertEqual(git(["show", "--name-only", "--format=", "HEAD"]).split(separator: "\n").map(String.init).sorted(), ["a.txt", "helper.txt"])
+            XCTAssertEqual(git(["status", "--porcelain"]), "?? notes.txt", "what was there before the request isn't its")
+            let changes = store.changes(in: repo)
+            XCTAssertEqual(changes.count, 1, "the commit is the change's, not a stray one")
+            XCTAssertEqual(changes.first?.session, "s1")
+            XCTAssertEqual(changes.first?.inProgress, false)
+            XCTAssertEqual(changes.first?.requests.count, 1)
+        }
+    }
+
+    func testUndoingAChangeInProgressTakesItOutOfTheFilesOrRefuses() throws {
+        try repository { repo, git in
+            try write(repo, "notes.txt", "mine\n")
+            let store = ChangeLedgerStore()
+            func now() -> TimeInterval { Date().timeIntervalSince1970.rounded(.down) }
+            store.note(hook("UserPromptSubmit", at: now(), cwd: repo.path, ["prompt": "Shout the second line and add a helper"]))
+            _ = store.changes(in: repo)
+            try write(repo, "a.txt", "one\nTWO\nthree\n")
+            try write(repo, "helper.txt", "helper\n")
+            store.note(hook("Stop", at: now(), cwd: repo.path))
+            let change = try XCTUnwrap(store.changes(in: repo).first)
+
+            // Someone changed the same line since: refused, everything as it was.
+            try write(repo, "a.txt", "one\nTWO!\nthree\n")
+            XCTAssertEqual(refusal(store.undo(change, in: repo)), .builtOn(["a.txt"]))
+            XCTAssertEqual(read(repo, "a.txt"), "one\nTWO!\nthree\n")
+            XCTAssertNotNil(read(repo, "helper.txt"))
+            XCTAssertEqual(store.changes(in: repo).count, 1)
+
+            try write(repo, "a.txt", "one\nTWO\nthree\nfour, added later elsewhere\n")
+            XCTAssertNil(refusal(store.undo(change, in: repo)))
+            XCTAssertEqual(read(repo, "a.txt"), "one\ntwo\nthree\nfour, added later elsewhere\n", "what came after, on other lines, stays")
+            XCTAssertNil(read(repo, "helper.txt"), "the file it made is gone")
+            XCTAssertEqual(read(repo, "notes.txt"), "mine\n")
+            XCTAssertTrue(store.changes(in: repo).isEmpty, "an undone change leaves the ledger")
+            _ = git(["status"])
+        }
     }
 
     // MARK: From hooks, into a checkout

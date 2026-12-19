@@ -109,6 +109,38 @@ $U shot $OUT/seen-dark.png > /dev/null
 $U post "ledger-open 2"; sleep 1
 $U shot $OUT/page-dark.png > /dev/null
 
+# Acting on a change (phase 3): understood, ask, commit what's in progress, undo what's committed.
+actions() { $U post ledger-actions; sleep 0.6; grep '^\[ledger-actions\]' $ROOT/side.log | tail -1; }
+$U post "appearance light" "ledger-open back"; sleep 1
+$U post "ledger-open 2"; sleep 1
+a=$(actions)
+check "a committed change: Ask, Undo, Mark Understood" '[[ $a == "[ledger-actions] Ask…, Undo…, Mark Understood" ]]' "$a"
+$U shot $OUT/actions.png > /dev/null
+$U post "ledger-act understood"; sleep 0.5
+a=$(actions)
+check "marked understood" '[[ $a == *"Understood ✓"* ]]' "$a"
+$U post "ledger-act ask Why two retries and not three?"; sleep 0.5
+a=$(actions)
+check "asked: for a session outside Side, copied and kept for it" '[[ $a == *"asked copied: About your change “Login retries twice” (Login.swift): Why two retries and not three?"* ]]' "$a"
+$U post "ledger-open 1"; sleep 1
+a=$(actions)
+check "a commit no session made: nobody to ask" '[[ $a == "[ledger-actions] Undo…, Mark Understood"* ]]' "$a"
+$U post "ledger-open 0"; sleep 1
+a=$(actions)
+check "a change in progress can be committed" '[[ $a == "[ledger-actions] Ask…, Undo…, Commit…, Mark Understood"* ]]' "$a"
+$U post "ledger-act commit Add a logout helper"; sleep 3
+check "committed, with only its file" '[[ $(git -C $P log -1 --format=%s) == "Add a logout helper" && $(git -C $P show --name-only --format= HEAD) == "Sources/Logout.swift" ]]' "$(git -C $P log -1 --stat)"
+l=$(ledger); echo "$l" | sed 's/^/     /'
+check "it's the same change, now committed, and the tick shows on the one understood" '[[ $(echo "$l" | sed -n 2p) == "Add a logout helper | Nothing was run | +4 −0" && $l == *"Login retries twice | Tested | +1 −0 | understood"* && $(echo "$l" | grep -c "|") == 3 ]]' "$l"
+$U shot $OUT/understood.png > /dev/null
+$U post "ledger-open 2"; sleep 1
+$U post "ledger-act undo"; sleep 3
+check "undone by a new commit; nothing rewritten" '[[ $(git -C $P log -1 --format=%s) == "Revert \"Login retries twice: "* && $(cat $P/Sources/Login.swift) != *retry* && $(git -C $P rev-list --count HEAD) == 5 ]]' "$(git -C $P log --oneline)"
+l=$(ledger); echo "$l" | sed 's/^/     /'
+check "and the revert is listed" '[[ $(echo "$l" | sed -n 2p) == "Revert “Login retries twice” | By commit only | +0 −1" ]]' "$l"
+a=$(actions)
+check "nothing was refused" '[[ $a != *"refused"* ]]' "$a"
+
 check "nothing of Side's in the repository's refs" '[[ $(git -C $P for-each-ref | wc -l | tr -d " ") == 1 ]]' "$(git -C $P for-each-ref)"
 kill $STAND_IN 2>/dev/null
 $U quit

@@ -6,6 +6,9 @@ import SideAgents
 struct LedgerEvent: Codable, Equatable, Sendable {
     enum Kind: String, Codable {
         case request, command, edit, turnEnd
+        /// From Side, not a hook: the person committed the session's change in progress (the
+        /// text is the commit), or took it back out of the files.
+        case commit, undone
     }
     var kind: Kind
     var at: Date
@@ -125,7 +128,12 @@ struct Change: Equatable, Sendable {
     /// ("Yes" and "go ahead" don't).
     var title: String {
         if let subject = commits.first?.subject {
-            return subject.range(of: ": ").map { String(subject[..<$0.lowerBound]) } ?? subject
+            func short(_ subject: String) -> String { subject.range(of: ": ").map { String(subject[..<$0.lowerBound]) } ?? subject }
+            // git's own `Revert "<subject>"`: the title inside it, not cut at its colon.
+            if subject.hasPrefix("Revert \""), subject.hasSuffix("\"") {
+                return "Revert \u{201C}\(short(String(subject.dropFirst(8).dropLast())))\u{201D}"
+            }
+            return short(subject)
         }
         let texts = requests.map { ChangeLedger.firstLine($0.text) }
         return texts.first { $0.count > 24 } ?? texts.first ?? ""
@@ -156,8 +164,9 @@ enum ChangeLedger {
             for commit in commits where window.contains(commit.at) { claims[commit.sha, default: []].insert(index) }
         }
         var commitsByEvent: [Int: [Change.Commit]] = [:]
-        var claimed: Set<String> = []
-        for commit in commits.sorted(by: { $0.at < $1.at }) {
+        // A commit Side made for a session's change is that session's, whenever it was made.
+        var claimed = Set(events.filter { $0.kind == .commit }.map(\.text))
+        for commit in commits.sorted(by: { $0.at < $1.at }) where !claimed.contains(commit.sha) {
             guard let indices = claims[commit.sha], Set(indices.map { events[$0].session }).count == 1, let index = indices.min() else { continue }
             commitsByEvent[index, default: []].append(commit)
             claimed.insert(commit.sha)
@@ -190,6 +199,13 @@ enum ChangeLedger {
             case .turnEnd:
                 if !event.text.isEmpty { change.account = event.text }
                 change.endSnapshot = event.snapshot
+            case .commit:
+                if let commit = commits.first(where: { $0.sha == event.text }) { change.commits.append(commit) }
+            case .undone:
+                // Taken back out of the files: it isn't a change any more, and what the session
+                // does next starts another.
+                open[event.session] = nil
+                continue
             }
             open[event.session] = change
         }
@@ -354,6 +370,38 @@ final class ChangeLedgerStore: @unchecked Sendable {
         }
     }
 
+    /// Takes `change` back out (`ChangeActions.undo`); an undone change in progress leaves the
+    /// ledger with it.
+    func undo(_ change: Change, in folder: URL) -> Result<Void, ChangeActions.Refusal> {
+        queue.sync {
+            guard let checkout = Attribution.checkout(of: folder.appendingPathComponent("x")) else { return .failure(.nothingToDo) }
+            let result = ChangeActions.undo(change, in: checkout)
+            if case .success = result, change.inProgress, let session = change.session {
+                Self.append([LedgerEvent(kind: .undone, at: Date(), session: session, agent: change.agent ?? "", text: "")], to: checkout)
+            }
+            Self.changed()
+            return result
+        }
+    }
+
+    /// Commits a change in progress (`ChangeActions.commit`); the commit is recorded as its
+    /// session's, so the change becomes a committed one and no stray commit is listed.
+    func commit(_ change: Change, message: String, in folder: URL) -> Result<Void, ChangeActions.Refusal> {
+        queue.sync {
+            guard let checkout = Attribution.checkout(of: folder.appendingPathComponent("x")) else { return .failure(.nothingToDo) }
+            let result = ChangeActions.commit(change, message: message, in: checkout)
+            if case .success(let sha) = result, let session = change.session {
+                Self.append([LedgerEvent(kind: .commit, at: Date(), session: session, agent: change.agent ?? "", text: sha)], to: checkout)
+            }
+            Self.changed()
+            return result.map { _ in () }
+        }
+    }
+
+    private static func changed() {
+        DispatchQueue.main.async { NotificationCenter.default.post(name: didChangeNotification, object: nil) }
+    }
+
     private static func append(_ events: [LedgerEvent], to checkout: Attribution.Checkout) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
@@ -389,10 +437,27 @@ final class ChangeLedgerStore: @unchecked Sendable {
     }
 }
 
-/// When you last looked at each checkout's changes: what came after is new.
+/// When you last looked at each checkout's changes (what came after is new), and which of them
+/// you marked understood.
 final class ChangesSeen: @unchecked Sendable {
     static let shared = ChangesSeen(defaults: .standard)
     private static let key = "changes.seen"
+    private static let understoodKey = "changes.understood"
+    /// The most changes remembered as understood per checkout; the oldest marks go first.
+    static let understoodLimit = 500
+
+    func understood(in root: URL) -> Set<String> {
+        Set(defaults.dictionary(forKey: Self.understoodKey)?[root.standardizedFileURL.path] as? [String] ?? [])
+    }
+
+    func setUnderstood(_ id: String, _ understood: Bool, in root: URL) {
+        var all = defaults.dictionary(forKey: Self.understoodKey) ?? [:]
+        var ids = (all[root.standardizedFileURL.path] as? [String] ?? []).filter { $0 != id }
+        if understood { ids.append(id) }
+        all[root.standardizedFileURL.path] = Array(ids.suffix(Self.understoodLimit))
+        defaults.set(all, forKey: Self.understoodKey)
+    }
+
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults) { self.defaults = defaults }

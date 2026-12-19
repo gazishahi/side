@@ -177,6 +177,17 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    push and pull request line, the account as Markdown.
 3. **Acting on a change.** Ask, Undo with its refusal, Mark understood, Commit for work in
    progress, the push and pull request line. Promote moves to Branches.
+   *Built 2026-12-19 (first slice):* on a change's page, **Ask…** (to its session's terminal
+   tab in Side, else copied and kept for `read_review`), **Undo…** (`ChangeActions.undo`: a
+   committed change's commits reverted by new commits, newest first; a change in progress taken
+   out of the files between its snapshots; refused whole, saying why, when later work changed
+   the same lines, when files it would rewrite hold uncommitted work, or while its agent is
+   still working), **Commit…** for a change in progress (`ChangeActions.commit`: only the files
+   that differ between its snapshots, as they are now; recorded in the ledger as its session's,
+   so it becomes that change committed and no stray commit is listed) and **Mark Understood**
+   (kept per checkout, a tick on its row). The ledger gains two events of Side's own, `commit`
+   and `undone`. Not yet: the push and pull request line, Promote in Branches, the new stage as
+   the default, and asking a new session about a change whose session is gone.
 4. **Removal.** The queue, approvals, the timeline, the summary card, their tests and UI checks.
 5. **Attention.** Flags calibrated on real projects; "since you last looked" in the activity
    pill; then C's digest if the flags hold up.

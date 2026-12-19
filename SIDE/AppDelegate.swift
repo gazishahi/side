@@ -478,6 +478,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command.hasPrefix("ledger-open ") { shell.ledgerOpenForTesting(Int(command.dropFirst(12))) }
                     if command.hasPrefix("ledger-mode ") { shell.ledgerModeForTesting(diff: command.hasSuffix("diff")) }
                     if command == "ledger-reload" { shell.ledgerReloadForTesting() }
+                    // A change's actions ("ledger-act understood", "undo", "commit <message>", "ask <text>").
+                    if command == "ledger-actions" { FileHandle.standardError.write(Data("[ledger-actions] \(shell.ledgerActionsForTesting)\n".utf8)) }
+                    if command.hasPrefix("ledger-act ") { shell.ledgerActForTesting(String(command.dropFirst(11))) }
                     if command == "queue-dump" { FileHandle.standardError.write(Data("[queue]\n\(shell.reviewQueueForTesting.joined(separator: "\n"))\n[queue-end]\n".utf8)) }
                     if command.hasPrefix("queue-select ") { shell.selectReviewQueueForTesting(Int(command.dropFirst(13))) }
                     if command == "queue-approvals" { FileHandle.standardError.write(Data("[approvals] \(shell.reviewApprovalsForTesting)\n".utf8)) }

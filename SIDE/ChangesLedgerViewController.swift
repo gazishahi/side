@@ -127,6 +127,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     private var changes: [Change] = []
     private var footprints: [String: Footprint] = [:]
     private var seenUntil: Date?
+    private var understood: Set<String> = []
     private var opened: Change?
     private var generation = 0
     private var reloadScheduled = false
@@ -138,6 +139,12 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     private let pageBar = NSStackView()
     private let backButton = NSButton(title: "Changes", target: nil, action: nil)
     private let modeControl = NSSegmentedControl(labels: ["Brief", "Diff"], trackingMode: .selectOne, target: nil, action: nil)
+    private let askButton = ChangesLedgerViewController.actionButton("Ask\u{2026}", help: "Ask its agent about this change, or for something different")
+    private let undoButton = ChangesLedgerViewController.actionButton("Undo\u{2026}", help: "Take this change back out")
+    private let commitButton = ChangesLedgerViewController.actionButton("Commit\u{2026}", help: "Commit this change\u{2019}s files")
+    private let understoodButton = ChangesLedgerViewController.actionButton("Mark Understood", help: "Mark this change as one you\u{2019}ve understood")
+    private(set) var lastFailure: String?
+    private(set) var lastAsked: String?
     private let diffViewer = DiffDocumentView()
     private let emptyState: DS.EmptyState = {
         let state = DS.EmptyState()
@@ -172,7 +179,13 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         pageBar.orientation = .horizontal
         pageBar.alignment = .centerY
-        for item in [backButton, spacer, modeControl] as [NSView] { pageBar.addArrangedSubview(item) }
+        pageBar.spacing = DS.Spacing.m
+        for (button, action) in [(askButton, #selector(askTapped)), (undoButton, #selector(undoTapped)), (commitButton, #selector(commitTapped)), (understoodButton, #selector(understoodTapped))] {
+            button.target = self
+            button.action = action
+        }
+        for item in [backButton, spacer, askButton, undoButton, commitButton, understoodButton, modeControl] as [NSView] { pageBar.addArrangedSubview(item) }
+        pageBar.setCustomSpacing(DS.Spacing.xl + DS.Spacing.m, after: understoodButton)
         for item in [pageBar, diffViewer, emptyState] as [NSView] {
             item.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(item)
@@ -246,6 +259,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         footprints = [:]
         opened = nil
         seenUntil = folder.flatMap(ChangesSeen.shared.date(for:))
+        understood = folder.map(ChangesSeen.shared.understood(in:)) ?? []
         if isViewLoaded { showMode(); reload() }
     }
 
@@ -363,7 +377,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
                 }
                 let verdict = ChangeWords.verdict(change)
                 add(LedgerRow(time: ChangeWords.time(change.endedAt), title: change.title, verdict: verdict.text, state: verdict.state,
-                              size: ChangeWords.size(footprints[change.id])) { [weak self] in self?.open(change) }, to: listStack)
+                              size: ChangeWords.size(footprints[change.id]), understood: understood.contains(change.id)) { [weak self] in self?.open(change) }, to: listStack)
             }
         }
     }
@@ -413,7 +427,167 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
             section("Footprint")
             add(Self.label(change.editedFiles.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "), font: DS.Text.body(), color: .secondaryLabelColor, wraps: true), to: pageStack)
         }
+        refreshActions(change)
         if modeControl.selectedSegment == 1 { loadDiff(change) }
+    }
+
+    // MARK: Acting on a change (phase 3)
+
+    private static func actionButton(_ title: String, help: String) -> NSButton {
+        let button = NSButton(title: title, target: nil, action: nil)
+        button.bezelStyle = .accessoryBarAction
+        button.controlSize = .small
+        button.font = DS.Text.caption(.medium)
+        button.toolTip = help
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return button
+    }
+
+    /// Ask needs a session to ask; Commit, something not committed; Undo, something to take out.
+    private func refreshActions(_ change: Change) {
+        askButton.isHidden = change.session == nil
+        commitButton.isHidden = !change.inProgress
+        undoButton.isHidden = change.inProgress && change.startSnapshot == nil
+        understoodButton.title = understood.contains(change.id) ? "Understood \u{2713}" : "Mark Understood"
+    }
+
+    @objc private func understoodTapped() {
+        guard let opened, let root else { return }
+        let now = !understood.contains(opened.id)
+        ChangesSeen.shared.setUnderstood(opened.id, now, in: root)
+        understood = ChangesSeen.shared.understood(in: root)
+        refreshActions(opened)
+        renderList()
+    }
+
+    @objc private func askTapped() {
+        guard let opened, let window = view.window, opened.session != nil else { return }
+        let name = opened.agent.map(ProgramMarks.displayName) ?? "its agent"
+        let inSide = ReviewWorkspaceViewController.terminalTab(of: author(of: opened)) != nil
+        let alert = NSAlert()
+        alert.messageText = "What do you want to ask \(name)?"
+        alert.informativeText = inSide ? "It\u{2019}s sent to its terminal tab, about this change."
+            : "Its session isn\u{2019}t in a Side terminal: this is copied for you to paste there, and kept for it to read with Side\u{2019}s tools."
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 96))
+        let text = NSTextView(frame: scroll.bounds)
+        text.font = DS.Text.body()
+        text.isRichText = false
+        text.allowsUndo = true
+        scroll.documentView = text
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: inSide ? "Send" : "Copy")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = text
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            self?.ask(opened, text.string)
+        }
+    }
+
+    private func author(of change: Change) -> Author { Author(kind: .session, sessionID: change.session, agent: change.agent) }
+
+    /// "About your change “Login retries twice” (Login.swift): …"
+    static func question(_ text: String, about change: Change, files: [String]) -> String {
+        "About your change \u{201C}\(change.title)\u{201D}" + (files.isEmpty ? "" : " (\(ReviewWorkspaceViewController.fileList(files)))") + ": \(text)"
+    }
+
+    /// Into the session's tab when Side has it, as a paste then Return; else copied, and kept for
+    /// the agent to collect with `read_review`.
+    private func ask(_ change: Change, _ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let session = change.session else { return }
+        let message = Self.question(text, about: change, files: footprints[change.id]?.files.map(\.path) ?? change.editedFiles)
+        if let tab = ReviewWorkspaceViewController.terminalTab(of: author(of: change)) {
+            tab.viewController.terminalView.paste(text: message)
+            tab.viewController.terminalView.send(text: "\r")
+            lastAsked = "terminal: " + message
+        } else {
+            // A UI test never takes the person's clipboard.
+            if !AppDelegate.isUITesting {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(message, forType: .string)
+            }
+            ReviewComments.shared.add(message, forSession: session)
+            lastAsked = "copied: " + message
+        }
+    }
+
+    @objc private func undoTapped() {
+        guard let opened, let window = view.window else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Undo \u{201C}\(opened.title)\u{201D}?"
+        alert.informativeText = opened.inProgress
+            ? "Its changes are taken out of the files, as if never written. This can\u{2019}t be undone from Side. It\u{2019}s refused if later work changed the same lines."
+            : "\(opened.commits.count == 1 ? "Its commit is" : "Its \(opened.commits.count) commits are") reverted by \(opened.commits.count == 1 ? "a new commit" : "new commits"); nothing is rewritten. It\u{2019}s refused if later work changed the same lines."
+        alert.addButton(withTitle: "Undo")
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            self?.undo(opened)
+        }
+    }
+
+    private func undo(_ change: Change) {
+        run(thenBack: true) { root in ChangeLedgerStore.shared.undo(change, in: root) }
+    }
+
+    @objc private func commitTapped() {
+        guard let opened, opened.inProgress, let window = view.window else { return }
+        let files = footprints[opened.id]?.files.count ?? 0
+        let alert = NSAlert()
+        alert.messageText = "Commit this change?"
+        alert.informativeText = "\(files == 0 ? "Its files are" : files == 1 ? "Its file is" : "Its \(files) files are") committed as they are now; nothing else in the folder is."
+        let field = NSTextField(string: opened.title)
+        field.placeholderString = "Commit message"
+        field.frame = NSRect(x: 0, y: 0, width: 360, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Commit")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            self?.commit(opened, message: field.stringValue)
+        }
+    }
+
+    private func commit(_ change: Change, message: String) {
+        let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return report("A commit needs a message.") }
+        run(thenBack: true) { root in ChangeLedgerStore.shared.commit(change, message: message, in: root) }
+    }
+
+    /// Off the main thread; then the ledger again, or what stopped it.
+    private func run(thenBack: Bool, _ action: @escaping @Sendable (URL) -> Result<Void, ChangeActions.Refusal>) {
+        guard let root else { return }
+        for button in [askButton, undoButton, commitButton] { button.isEnabled = false }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = action(root)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                for button in [self.askButton, self.undoButton, self.commitButton] { button.isEnabled = true }
+                switch result {
+                case .success:
+                    self.lastFailure = nil
+                    if thenBack { self.back() }
+                case .failure(let refusal):
+                    self.report(refusal.message)
+                }
+                self.reload()
+            }
+        }
+    }
+
+    private func report(_ message: String) {
+        lastFailure = message
+        guard let window = view.window, !AppDelegate.isUITesting else { return }
+        let alert = NSAlert()
+        alert.messageText = "That wasn\u{2019}t done"
+        alert.informativeText = message
+        alert.beginSheetModal(for: window)
     }
 
     private func section(_ name: String) {
@@ -508,6 +682,23 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         return pageStack.arrangedSubviews.map { ($0 as? NSTextField)?.stringValue ?? ($0 as? LedgerDescribed)?.summary ?? "" }.joined(separator: "\n")
     }
     func reloadForTesting() { seenUntil = root.flatMap(ChangesSeen.shared.date(for:)); reload() }
+    /// The opened change's actions, what was last refused, what was last asked.
+    var actionsForTesting: String {
+        [askButton, undoButton, commitButton, understoodButton].filter { !$0.isHidden }.map(\.title).joined(separator: ", ")
+            + (lastFailure.map { " | refused: \($0)" } ?? "") + (lastAsked.map { " | asked \($0)" } ?? "")
+    }
+    /// The actions without their sheets: "understood", "undo", "commit <message>", "ask <text>".
+    func actForTesting(_ action: String) {
+        guard let opened else { return }
+        let parts = action.split(separator: " ", maxSplits: 1).map(String.init)
+        switch parts.first {
+        case "understood": understoodTapped()
+        case "undo": undo(opened)
+        case "commit": commit(opened, message: parts.count > 1 ? parts[1] : "")
+        case "ask": ask(opened, parts.count > 1 ? parts[1] : "")
+        default: break
+        }
+    }
 }
 
 private final class LedgerFlippedView: NSView {
@@ -530,8 +721,8 @@ private final class LedgerRow: NSView, LedgerDescribed {
         }
     }
 
-    init(time: String, title: String, verdict: String, state: DS.StatusState, size: String, action: @escaping () -> Void) {
-        summary = [title, verdict, size].joined(separator: " | ")
+    init(time: String, title: String, verdict: String, state: DS.StatusState, size: String, understood: Bool, action: @escaping () -> Void) {
+        summary = ([title, verdict, size] + (understood ? ["understood"] : [])).joined(separator: " | ")
         self.action = action
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -542,7 +733,15 @@ private final class LedgerRow: NSView, LedgerDescribed {
         let status = DS.StatusLabel(state: state, text: verdict)
         let lines = ChangesLedgerViewController.label(size, font: .monospacedDigitSystemFont(ofSize: DS.Text.caption().pointSize, weight: .regular), color: .tertiaryLabelColor)
         lines.alignment = .right
-        for view in [when, name, status, lines] as [NSView] { addSubview(view) }
+        // Understood: a quiet tick after the title, and the title steps back.
+        let tick = NSImageView(image: NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Understood") ?? NSImage())
+        tick.symbolConfiguration = .init(pointSize: DS.Text.caption().pointSize, weight: .semibold)
+        tick.contentTintColor = .tertiaryLabelColor
+        tick.translatesAutoresizingMaskIntoConstraints = false
+        tick.isHidden = !understood
+        tick.setContentCompressionResistancePriority(.required, for: .horizontal)
+        if understood { name.textColor = .secondaryLabelColor }
+        for view in [when, name, tick, status, lines] as [NSView] { addSubview(view) }
         status.setContentCompressionResistancePriority(.required, for: .horizontal)
         lines.setContentCompressionResistancePriority(.required, for: .horizontal)
         when.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -553,7 +752,9 @@ private final class LedgerRow: NSView, LedgerDescribed {
             when.centerYAnchor.constraint(equalTo: centerYAnchor),
             name.leadingAnchor.constraint(equalTo: when.trailingAnchor, constant: DS.Spacing.m),
             name.centerYAnchor.constraint(equalTo: centerYAnchor),
-            status.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: DS.Spacing.xl),
+            tick.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: DS.Spacing.s),
+            tick.centerYAnchor.constraint(equalTo: centerYAnchor),
+            status.leadingAnchor.constraint(greaterThanOrEqualTo: tick.trailingAnchor, constant: DS.Spacing.xl),
             status.centerYAnchor.constraint(equalTo: centerYAnchor),
             lines.leadingAnchor.constraint(equalTo: status.trailingAnchor, constant: DS.Spacing.xl),
             lines.widthAnchor.constraint(greaterThanOrEqualToConstant: 84),
@@ -562,7 +763,7 @@ private final class LedgerRow: NSView, LedgerDescribed {
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("\(title), \(verdict), \(size), \(time)")
+        setAccessibilityLabel("\(title), \(verdict), \(size), \(time)" + (understood ? ", understood" : ""))
         toolTip = title
     }
 

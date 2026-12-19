@@ -1383,6 +1383,8 @@ final class ShellViewController: NSViewController {
     func ledgerOpenForTesting(_ index: Int?) { if let index { ledgerVC.openForTesting(index) } else { ledgerVC.backForTesting() } }
     func ledgerModeForTesting(diff: Bool) { ledgerVC.setModeForTesting(diff) }
     func ledgerReloadForTesting() { ledgerVC.reloadForTesting() }
+    var ledgerActionsForTesting: String { ledgerVC.actionsForTesting }
+    func ledgerActForTesting(_ action: String) { ledgerVC.actForTesting(action) }
     var boardForTesting: String { tracksVC.boardForTesting }
     func refreshTracksForTesting() { trackStore?.reconcile() }
     /// What `gh pr list --json …` would have said, taken in as if it had.
