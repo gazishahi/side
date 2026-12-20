@@ -52,6 +52,12 @@ for line in sys.stdin:
         waiting = m["id"]; command_running = True
         up({"sessionUpdate": "tool_call", "toolCallId": "r", "title": "Read a.txt", "kind": "read", "status": "completed", "locations": [{"path": "a.txt"}]})
         up({"sessionUpdate": "tool_call", "toolCallId": "x", "title": "make test", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make test"}})
+    elif meth == "session/prompt" and "LONE" in "".join(b.get("text", "") for b in m["params"].get("prompt", [])):
+        # A command with nothing foldable beside it: no read before it, an answer after.
+        up({"sessionUpdate": "tool_call", "toolCallId": "l", "title": "make test", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make test"}})
+        up({"sessionUpdate": "tool_call_update", "toolCallId": "l", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]})
+        up({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
     elif meth == "_session/steering":
         said = "".join(b.get("text", "") for b in m["params"].get("prompt", []))
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": "injected"}})
@@ -275,6 +281,13 @@ for line in sys.stdin:
         XCTAssertEqual(think.blocksForTesting, ["user", "group 2", "user", "text"], "the turn over: the command is in the group")
         think.reloadForTrackSwitch(trackKey: track.branchName)
         XCTAssertEqual(think.blocksForTesting, ["user", "group 2", "user", "text"], "opened again: the same")
+
+        // 2026-12-20: a command alone, with nothing foldable beside it, crashed Side as the turn
+        // ended (a run of one block removed the range after itself, which is backwards).
+        harness.send("LONE please")
+        waitUntil(30) { think.blocksForTesting.count == 7 }
+        waitUntil(0.5) { false }
+        XCTAssertEqual(think.blocksForTesting.suffix(3), ["user", "group 1", "text"], "alone: folded into a group of its own")
     }
 
     /// A card capped narrower than the column (an edit's diff, 620 wide) ends short of the

@@ -2056,7 +2056,8 @@ final class ThinkWorkspaceViewController: NSViewController, NSPopoverDelegate {
                 // The work ran until what follows it began (the answer), commands included.
                 first.endedAt = end + 1 < blocks.count ? blocks[end + 1].entries.first.flatMap { entries.indices.contains($0) ? entries[$0].createdAt : nil } : Date()
                 for other in run.dropFirst() { other.slot.removeFromSuperview() }
-                blocks.removeSubrange((index + 1)...end)
+                // A run of one has nothing after it to remove: `(index + 1)...end` is backwards.
+                if end > index { blocks.removeSubrange((index + 1)...end) }
                 for entry in first.entries { setEntryView(nil, at: entry) }
                 if let old = first.slot.content { foldReplaced[ObjectIdentifier(first.slot)] = old }
                 first.slot.fill(buildBlock(first))
