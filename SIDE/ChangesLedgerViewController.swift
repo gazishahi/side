@@ -39,6 +39,11 @@ enum ChangeWords {
         return "About your change to \(path), \(place): \(comment.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
+    /// "a, b, c and 4 more".
+    static func names(_ items: [String]) -> String {
+        items.count <= 4 ? items.joined(separator: ", ") : items.prefix(3).joined(separator: ", ") + " and \(items.count - 3) more"
+    }
+
     static func count(_ number: Int, _ noun: String) -> String { "\(number.formatted()) \(noun)\(number == 1 ? "" : "s")" }
 
     /// One line per kind of evidence: "Tests", "4 runs, 1 failed along the way; the last
@@ -80,7 +85,7 @@ enum ChangeWords {
     }
 
     /// " 2 were tested after their last edit; 1 ran nothing.": how sessions' changes were checked.
-    private static func checked(_ changes: [Change]) -> String {
+    static func checked(_ changes: [Change]) -> String {
         let tested = changes.filter { $0.session != nil && $0.verdict == .tested }.count
         let nothing = changes.filter { $0.session != nil && $0.verdict == .nothingRun }.count
         let failing = changes.filter { $0.session != nil && $0.verdict == .failing }.count
@@ -420,7 +425,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
                     footprints[change.id] = footprint
                     let look = ChangeLedgerStore.shared.look(of: change, in: root, lines: footprint.added + footprint.removed)
                     if !look.signals.isEmpty { signals[change.id] = look.signals }
-                    if !look.skipped.isEmpty { reading[change.id] = look }
+                    if !look.skipped.isEmpty || !look.newTests.isEmpty { reading[change.id] = look }
                 }
             }
             let pushState = ChangeActions.pushState(cwd: root.path)
@@ -521,6 +526,15 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         section(change.session == nil ? "What it is" : "What it says it did")
         add(Self.label(ChangeWords.account(change), font: DS.Text.body(), color: .labelColor, wraps: true, selectable: true), to: pageStack)
 
+        let notes = ChangeSignals.notes(change)
+        if !notes.isEmpty {
+            section("What it chose or left undone")
+            for note in notes {
+                let quote = LedgerQuote(text: note)
+                add(quote, to: pageStack)
+                pageStack.setCustomSpacing(DS.Spacing.s, after: quote)
+            }
+        }
         let flagged = signals[change.id] ?? []
         if !flagged.isEmpty {
             section("Worth a look")
@@ -544,6 +558,10 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
                 let row = LedgerFactRow(name: line.kind, text: line.text, detail: line.command, textColor: line.ok ? .labelColor : DS.Color.statusFailed)
                 add(row, to: pageStack)
                 pageStack.setCustomSpacing(DS.Spacing.xs, after: row)
+            }
+            // What it adds to what checks the code, beside what it ran.
+            if let tests = reading[change.id]?.newTests, !tests.isEmpty {
+                add(LedgerFactRow(name: "New tests", text: "It adds \(ChangeWords.count(tests.count, "test")).", detail: ChangeWords.names(tests), textColor: .labelColor), to: pageStack)
             }
         }
 

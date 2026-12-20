@@ -693,11 +693,65 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertEqual(ChangeReading.sentence(files: 2, skipped: [.init(path: "go.sum", reason: .lockfile)]), "1 of 2 files is worth reading. The other is mechanical: 1 lockfile.")
     }
 
+    func testWhatItChoseOrLeftUndoneIsQuotedFromItsOwnWords() {
+        let first = "Done.\n\n- **Retries** are capped at two rather than three, since the server rate-limits the third.\n- I left the legacy path alone.\nThe build is clean."
+        let last = "Committed. I couldn't run the UI check here, so the sheet is not verified on screen. Everything else is as you asked."
+        let events = [event(.turnEnd, first, 20), event(.request, "Yes, commit it", 30), event(.command, "git commit -qm x", 40, ok: true, duration: 1), event(.turnEnd, last, 45)]
+        let change = change(events, commits: [commit("abc", 40, "Login retries twice: it gave up after one failure. Not yet: the sign-up form")])
+        XCTAssertEqual(change.replies, [first, last])
+        XCTAssertEqual(ChangeSignals.notes(change), [
+            "Retries are capped at two rather than three, since the server rate-limits the third.",
+            "I left the legacy path alone.",
+            "I couldn\u{2019}t run the UI check here, so the sheet is not verified on screen.".replacingOccurrences(of: "\u{2019}", with: "'"),
+            "Not yet: the sign-up form",
+        ])
+        XCTAssertEqual(ChangeSignals.notes(change, limit: 2).count, 2)
+        XCTAssertEqual(ChangeSignals.notes(change, limit: 2).last, "Not yet: the sign-up form", "the later ones, nearer how it ended")
+        XCTAssertTrue(ChangeSignals.notes(ChangeLedger.build(events: [], commits: [commit("abc", 40, "Left for now: nothing")])[0]).isEmpty, "a commit no session made has nobody's account")
+        XCTAssertEqual(ChangeSignals.sentences("1. First thing done here. Second thing done too.\n## A heading line\nok"), ["First thing done here.", "Second thing done too."])
+    }
+
+    func testTheTestsAChangeAddsAreNamed() {
+        let added = diff([("SIDETests/LoginTests.swift", ["+    func testRetriesTwice() {", "-    func testOld() {", "+    func testOld() throws {", "+    func testRetriesTwice() {"], false),
+                          ("Sources/Login.swift", ["+    func testHook() {"], false)])
+        XCTAssertEqual(ChangeSignals.newTests(in: added), ["testRetriesTwice"], "once each, not one whose line only changed, and only in test files")
+    }
+
+    func testPromoteSaysWhatTheRecordHasOfTheBranch() throws {
+        try repository { repo, git in
+            let store = ChangeLedgerStore.shared
+            func now() -> TimeInterval { Date().timeIntervalSince1970.rounded(.down) }
+            XCTAssertNil(TrackLanding.recordNote(branch: "main", baseRef: "main", cwd: repo.path))
+            _ = git(["checkout", "-q", "-b", "feature"])
+            store.note(hook("UserPromptSubmit", at: now(), cwd: repo.path, ["prompt": "Shout the second line"]))
+            _ = store.changes(in: repo)
+            try write(repo, "a.txt", "one\nTWO\nthree\n")
+            _ = git(["commit", "-qam", "Shout the second line"])
+            store.note(hook("PostToolUse", at: now(), cwd: repo.path, ["tool_name": "Bash", "tool_input": ["command": "git commit -qam msg"], "duration_ms": 900]))
+            store.note(hook("Stop", at: now(), cwd: repo.path))
+            XCTAssertEqual(store.changes(in: repo).first?.commits.count, 1)
+            XCTAssertEqual(TrackLanding.recordNote(branch: "feature", baseRef: "main", cwd: repo.path),
+                           "The record has 1 change in it. 1 ran nothing. You haven\u{2019}t opened 1 that wasn\u{2019}t tested.")
+        }
+    }
+
     /// Calibration: the signals over a real repository's record (`SIDE_SIGNALS_REPO`, a clone
     /// outside ~/Documents with its `.git/side/changes.jsonl`), written to `SIDE_SIGNALS_OUT`
     /// for reading. A signal is kept only if what this prints is nearly always true.
     func testSignalsOverARealRecord() throws {
         let environment = ProcessInfo.processInfo.environment
+        // Real replies (`SIDE_SIGNALS_REPLIES`, a JSON list of them): what would be quoted from each.
+        if let replies = environment["SIDE_SIGNALS_REPLIES"], let data = FileManager.default.contents(atPath: replies), let texts = try? JSONDecoder().decode([String].self, from: data) {
+            var out: [String] = [], quoted = 0, sentences = 0
+            for text in texts {
+                let notes = ChangeSignals.notes(change([event(.turnEnd, text, 20)]), limit: 100)
+                sentences += ChangeSignals.sentences(text).count
+                quoted += notes.count
+                out += ["---"] + notes.map { "> " + $0 }
+            }
+            out.append("\(quoted) of \(sentences) sentences quoted, from \(texts.count) replies")
+            try out.joined(separator: "\n").write(toFile: (environment["SIDE_SIGNALS_OUT"] ?? "/tmp/side-signals.txt") + ".notes", atomically: true, encoding: .utf8)
+        }
         guard let path = environment["SIDE_SIGNALS_REPO"] else { throw XCTSkip("set SIDE_SIGNALS_REPO") }
         let repo = URL(fileURLWithPath: path)
         let store = ChangeLedgerStore()
@@ -712,6 +766,7 @@ final class ChangeLedgerTests: XCTestCase {
             if !look.skipped.isEmpty { setAside += 1; mechanical += look.skipped.count; files += look.files }
             lines.append("\(change.commits.first.map { String($0.sha.prefix(7)) } ?? "in progress") [\(ChangeWords.verdict(change, signals: signals))] \(change.title)")
             for signal in signals { lines.append("    \(signal.text) \(signal.detail)") }
+            for note in ChangeSignals.notes(change) { lines.append("    > \(note)") }
             let worth = ChangeReading.sentence(files: look.files, skipped: look.skipped)
             if !worth.isEmpty { lines.append("    \(worth) \(look.skipped.map { ($0.path as NSString).lastPathComponent }.joined(separator: ", "))") }
         }

@@ -133,6 +133,55 @@ enum ChangeSignals {
         return signals
     }
 
+    /// The tests a change adds, by name: declared on an added line and on no removed one.
+    static func newTests(in diff: UnifiedDiff) -> [String] {
+        var added: [String] = [], removed: Set<String> = []
+        for file in diff.files where isTestFile(file.path) {
+            for line in file.hunks.flatMap(\.lines) {
+                if line.kind == .added { added += testNames(in: line.text) } else if line.kind == .removed { removed.formUnion(testNames(in: line.text)) }
+            }
+        }
+        var seen: Set<String> = []
+        return added.filter { !removed.contains($0) && seen.insert($0).inserted }
+    }
+
+    // MARK: What it chose, assumed or left undone
+
+    /// Words an agent uses when it says it chose between things, assumed something, or left
+    /// something undone or unchecked.
+    private static let choices = try! NSRegularExpression(
+        pattern: #"\b(?:instead of|rather than|I (?:chose|decided|opted|picked|went with|kept|left|skipped|assumed|did ?n[o'\u2019]t|have ?n[o'\u2019]t|could ?n[o'\u2019]t|was ?n[o'\u2019]t able)|assum(?:ed|ing|es)\b|not (?:yet|verified|tested|checked|run|implemented|done|covered|included|handled|carried over|calibrated)|un(?:tested|verified|checked)|left (?:out|as is|alone|unchanged|in place|for later)|for now|out of scope|TODO|follow[- ]up|known (?:limitation|issue)|does ?n[o'\u2019]t (?:yet |)(?:handle|cover|support)|still (?:fails?|failing|needs?|missing|broken)|trade-?off|workaround|temporar(?:y|ily)|hard-?coded|placeholder|stubbed)"#,
+        options: [.caseInsensitive])
+
+    /// The sentences in which the change's agent says what it chose, assumed or left undone, in
+    /// its own words and in the order it said them: from each turn's last reply and from its
+    /// commits. The last `limit` when there are more, since later ones are nearer how it ended.
+    static func notes(_ change: Change, limit: Int = 6) -> [String] {
+        guard change.session != nil else { return [] }
+        var notes: [String] = []
+        for text in change.replies + change.commits.map(\.subject) {
+            for sentence in sentences(text) where choices.firstMatch(in: sentence, range: NSRange(sentence.startIndex..., in: sentence)) != nil {
+                let note = sentence.count > 320 ? String(sentence.prefix(320)) + "\u{2026}" : sentence
+                if !notes.contains(note) { notes.append(note) }
+            }
+        }
+        return Array(notes.suffix(limit))
+    }
+
+    /// A reply as sentences: by line, then at a full stop, without headings, list marks or
+    /// emphasis.
+    static func sentences(_ text: String) -> [String] {
+        text.split(separator: "\n").flatMap { line -> [String] in
+            var line = line.trimmingCharacters(in: .whitespaces)
+            // A heading names what follows; it says nothing itself.
+            if line.hasPrefix("#") { return [] }
+            if let mark = line.range(of: #"^(?:[-*\u2022]|\d+[.)])\s+"#, options: .regularExpression) { line.removeSubrange(mark) }
+            line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
+            return line.replacingOccurrences(of: #"(?<=[.!?])\s+(?=[A-Z\u201C"`])"#, with: "\n", options: .regularExpression)
+                .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count > 12 }
+        }
+    }
+
     // MARK: Dependencies added
 
     /// A dependency a manifest's added line names, by the manifest's file name.
@@ -188,10 +237,7 @@ enum ChangeSignals {
 
     private static func name(_ path: String) -> String { (path as NSString).lastPathComponent }
 
-    /// "a, b, c and 4 more".
-    private static func list(_ items: [String]) -> String {
-        items.count <= 4 ? items.joined(separator: ", ") : items.prefix(3).joined(separator: ", ") + " and \(items.count - 3) more"
-    }
+    private static func list(_ items: [String]) -> String { ChangeWords.names(items) }
 }
 
 /// Which of a change's files are worth reading (SIDE_RFC_CHANGES_LEDGER.md, phase 5): most of a

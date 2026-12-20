@@ -100,8 +100,11 @@ struct Change: Equatable, Sendable {
     /// The files edits were seen in, in order. Not the whole footprint: most edits are made by
     /// shell commands that report nothing, so a committed change's files come from its commits.
     var editedFiles: [String] = []
-    /// What the agent said when its last turn ended, when the hook carries it.
+    /// What the agent said when its last turn ended (`Stop` carries it: `last_assistant_message`,
+    /// checked against Claude Code 2.1.353).
     var account = ""
+    /// What it said at the end of each of its turns, in order; `account` is the last.
+    var replies: [String] = []
     var startedAt: Date
     var endedAt: Date
     var lastEditAt: Date?
@@ -200,7 +203,10 @@ enum ChangeLedger {
                 if !change.editedFiles.contains(event.text) { change.editedFiles.append(event.text) }
                 change.lastEditAt = event.at
             case .turnEnd:
-                if !event.text.isEmpty { change.account = event.text }
+                if !event.text.isEmpty {
+                    change.account = event.text
+                    change.replies.append(event.text)
+                }
                 change.endSnapshot = event.snapshot
             case .commit:
                 if let commit = commits.first(where: { $0.sha == event.text }) { change.commits.append(commit) }
@@ -382,7 +388,8 @@ final class ChangeLedgerStore: @unchecked Sendable {
         guard lines <= ChangeSignals.lineLimit else { return ChangeLook(signals: ChangeSignals.read(change, diff: nil)) }
         let text = diff(of: change, in: folder)
         let plan = ChangeReading.plan(text)
-        return ChangeLook(signals: ChangeSignals.read(change, diff: UnifiedDiff.parse(text)), files: plan.files, skipped: plan.skipped)
+        let parsed = UnifiedDiff.parse(text)
+        return ChangeLook(signals: ChangeSignals.read(change, diff: parsed), files: plan.files, skipped: plan.skipped, newTests: ChangeSignals.newTests(in: parsed))
     }
 
     /// Takes `change` back out (`ChangeActions.undo`); an undone change in progress leaves the
@@ -457,7 +464,9 @@ struct ChangeLook: Equatable, Sendable {
     var signals: [ChangeSignal] = []
     var files = 0
     var skipped: [ChangeReading.Skipped] = []
-    var isEmpty: Bool { signals.isEmpty && skipped.isEmpty }
+    /// The tests it adds, by name.
+    var newTests: [String] = []
+    var isEmpty: Bool { signals.isEmpty && skipped.isEmpty && newTests.isEmpty }
 }
 
 /// When you last looked at each checkout's changes (what came after is new), and which of them

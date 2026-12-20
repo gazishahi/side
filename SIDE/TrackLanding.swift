@@ -224,6 +224,7 @@ final class TrackLanding {
         } else if let staleness {
             detail += "\n\n" + staleness
         }
+        if let recorded = Self.recordNote(branch: track.branchName, baseRef: baseRef, cwd: track.workingDirectoryPath ?? target.root.path) { detail += "\n\n" + recorded }
         if let orphaned {
             alert.alertStyle = .warning
             detail += "\n\n" + orphaned
@@ -297,6 +298,20 @@ final class TrackLanding {
               let verifiedIndex = newestFirst.firstIndex(where: { $0.verification?.passed == true }) else { return nil }
         let behind = verifiedIndex
         return "The last passing verification was \(behind) checkpoint\(behind == 1 ? "" : "s") ago. The newest changes have not been verified."
+    }
+
+    /// What the record of work says of the changes a promote would land (Changes): how many,
+    /// how they were checked, and how many of the untested were never opened. Nil when the
+    /// record has none of them.
+    nonisolated static func recordNote(branch: String, baseRef: String, cwd: String) -> String? {
+        let ahead = GitPaths.runGitRaw(["rev-list", "--max-count=\(ChangeActions.unpushedLimit)", "\(baseRef)..\(branch)"], cwd: cwd)
+        let folder = URL(fileURLWithPath: cwd, isDirectory: true)
+        let landing = ChangeWords.unpushed(ChangeLedgerStore.shared.changes(in: folder), commits: ahead.output.split(separator: "\n").map(String.init))
+        guard ahead.success, !landing.isEmpty else { return nil }
+        var note = "The record has \(ChangeWords.count(landing.count, "change")) in it." + ChangeWords.checked(landing)
+        let unlooked = ChangeWords.unlooked(landing, opened: ChangesSeen.shared.opened(in: folder)).count
+        if unlooked > 0 { note += " You haven\u{2019}t opened \(unlooked) that \(unlooked == 1 ? "wasn\u{2019}t" : "weren\u{2019}t") tested." }
+        return note
     }
 
     static func baseRef(for track: Track, trackStore: TrackStore) -> String {

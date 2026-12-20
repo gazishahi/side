@@ -171,7 +171,7 @@ event UserPromptSubmit lg-3 '"prompt":"Tidy the login tests"'; read_hooks
 printf 'func testRetries() {\n}\n' > $P/Tests/LoginTests.swift
 git -C $P -c user.email=t@t -c user.name=t commit -qam "Tidy the login tests: one covered the other, and the tests pass"
 event PostToolUse lg-3 '"tool_name":"Bash","tool_input":{"command":"git commit -qam msg"},"duration_ms":1500'
-event Stop lg-3; read_hooks
+event Stop lg-3 '"last_assistant_message":"Tidied and committed.\n\n- I left the retry test alone for now.\n- Everything else is as you asked."'; read_hooks
 $U post ledger-reload; sleep 2
 l=$(ledger); echo "$l" | sed 's/^/     /'
 check "a row says what's worth a look" '[[ $l == *"Tidy the login tests | Nothing was run · says tests pass · removes tests | +0 −2"* ]]' "$l"
@@ -179,6 +179,7 @@ check "and the push line counts it" '[[ $l == *"(push) 2 changes aren’t on ori
 $U shot $OUT/signals-list.png > /dev/null
 $U post "ledger-open 0"; sleep 1
 p=$(page); echo "$p" | sed 's/^/     /'
+check "and quotes what it says it left" '[[ $p == *"> I left the retry test alone for now."* && $p != *"> Everything else"* ]]' "$p"
 check "its page says each as a fact" '[[ $p == *"Its account: It says its tests pass; no test ran while it worked."*"Tests: It removes 1 test and adds none: 1 fewer than before. (testGivesUp)"* ]]' "$p"
 $U shot $OUT/signals-page.png > /dev/null
 # The hunks worth reading: what's mechanical is said, and comes last in the diff, folded.

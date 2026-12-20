@@ -266,6 +266,17 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    something set aside, 114 of their 972 files, nearly all of it `project.pbxproj` and
    images. The same run found a false alarm in item 1 (skip markers quoted in a test's string
    literals read as skips), so tests and skips are now read only at the start of a line.
+   *Built 2026-12-19 (item 4, and what of item 3 a diff can say):* `Stop` carries the agent's
+   last reply (`last_assistant_message`, checked against Claude Code 2.1.353), so a change
+   keeps what its agent said at the end of each turn (`Change.replies`). Its page quotes, under
+   "What it chose or left undone", the sentences in which the agent says it chose between
+   things, assumed something, or left something undone or unchecked (`ChangeSignals.notes`:
+   from every turn and its commit, in its own words, the last six). On 40 real replies from
+   this project's sessions: 54 of 756 sentences quoted, the caveats a long reply buries ("I
+   haven't checked the flash in dark mode."). Of item 3, the tests a change adds are named in
+   its evidence ("New tests"). Not built, because nothing reports them: before-and-after
+   screenshots, and what changed in the public interface. Promote's sheet now also says what
+   the record has of the branch's changes (`TrackLanding.recordNote`).
    One rule over all four: a signal ships only when it is nearly always right. The prototype's
    first flags marked 6 of 14 changes, and a list like that is ignored. Also here: "since you
    last looked" in the activity pill.
