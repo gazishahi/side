@@ -158,9 +158,12 @@ enum ChangeWords {
 /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md, phase 2): every change made in the
 /// checkout, newest first, under a sentence saying what's new; a change opens as a page (what
 /// was asked, what the agent says it did, what was run to check it, what it touched) with its
-/// diff one switch away. Shown in place of the review stage while `changes.ledger` is set.
+/// diff one switch away. The review stage in a git repository; a plain folder keeps the old one,
+/// where its turns are undone, until the record covers it.
 final class ChangesLedgerViewController: NSViewController, StageChromeProviding {
-    static var isEnabled: Bool { UserDefaults.standard.bool(forKey: "changes.ledger") }
+    /// On unless `changes.ledger` is set to NO, which brings the old review stage back until it
+    /// goes (phase 4).
+    static var isEnabled: Bool { UserDefaults.standard.object(forKey: "changes.ledger") == nil || UserDefaults.standard.bool(forKey: "changes.ledger") }
     /// The widest the list and a page's text run: past this a line is too long to read.
     static let columnWidth: CGFloat = 760
     static let listLimit = 200

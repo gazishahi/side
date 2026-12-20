@@ -342,8 +342,8 @@ final class ShellViewController: NSViewController {
     private lazy var makeVC = MakeWorkspaceViewController()
     private lazy var thinkVC = ThinkWorkspaceViewController()
     private lazy var reviewVC = ReviewWorkspaceViewController()
-    /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md), in the review stage's place
-    /// while `changes.ledger` is set; the default once Promote and Publish have moved.
+    /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md): the review stage in a git
+    /// repository. `reviewVC` is the old one, still a plain folder's (its turns are undone there).
     private lazy var ledgerVC = ChangesLedgerViewController()
     private lazy var runVC = RunWorkspaceViewController()
     private lazy var tracksVC = TracksWorkspaceViewController()
@@ -1388,6 +1388,9 @@ final class ShellViewController: NSViewController {
     var ledgerPushWarningForTesting: String { ledgerVC.pushWarningForTesting }
     var boardForTesting: String { tracksVC.boardForTesting }
     func refreshTracksForTesting() { trackStore?.reconcile() }
+    func promoteForTesting(branch: String) { tracksVC.promoteForTesting(branch: branch) }
+    var tracksStatusForTesting: String { tracksVC.statusForTesting }
+    func tracksMenuForTesting(branch: String) -> String { tracksVC.menuForTesting(branch: branch) }
     /// What `gh pr list --json …` would have said, taken in as if it had.
     func pullRequestsForTesting(_ json: String) { if let found = GitHubCLI.parsePullRequests(json) { trackStore?.applyPullRequests(found) } }
     var trackDetailForTesting: String { tracksVC.detailTextForTesting }
@@ -1727,7 +1730,7 @@ final class ShellViewController: NSViewController {
         switch stage {
         case .make: next = makeVC
         case .think: next = thinkVC
-        case .review: next = ChangesLedgerViewController.isEnabled ? ledgerVC : reviewVC
+        case .review: next = ChangesLedgerViewController.isEnabled && trackStore?.repoState != .notAGitRepo ? ledgerVC : reviewVC
         case .run: next = runVC
         case .tracks: next = tracksVC
         }

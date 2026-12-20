@@ -23,6 +23,8 @@ git branch feature-old
 git worktree add -q -b feature-live $W
 cd - > /dev/null
 
+# The old review stage, until it goes (SIDE_RFC_CHANGES_LEDGER.md, phase 4).
+export SIDE_UIT_ARGS="-changes.ledger NO"
 $U launch $P; sleep 2
 $U post "window-size 1200 760" "stage tracks"; sleep 2
 line=$(tracks); echo "     $line"
@@ -45,6 +47,20 @@ git -C $P checkout -q from-terminal; sleep 2
 line=$(tracks); echo "     $line"
 check "a checkout in a terminal makes its branch the window's track" '[[ $line == *"from-terminal:active:main*"* ]]' "$line"
 git -C $P checkout -q main; sleep 2
+
+# Landing a branch is done in Branches (SIDE_RFC_CHANGES_LEDGER.md, phase 3).
+echo "live" > $W/live.txt && git -C $W add -A && git -C $W -c user.email=t@t -c user.name=t commit -qm "Add the live file"
+$U post "stage tracks"; sleep 1
+$U post "tracks-menu feature-live"; sleep 0.7
+line=$(grep '^\[tracks-menu\]' $ROOT/side.log | tail -1); echo "     $line"
+check "a branch's menu promotes and publishes it" '[[ $line == *"Promote to main…, Push or Open Pull Request…"* ]]' "$line"
+$U post "tracks-promote feature-live"; sleep 3
+$U post tracks-status; sleep 0.7
+line=$(grep '^\[tracks-status\]' $ROOT/side.log | tail -1); echo "     $line"
+check "promoted from Branches: said, and main has the merge" '[[ $line == "[tracks-status] ✓ Promoted to main ("* && -f $P/live.txt && $(git -C $P log -1 --format=%s main) == Merge* ]]' "$line / $(git -C $P log --oneline -2 main)"
+line=$(tracks); echo "     $line"
+check "and the track is completed" '[[ $line == *"feature-live:completed"* ]]' "$line"
+$U shot $OUT/promoted.png > /dev/null
 
 echo "changed" >> $P/README.md
 echo "new" > $P/notes.txt

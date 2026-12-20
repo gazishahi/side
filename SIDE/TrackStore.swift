@@ -164,7 +164,7 @@ final class TrackStore {
         case gitInitFailed(String)
         case gitWorktreeFailed(String)
         /// A parent track can't be deleted out from under tracks still stacked on it — their
-        /// base resolution (`ReviewWorkspaceViewController.baseRef`) depends on the parent's
+        /// base resolution (`TrackLanding.baseRef`) depends on the parent's
         /// `Track` record existing, not just its branch, so deleting it would silently strand
         /// every child's base/promote-target logic.
         case cannotDeleteTrackWithLiveChildren

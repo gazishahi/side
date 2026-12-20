@@ -51,7 +51,7 @@ final class DataIntegrityAuditTests: XCTestCase {
         // Detach the merge root: the user is inspecting an old commit.
         git(["checkout", "-q", "--detach", "main"])
 
-        let outcome = ReviewWorkspaceViewController.performMerge(branchName: "feature", baseRef: "main", intent: "", cwd: root.path)
+        let outcome = TrackLanding.performMerge(branchName: "feature", baseRef: "main", intent: "", cwd: root.path)
         XCTAssertFalse(outcome.succeeded, outcome.message)
         XCTAssertTrue(outcome.message.contains("detached"), outcome.message)
         // The one thing that must be true: main did not move, and nothing claimed it did.
@@ -65,7 +65,7 @@ final class DataIntegrityAuditTests: XCTestCase {
         git(["add", "."])
         git(["commit", "-q", "-m", "feature work"])
         git(["checkout", "-q", "main"])
-        let outcome = ReviewWorkspaceViewController.performMerge(branchName: "feature", baseRef: "main", intent: "did it", cwd: root.path)
+        let outcome = TrackLanding.performMerge(branchName: "feature", baseRef: "main", intent: "did it", cwd: root.path)
         XCTAssertTrue(outcome.succeeded, outcome.message)
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("b.txt").path))
     }
@@ -297,17 +297,17 @@ final class DataIntegrityAuditTests: XCTestCase {
 
         let stranded = store.unpromotedChildren(of: parent)
         XCTAssertEqual(stranded.map(\.id), [live.id], "a completed child has already landed in the parent")
-        let note = ReviewWorkspaceViewController.unpromotedStackNote(stranded, baseRef: "main")
+        let note = TrackLanding.unpromotedStackNote(stranded, baseRef: "main")
         XCTAssertTrue(note?.contains("\u{201C}Search results UI\u{201D} is stacked on this track") == true, note ?? "no note")
-        XCTAssertNil(ReviewWorkspaceViewController.unpromotedStackNote([], baseRef: "main"))
+        XCTAssertNil(TrackLanding.unpromotedStackNote([], baseRef: "main"))
 
         // The parent lands on main, then its child is restacked there.
-        XCTAssertTrue(ReviewWorkspaceViewController.performMerge(branchName: parent.branchName, baseRef: "main", intent: parent.intent, cwd: root.path).succeeded)
+        XCTAssertTrue(TrackLanding.performMerge(branchName: parent.branchName, baseRef: "main", intent: parent.intent, cwd: root.path).succeeded)
         store.restackChildren(of: parent)
         guard let restacked = store.tracks.first(where: { $0.id == live.id }) else { return XCTFail("child vanished") }
         XCTAssertNil(restacked.parentTrackId)
         XCTAssertEqual(store.tracks.first(where: { $0.id == landed.id })?.parentTrackId, parent.id, "a landed child keeps its history")
-        XCTAssertEqual(ReviewWorkspaceViewController.baseRef(for: restacked, trackStore: store), "main")
+        XCTAssertEqual(TrackLanding.baseRef(for: restacked, trackStore: store), "main")
         XCTAssertEqual(GitPaths.runGit(["rev-list", "--count", "main..\(restacked.branchName)"], cwd: root.path).output, "1",
                        "only the child's own commit is ahead of main")
     }
@@ -335,11 +335,11 @@ final class DataIntegrityAuditTests: XCTestCase {
         XCTAssertFalse(store.setBase(of: [current(a.id)], to: c.id), "a loop")
         XCTAssertNil(current(a.id).parentTrackId)
         XCTAssertTrue(store.setBase(of: [current(c.id)], to: d.id))
-        XCTAssertEqual(ReviewWorkspaceViewController.baseRef(for: current(c.id), trackStore: store), current(d.id).branchName)
+        XCTAssertEqual(TrackLanding.baseRef(for: current(c.id), trackStore: store), current(d.id).branchName)
         store.setStatus(.archived, for: current(d.id))
         XCTAssertFalse(store.setBase(of: [current(b.id)], to: d.id), "an archived track isn't a base")
         XCTAssertTrue(store.setBase(of: [current(c.id)], to: nil), "the default branch")
-        XCTAssertEqual(ReviewWorkspaceViewController.baseRef(for: current(c.id), trackStore: store), "main")
+        XCTAssertEqual(TrackLanding.baseRef(for: current(c.id), trackStore: store), "main")
     }
 
     /// A branch turned into a track is stacked on the track it was cut from, not compared with
@@ -401,7 +401,7 @@ final class DataIntegrityAuditTests: XCTestCase {
         let landed = create("Landed"), archived = create("Archived"), dirty = create("Dirty"), secret = create("Secret"), shown = create("Shown")
         write("landed.txt", in: landed, commit: true)
         write("node_modules/dep.js", in: landed, commit: false)
-        XCTAssertTrue(ReviewWorkspaceViewController.performMerge(branchName: landed.branchName, baseRef: "main", intent: "Landed", cwd: root.path).succeeded)
+        XCTAssertTrue(TrackLanding.performMerge(branchName: landed.branchName, baseRef: "main", intent: "Landed", cwd: root.path).succeeded)
         write("idea.txt", in: archived, commit: true)
         write("draft.txt", in: dirty, commit: false)
         write(".env", in: secret, commit: false)
@@ -580,7 +580,7 @@ final class DataIntegrityAuditTests: XCTestCase {
         let own = commit("child.txt", in: child)
         let checkpoint = Checkpoint(trackKey: child.branchName, agentSessionId: UUID(), declaredIntent: "child", changedFilePaths: ["child.txt"], commandsRun: [],
                                     provenance: AgentProvenance(providerId: "p", modelId: "m", instructionSourceSummary: ""), gitCommitSHA: own)
-        XCTAssertNil(ReviewWorkspaceViewController.orphanedStackNote(for: child, trackStore: store, checkpoints: [checkpoint]), "the parent is still there")
+        XCTAssertNil(TrackLanding.orphanedStackNote(for: child, trackStore: store, checkpoints: [checkpoint]), "the parent is still there")
 
         // The child archived so the parent can go, as the Tracks menu requires, then back.
         store.setStatus(.parked, for: child)
@@ -594,8 +594,8 @@ final class DataIntegrityAuditTests: XCTestCase {
         wait(for: [deleted], timeout: 20)
         store.setStatus(.parked, for: child)
         guard let orphan = store.tracks.first(where: { $0.id == child.id }) else { return XCTFail("child vanished") }
-        XCTAssertEqual(ReviewWorkspaceViewController.baseRef(for: orphan, trackStore: store), "main")
-        let note = ReviewWorkspaceViewController.orphanedStackNote(for: orphan, trackStore: store, checkpoints: [checkpoint])
+        XCTAssertEqual(TrackLanding.baseRef(for: orphan, trackStore: store), "main")
+        let note = TrackLanding.orphanedStackNote(for: orphan, trackStore: store, checkpoints: [checkpoint])
         XCTAssertTrue(note?.contains("1 of its 2 commits ahead of main") == true, note ?? "no note")
     }
 

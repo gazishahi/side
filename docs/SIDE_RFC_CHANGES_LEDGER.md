@@ -197,10 +197,18 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    a remote that's ahead is said, with no button. Opening a change's page is remembered per
    checkout (`ChangesSeen.opened`). A change opened while in progress counts as unopened once
    committed: what was looked at wasn't the finished thing. A commit no session made is counted
-   but never called unchecked, since it may be your own. Not yet: opening a pull request and
-   Promote in Branches (both need the branch's base), the new stage as the default, and asking
-   a new session about a change whose session is gone.
+   but never called unchecked, since it may be your own.
+   *Built 2026-12-19 (third slice):* landing a branch is Branches' (`TrackLanding.swift`,
+   moved whole out of the review stage: Promote with its warnings, push, open or view a pull
+   request, check the remote). A branch's menu there has **Promote to main…** and **Push or
+   Open Pull Request…**; the old stage calls the same code until it goes. The new stage is the
+   review stage in a git repository; `changes.ledger` set to NO brings the old one back, and a
+   plain folder keeps the old one, where its turns are undone, until the record covers plain
+   folders. Not yet: asking a new session about a change whose session is gone; Promote's
+   sheet still speaks of checkpoints' verification, not the record's evidence.
 4. **Removal.** The queue, approvals, the timeline, the summary card, their tests and UI checks.
+   First the record has to cover a plain folder (its turns from `ShadowHistory`, with Undo),
+   since that is all the old stage is still shown for.
 5. **Trust without reading everything** (revised 2026-12-19). People working through agents
    rarely read diffs, and shouldn't have to read all of them; the answer isn't to accept
    blindly either. The unit of trust stops being "I read the diff" and becomes "I know what

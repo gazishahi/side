@@ -20,7 +20,6 @@ page() { block ledger-page ledger-page; }
 NAME=${${ROOT:t}#side-uit}; NAME=${NAME#-}; NAME=${NAME//[^A-Za-z0-9]/}
 BUNDLE=com.shahi.side.uitest${NAME:+.$NAME}
 $U quit 2>/dev/null
-defaults write $BUNDLE changes.ledger -bool YES
 defaults delete $BUNDLE changes.seen 2>/dev/null
 
 P=$ROOT/fixtures/changes-ledger
@@ -166,6 +165,5 @@ $U shot $OUT/pushed.png > /dev/null
 check "nothing of Side's in the repository's refs" '[[ $(git -C $P for-each-ref | grep -vc refs/remotes/origin/) == 1 ]]' "$(git -C $P for-each-ref)"
 kill $STAND_IN 2>/dev/null
 $U quit
-defaults delete $BUNDLE changes.ledger 2>/dev/null
 echo "$failures failed; shots in $OUT"
 exit $failures

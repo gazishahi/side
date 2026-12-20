@@ -248,6 +248,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command == "tracks-dump" { FileHandle.standardError.write(Data("[tracks] \(shell.tracksForTesting)\n".utf8)) }
                     if command == "changes-dump" { FileHandle.standardError.write(Data("[changes] \(shell.changesForTesting)\n".utf8)) }
                     if command == "tracks-refresh" { shell.refreshTracksForTesting() }
+                    // Branches lands a branch ("tracks-promote <branch>", without its sheet).
+                    if command.hasPrefix("tracks-promote ") { shell.promoteForTesting(branch: String(command.dropFirst(15))) }
+                    if command.hasPrefix("tracks-menu ") { FileHandle.standardError.write(Data("[tracks-menu] \(shell.tracksMenuForTesting(branch: String(command.dropFirst(12))))\n".utf8)) }
+                    if command == "tracks-status" { FileHandle.standardError.write(Data("[tracks-status] \(shell.tracksStatusForTesting)\n".utf8)) }
                     if command.hasPrefix("track-switch ") { shell.focusTrack(key: String(command.dropFirst(13))) }
                     if command.hasPrefix("pr-fake ") { shell.pullRequestsForTesting(String(command.dropFirst(8))) }
                     if command.hasPrefix("select-track ") { shell.selectTrackForTesting(String(command.dropFirst(13))) }

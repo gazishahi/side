@@ -17,6 +17,8 @@ queue() { $U post queue-dump; sleep 0.8; awk '/^\[queue\]$/{block=""; on=1; next
 P=$ROOT/fixtures/review-queue
 rm -rf $P; mkdir -p $P && cd $P && git init -q -b main && printf 'hi\n' > README.md && git add -A && git -c user.email=t@t -c user.name=t commit -qm init && cd - > /dev/null
 
+# The old review stage, until it goes (SIDE_RFC_CHANGES_LEDGER.md, phase 4).
+export SIDE_UIT_ARGS="-changes.ledger NO"
 $U launch $P; sleep 2
 $U post "window-size 1280 800" "appearance light"; sleep 1
 # What Side's hook folder is, for the stand-in to write to.

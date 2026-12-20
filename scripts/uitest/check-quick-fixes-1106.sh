@@ -18,6 +18,8 @@ F=$ROOT/fixtures/outer
 mkdir -p $F/inner $F/notes
 [[ -d $F/inner/.git ]] || (cd $F/inner && git init -q && echo x > a && git add -A && git -c user.email=t@t -c user.name=t commit -qm init)
 
+# The old review stage, until it goes (SIDE_RFC_CHANGES_LEDGER.md, phase 4).
+export SIDE_UIT_ARGS="-changes.ledger NO"
 $U launch
 $U post "window-size 1200 760" "project-switch $F"; sleep 2.5
 $U post "stage think"; sleep 1.5

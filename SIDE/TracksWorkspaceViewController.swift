@@ -503,7 +503,7 @@ final class TracksWorkspaceViewController: NSViewController {
             isCurrent: track.status == .active,
             state: DS.StatusState(track: track.displayStatus, activity: activity),
             stateText: TrackRowView.statusText(activity: activity, status: track.displayStatus),
-            baseRef: ReviewWorkspaceViewController.baseRef(for: track, trackStore: store),
+            baseRef: TrackLanding.baseRef(for: track, trackStore: store),
             summary: gitSummaryCache[track.id],
             agent: agent,
             autonomy: track.autonomy?.displayName,
@@ -963,7 +963,7 @@ final class TracksWorkspaceViewController: NSViewController {
         )
         row.menu = buildContextMenu(for: track)
         if let store = trackStore {
-            row.toolTip = "base: \(ReviewWorkspaceViewController.baseRef(for: track, trackStore: store))" + (store.baseSource(for: track).map { ", \($0)" } ?? "")
+            row.toolTip = "base: \(TrackLanding.baseRef(for: track, trackStore: store))" + (store.baseSource(for: track).map { ", \($0)" } ?? "")
         }
         row.onDoubleClick = { [weak self] in self?.requestSwitch(to: track) }
         // Beside the detail pane, a click selects and the row stays compact: its verbs are the
@@ -1516,6 +1516,12 @@ final class TracksWorkspaceViewController: NSViewController {
         }
         if track.status != .completed, track.status != .archived {
             addItem(to: menu, title: "Change Base\u{2026}", action: #selector(changeBaseMenuItem(_:)), track: track)
+            // Landing a branch is done here (it was the review stage's, which now records work).
+            if let store = trackStore {
+                menu.addItem(NSMenuItem.separator())
+                addItem(to: menu, title: "Promote to \(TrackLanding.baseRef(for: track, trackStore: store))\u{2026}", action: #selector(promoteMenuItem(_:)), track: track)
+                addItem(to: menu, title: "Push or Open Pull Request\u{2026}", action: #selector(publishMenuItem(_:)), track: track)
+            }
         }
         menu.addItem(NSMenuItem.separator())
 
@@ -1561,6 +1567,48 @@ final class TracksWorkspaceViewController: NSViewController {
         }
         menu.items.forEach { $0.target = self }
         return menu
+    }
+
+    /// Promote, push and pull requests: `TrackLanding`, saying what happened in the status line.
+    private lazy var landing: TrackLanding = {
+        let landing = TrackLanding()
+        landing.window = { [weak self] in self?.view.window }
+        landing.onStatus = { [weak self] text, _ in self?.showStatus(text) }
+        landing.onLanded = { [weak self] in self?.refreshUI() }
+        return landing
+    }()
+
+    private func prepareLanding() -> TrackLanding? {
+        guard let store = trackStore else { return nil }
+        landing.trackStore = store
+        landing.sessionStore = sessionStore
+        landing.canonicalRoot = store.projectRoot
+        return landing
+    }
+
+    @objc private func promoteMenuItem(_ sender: NSMenuItem) {
+        guard let track = sender.representedObject as? Track else { return }
+        prepareLanding()?.promote(track)
+    }
+
+    /// The remote is read first, then its menu opens where the pointer is.
+    @objc private func publishMenuItem(_ sender: NSMenuItem) {
+        guard let track = sender.representedObject as? Track, let store = trackStore else { return }
+        prepareLanding()?.publish(track, cwd: track.workingDirectoryPath ?? store.projectRoot.path) { [weak self] menu in
+            guard let self, let window = self.view.window else { return }
+            menu.popUp(positioning: nil, at: self.view.convert(window.mouseLocationOutsideOfEventStream, from: nil), in: self.view)
+        }
+    }
+
+    /// Promote without its sheet, for the UI-testing channel.
+    func promoteForTesting(branch: String) {
+        guard let landing = prepareLanding(), let store = trackStore, let track = store.tracks.first(where: { $0.branchName == branch }),
+              let target = landing.mergeTarget(for: track, trackStore: store) else { return }
+        landing.promote(track: track, baseRef: TrackLanding.baseRef(for: track, trackStore: store), mergeRoot: target.root, trackStore: store)
+    }
+    var statusForTesting: String { statusLabel.stringValue }
+    func menuForTesting(branch: String) -> String {
+        trackStore?.tracks.first { $0.branchName == branch }.map { buildContextMenu(for: $0).items.filter { !$0.isSeparatorItem }.map(\.title).joined(separator: ", ") } ?? ""
     }
 
     private func addItem(to menu: NSMenu, title: String, action: Selector, track: Track) {

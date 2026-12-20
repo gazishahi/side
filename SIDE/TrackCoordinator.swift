@@ -162,7 +162,7 @@ final class TrackCoordinator: TrackCoordinating {
         let box = CompletionBox(coordinator: self, completion: completion)
         let (branch, base, intent) = (child.branchName, parent.branchName, child.intent)
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = ReviewWorkspaceViewController.performMerge(branchName: branch, baseRef: base, intent: intent, cwd: parentPath)
+            let outcome = TrackLanding.performMerge(branchName: branch, baseRef: base, intent: intent, cwd: parentPath)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self = box.coordinator else { return box.completion("The project was closed.") }
