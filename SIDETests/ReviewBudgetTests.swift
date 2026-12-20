@@ -96,10 +96,6 @@ final class ReviewBudgetTests: XCTestCase {
                 viewer.topAnchor.constraint(equalTo: container.topAnchor), viewer.bottomAnchor.constraint(equalTo: container.bottomAnchor),
                 viewer.leadingAnchor.constraint(equalTo: container.leadingAnchor), viewer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             ])
-            // The file list beside it, following the diff as the stage has it follow.
-            let rail = ReviewFileRail(frame: NSRect(x: 0, y: 0, width: 240, height: 900))
-            container.addSubview(rail)
-            viewer.onTopFileChange = { [weak rail] index in rail?.follow(index) }
             window.contentView = container
             window.orderFront(nil)
             // The first frame in a process brings the graphics driver's working memory and the
@@ -114,8 +110,6 @@ final class ReviewBudgetTests: XCTestCase {
             autoreleasepool {
                 let start = CACurrentMediaTime()
                 viewer.render(diffText: diff)
-                rail.items = viewer.diff.files.map { ReviewFileRail.Item(path: $0.path, added: $0.addedCount, removed: $0.removedCount,
-                                                                          isNew: $0.isNew, isDeleted: $0.isDeleted, viewed: false) }
                 window.layoutIfNeeded()
                 window.displayIfNeeded()
                 open = (CACurrentMediaTime() - start) * 1000

@@ -1,6 +1,6 @@
 #!/bin/zsh
 # The activity list's row actions (2026-11-20): on the row under the pointer only, Review for a
-# finished session that changed something (Changes, with that session's entry chosen) and the ×
+# finished session that changed something (Changes, with that session's change opened) and the ×
 # for anything that has ended (put away until it's something else).
 #
 #   SIDE_UIT=/tmp/side-uit-sessions scripts/uitest/uitest.sh build && SIDE_UIT=/tmp/side-uit-sessions scripts/uitest/check-activity-actions.sh
@@ -15,13 +15,11 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1 (${3:-})"; failu
 dump() { $U post activity-dump; sleep 0.7; awk '/^\[activity\]/{block=""} {block=block $0 "\n"} END{printf "%s", block}' $ROOT/side.log; }
 items() { dump | grep '^item '; }
 hover() { $U post "activity-hover $1"; sleep 0.5; grep -a '^\[activity-hover\]' $ROOT/side.log | tail -1 | sed 's/^\[activity-hover\] *//'; }
-actions() { $U post queue-actions; sleep 0.6; grep -a '^\[queue-actions\]' $ROOT/side.log | tail -1; }
+page() { $U post ledger-page; sleep 0.8; awk '$0=="[ledger-page]"{block=""; on=1; next} $0=="[ledger-page-end]"{on=0} on{block=block $0 "\n"} END{printf "%s", block}' $ROOT/side.log; }
 
 P=$ROOT/fixtures/activity-actions
 rm -rf $P; mkdir -p $P && cd $P && git init -q -b main && printf 'hi\n' > README.md && git add -A && git -c user.email=t@t -c user.name=t commit -qm init && cd - > /dev/null
 
-# The old review stage, until it goes (SIDE_RFC_CHANGES_LEDGER.md, phase 4).
-export SIDE_UIT_ARGS="-changes.ledger NO"
 $U launch $P; sleep 2
 $U post "window-size 1100 700" "stage run"; sleep 2.5
 $U post hooks-dump; sleep 0.6
@@ -51,8 +49,6 @@ printf 'hi\nedited elsewhere\n' > $P/README.md
 $U post hooks-read; sleep 6
 i=$(items); echo "$i" | sed 's/^/     /'
 check "both finished, out of sight" '[[ $(echo "$i" | grep -c finished) == 2 ]]' "$i"
-# Changes on the whole branch first, so Review has something to change.
-$U post "stage review"; sleep 2; $U post "queue-select branch"; sleep 1; $U post "stage make"; sleep 0.5
 $U post activity-open; sleep 1
 a0=$(hover 0); a1=$(hover 1)
 check "hovered, the hooked session offers Review and Dismiss; the other only Dismiss" '[[ "$a0|$a1" == "Review,Dismiss|Dismiss" || "$a0|$a1" == "Dismiss|Review,Dismiss" ]]' "$a0|$a1"
@@ -64,8 +60,8 @@ mkdir -p $OUT/second; $U post "snapshot-all $OUT/second"; sleep 1.5
 $U post "activity-hover 0"; sleep 0.3
 r=$( [[ $a0 == Review* ]] && echo 0 || echo 1 ); d=$(( 1 - r ))
 $U post "activity-review $r"; sleep 3
-c=$(actions)
-check "Review: Changes, with the session's entry chosen" '[[ $c == *"chosen Retry the login twice"* ]]' "$c"
+c=$(page)
+check "Review: Changes, with the session's change opened" '[[ $c == *"> Retry the login twice"* ]]' "$c"
 check "and it's dealt with: off the list" '[[ $(items | grep -c finished) == 1 ]]' "$(items)"
 $U post "stage make"; sleep 0.5
 $U post "activity-dismiss 0"; sleep 1

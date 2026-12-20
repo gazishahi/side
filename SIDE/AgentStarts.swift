@@ -165,8 +165,8 @@ final class AgentStarts {
 
 /// An agent asking the person to review its work (SIDE_RFC_AGENTS_ANYWHERE.md, phase 2d):
 /// `request_review(summary)`. Its session's row in the activity list says "Asks for review"
-/// with the summary, Review there opens its entry in Changes, and the entry says so too. Asking
-/// is all an agent can do: approving, committing and discarding stay the person's.
+/// with the summary, and Review there opens its change in Changes. Asking is all an agent can do:
+/// undoing a change stays the person's.
 @MainActor
 final class ReviewRequests {
     static let shared = ReviewRequests()
@@ -191,7 +191,7 @@ final class ReviewRequests {
 
     static let tool = SideToolServer.AppTool(
         name: "request_review",
-        description: "Asks the person to review what you changed, with your summary: Side shows it in their activity list and on your entry in Changes, where they approve, commit or discard your work hunk by hunk. Use it when a piece of work is ready, instead of committing it yourself. Summarize what changed and why, what you verified (tests, a build), and anything they should look at closely.",
+        description: "Asks the person to review what you changed, with your summary: Side shows it in their activity list, and Review there opens your change in Changes, where they read it, ask you about it or undo it. Use it when a piece of work is ready. Summarize what changed and why, what you verified (tests, a build), and anything they should look at closely.",
         properties: ["summary": .object(["type": .string("string"), "description": .string("What changed and why, what you checked, and what deserves a close look. Plain text.")])],
         required: ["summary"])
 

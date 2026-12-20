@@ -23,6 +23,22 @@ enum ChangeWords {
         return "+\(footprint.added.formatted()) \u{2212}\(footprint.removed.formatted())"
     }
 
+    static func fileList(_ paths: [String]) -> String {
+        let names = paths.map { ($0 as NSString).lastPathComponent }
+        switch names.count {
+        case 0: return "these files"
+        case 1: return names[0]
+        case 2: return "\(names[0]) and \(names[1])"
+        default: return "\(names[0]), \(names[1]) and \(names.count - 2) more"
+        }
+    }
+
+    /// "About your change to Session.swift, lines 40–52: …"
+    static func lineComment(_ comment: String, path: String, lines: ClosedRange<Int>) -> String {
+        let place = lines.count == 1 ? "line \(lines.lowerBound)" : "lines \(lines.lowerBound)\u{2013}\(lines.upperBound)"
+        return "About your change to \(path), \(place): \(comment.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
     static func count(_ number: Int, _ noun: String) -> String { "\(number.formatted()) \(noun)\(number == 1 ? "" : "s")" }
 
     /// One line per kind of evidence: "Tests", "4 runs, 1 failed along the way; the last
@@ -161,9 +177,6 @@ enum ChangeWords {
 /// diff one switch away. In a folder with no repository a change is a session's whole work
 /// there, measured in a history Side keeps outside the folder.
 final class ChangesLedgerViewController: NSViewController, StageChromeProviding {
-    /// On unless `changes.ledger` is set to NO, which brings the old review stage back until it
-    /// goes (phase 4).
-    static var isEnabled: Bool { UserDefaults.standard.object(forKey: "changes.ledger") == nil || UserDefaults.standard.bool(forKey: "changes.ledger") }
     /// The widest the list and a page's text run: past this a line is too long to read.
     static let columnWidth: CGFloat = 760
     static let listLimit = 200
@@ -392,6 +405,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
                 self.pushState = pushState
                 if let opened = self.opened { self.opened = changes.first { $0.id == opened.id } ?? opened }
                 if !same { self.render() }
+                if let pending = self.pendingSession { self.pendingSession = nil; if let change = changes.first(where: { $0.session == pending }) { self.open(change) } }
             }
         }
     }
@@ -538,7 +552,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     @objc private func askTapped() {
         guard let opened, let window = view.window, opened.session != nil else { return }
         let name = opened.agent.map(ProgramMarks.displayName) ?? "its agent"
-        let inSide = ReviewWorkspaceViewController.terminalTab(of: author(of: opened)) != nil
+        let inSide = SessionTabs.terminalTab(of: author(of: opened)) != nil
         let alert = NSAlert()
         alert.messageText = "What do you want to ask \(name)?"
         alert.informativeText = inSide ? "It\u{2019}s sent to its terminal tab, about this change."
@@ -565,16 +579,44 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
 
     /// "About your change “Login retries twice” (Login.swift): …"
     static func question(_ text: String, about change: Change, files: [String]) -> String {
-        "About your change \u{201C}\(change.title)\u{201D}" + (files.isEmpty ? "" : " (\(ReviewWorkspaceViewController.fileList(files)))") + ": \(text)"
+        "About your change \u{201C}\(change.title)\u{201D}" + (files.isEmpty ? "" : " (\(ChangeWords.fileList(files)))") + ": \(text)"
     }
+
+    private func ask(_ change: Change, _ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        deliver(Self.question(text, about: change, files: footprints[change.id]?.files.map(\.path) ?? change.editedFiles), to: change)
+    }
+
+    /// "Instruct…" on lines of the diff, which the window's popover answers.
+    var onInstructRequested: ((String, ClosedRange<Int>, NSView) -> Void)? { didSet { diffViewer.onInstruct = onInstructRequested } }
+
+    /// Who a comment on the opened change's lines goes to: its agent, when a session made it.
+    var commentTarget: String? {
+        guard let opened, opened.session != nil else { return nil }
+        return opened.agent.map(ProgramMarks.displayName) ?? "its agent"
+    }
+
+    /// A comment on lines of the opened change's diff, sent to its agent as a question is.
+    func comment(_ text: String, path: String, lines: ClosedRange<Int>) {
+        guard let opened else { return }
+        deliver(ChangeWords.lineComment(text, path: path, lines: lines), to: opened)
+    }
+
+    /// The newest change of agent session `id`, opened (the activity list's Review); the list
+    /// when it has none.
+    func open(session id: String) {
+        guard isViewLoaded, let change = changes.first(where: { $0.session == id }) else { pendingSession = id; return }
+        pendingSession = nil
+        open(change)
+    }
+    private var pendingSession: String?
 
     /// Into the session's tab when Side has it, as a paste then Return; else copied, and kept for
     /// the agent to collect with `read_review`.
-    private func ask(_ change: Change, _ text: String) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let session = change.session else { return }
-        let message = Self.question(text, about: change, files: footprints[change.id]?.files.map(\.path) ?? change.editedFiles)
-        if let tab = ReviewWorkspaceViewController.terminalTab(of: author(of: change)) {
+    private func deliver(_ message: String, to change: Change) {
+        guard let session = change.session else { return }
+        if let tab = SessionTabs.terminalTab(of: author(of: change)) {
             tab.viewController.terminalView.paste(text: message)
             tab.viewController.terminalView.send(text: "\r")
             lastAsked = "terminal: " + message

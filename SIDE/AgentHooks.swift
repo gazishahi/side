@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import SideSessionsKit
 
 /// Agent hooks (SIDE_RFC_SESSIONS.md, phase 2): what Claude Code says about its sessions, in any
 /// terminal, through `side-hook`. Opt-in: nothing is installed until the person says so
@@ -334,8 +335,6 @@ final class HookInbox {
                 attribute(event)
                 // What it asked, ran and edited, into its checkout's ledger (Changes).
                 ChangeLedgerStore.shared.note(event)
-                // A turn starting or ending in a folder whose history Side keeps: its snapshots.
-                ShadowHistory.note(event, request: sessions.sessions[event.sessionID]?.request ?? "")
             }
             try? manager.removeItem(at: url)
         }
@@ -584,5 +583,35 @@ enum ClaudeHooks {
         let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try (data + Data("\n".utf8)).write(to: target, options: .atomic)
         if let permissions { chmod(target.path, mode_t(permissions.uint16Value)) }
+    }
+}
+
+/// An agent session (by its hooks' id) and the Side terminal tab it runs in, each from the other.
+@MainActor
+enum SessionTabs {
+    /// The agent session (its hooks' id) running in a terminal tab: `terminalTab(of:)` the other
+    /// way round.
+    static func hookSessionID(of session: TerminalSession) -> String? {
+        let vc = session.viewController
+        let all = HookInbox.shared.sessions.sessions
+        if let id = vc.recoveredAgentSession, all[id] != nil { return id }
+        guard let shell = vc.keeperID.flatMap({ SessionKeepers.liveRecord($0)?.childPID }) else { return nil }
+        let group = ForegroundProgram.group(ofShell: shell)
+        return all.values.filter { $0.pid > 0 && group == $0.pid && !$0.ended }.max { $0.updatedAt < $1.updatedAt }?.id
+    }
+
+    /// The Side terminal tab a session runs in: by its conversation, else by its process.
+    static func terminalTab(of author: Author) -> TerminalSession? {
+        guard let id = author.sessionID else { return nil }
+        let pid = HookInbox.shared.sessions.sessions[id]?.pid ?? 0
+        for context in ProjectContextRegistry.openContexts() {
+            for session in context.terminals.everySession() where session.viewController.isAliveOrUnstarted {
+                if session.viewController.recoveredAgentSession == id { return session }
+                guard pid > 0, let shell = session.viewController.keeperID.flatMap({ SessionKeepers.liveRecord($0)?.childPID }),
+                      ForegroundProgram.group(ofShell: shell) == pid else { continue }
+                return session
+            }
+        }
+        return nil
     }
 }

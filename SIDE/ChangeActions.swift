@@ -20,10 +20,10 @@ enum ChangeActions {
             case .stillWorking: return "Its agent is still working. Wait for the turn to end, or stop it first."
             case .nothingToDo: return "There\u{2019}s nothing of this change left in the files."
             case .builtOn(let files):
-                let place = files.isEmpty ? "the same lines" : "the same lines of " + ReviewWorkspaceViewController.fileList(files)
+                let place = files.isEmpty ? "the same lines" : "the same lines of " + ChangeWords.fileList(files)
                 return "Later work changed \(place), so taking this out would take that with it. Nothing was changed."
             case .uncommitted(let files):
-                return "\(ReviewWorkspaceViewController.fileList(files)) \(files.count == 1 ? "has" : "have") changes that aren\u{2019}t committed, which this would overwrite. Commit or set them aside first. Nothing was changed."
+                return "\(ChangeWords.fileList(files)) \(files.count == 1 ? "has" : "have") changes that aren\u{2019}t committed, which this would overwrite. Commit or set them aside first. Nothing was changed."
             case .gitFailed(let output): return "Git couldn\u{2019}t do it: \(output)"
             }
         }

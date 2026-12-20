@@ -34,7 +34,6 @@
 		A00000000000000000000098 /* ProposedEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000097 /* ProposedEditView.swift */; };
 		A00000000000000000000100 /* ProjectContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000099 /* ProjectContext.swift */; };
 		A00000000000000000000116 /* CommandProposalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000115 /* CommandProposalView.swift */; };
-		A00000000000000000000122 /* ReviewWorkspaceViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000121 /* ReviewWorkspaceViewController.swift */; };
 		A00000000000000000000124 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000123 /* DesignSystem.swift */; };
 		A00000000000000000000126 /* DiffView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000125 /* DiffView.swift */; };
 		A00000000000000000000130 /* UsageViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000129 /* UsageViewController.swift */; };
@@ -104,14 +103,11 @@
 		A00000000000000000000B01 /* AgentHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B00 /* AgentHooks.swift */; };
 		A00000000000000000000B11 /* BackgroundSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B10 /* BackgroundSessions.swift */; };
 		A00000000000000000000B07 /* Attribution.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B06 /* Attribution.swift */; };
-		A00000000000000000000B0B /* ReviewQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B0A /* ReviewQueue.swift */; };
 		A0000000000000000000CE02 /* ChangeLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE01 /* ChangeLedger.swift */; };
 		A0000000000000000000CE06 /* ChangeSnapshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE05 /* ChangeSnapshots.swift */; };
 		A0000000000000000000CE08 /* ChangesLedgerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE07 /* ChangesLedgerViewController.swift */; };
 		A0000000000000000000CE0A /* ChangeActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE09 /* ChangeActions.swift */; };
 		A0000000000000000000CE0C /* TrackLanding.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE0B /* TrackLanding.swift */; };
-		A00000000000000000000B0F /* ReviewQueueRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B0E /* ReviewQueueRail.swift */; };
-		A00000000000000000000B0D /* ReviewQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B0C /* ReviewQueueTests.swift */; };
 		A0000000000000000000CE04 /* ChangeLedgerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000CE03 /* ChangeLedgerTests.swift */; };
 		A00000000000000000000B09 /* AttributionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B08 /* AttributionTests.swift */; };
 		A00000000000000000000B03 /* side-hook in Resources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000B02 /* side-hook */; };
@@ -155,8 +151,6 @@
 		A00000000000000000000486 /* ThinkTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000485 /* ThinkTranscriptTests.swift */; };
 		A00000000000000000000488 /* DiffDocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000487 /* DiffDocumentView.swift */; };
 		A00000000000000000000492 /* DiffDocumentViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000491 /* DiffDocumentViewTests.swift */; };
-		A00000000000000000000494 /* ReviewTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000493 /* ReviewTimeline.swift */; };
-		A00000000000000000000496 /* ReviewFileRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000495 /* ReviewFileRail.swift */; };
 		A00000000000000000000498 /* ReviewLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000497 /* ReviewLayoutTests.swift */; };
 		A00000000000000000000500 /* Budgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000499 /* Budgets.swift */; };
 		A00000000000000000000502 /* FindBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000501 /* FindBudgetTests.swift */; };
@@ -253,7 +247,6 @@
 		A00000000000000000000097 /* ProposedEditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProposedEditView.swift; sourceTree = "<group>"; };
 		A00000000000000000000099 /* ProjectContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectContext.swift; sourceTree = "<group>"; };
 		A00000000000000000000115 /* CommandProposalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandProposalView.swift; sourceTree = "<group>"; };
-		A00000000000000000000121 /* ReviewWorkspaceViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewWorkspaceViewController.swift; sourceTree = "<group>"; };
 		A00000000000000000000123 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
 		A00000000000000000000125 /* DiffView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffView.swift; sourceTree = "<group>"; };
 		A00000000000000000000129 /* UsageViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageViewController.swift; sourceTree = "<group>"; };
@@ -285,14 +278,11 @@
 		A00000000000000000000B00 /* AgentHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHooks.swift; sourceTree = "<group>"; };
 		A00000000000000000000B10 /* BackgroundSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundSessions.swift; sourceTree = "<group>"; };
 		A00000000000000000000B06 /* Attribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attribution.swift; sourceTree = "<group>"; };
-		A00000000000000000000B0A /* ReviewQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewQueue.swift; sourceTree = "<group>"; };
 		A0000000000000000000CE01 /* ChangeLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangeLedger.swift; sourceTree = "<group>"; };
 		A0000000000000000000CE05 /* ChangeSnapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangeSnapshots.swift; sourceTree = "<group>"; };
 		A0000000000000000000CE07 /* ChangesLedgerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangesLedgerViewController.swift; sourceTree = "<group>"; };
 		A0000000000000000000CE09 /* ChangeActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangeActions.swift; sourceTree = "<group>"; };
 		A0000000000000000000CE0B /* TrackLanding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackLanding.swift; sourceTree = "<group>"; };
-		A00000000000000000000B0E /* ReviewQueueRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewQueueRail.swift; sourceTree = "<group>"; };
-		A00000000000000000000B0C /* ReviewQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewQueueTests.swift; sourceTree = "<group>"; };
 		A0000000000000000000CE03 /* ChangeLedgerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangeLedgerTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000B08 /* AttributionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttributionTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000B02 /* side-hook */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "side-hook"; sourceTree = "<group>"; };
@@ -375,8 +365,6 @@
 		A00000000000000000000485 /* ThinkTranscriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThinkTranscriptTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000487 /* DiffDocumentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffDocumentView.swift; sourceTree = "<group>"; };
 		A00000000000000000000491 /* DiffDocumentViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffDocumentViewTests.swift; sourceTree = "<group>"; };
-		A00000000000000000000493 /* ReviewTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewTimeline.swift; sourceTree = "<group>"; };
-		A00000000000000000000495 /* ReviewFileRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewFileRail.swift; sourceTree = "<group>"; };
 		A00000000000000000000497 /* ReviewLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewLayoutTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000499 /* Budgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Budgets.swift; sourceTree = "<group>"; };
 		A00000000000000000000501 /* FindBudgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindBudgetTests.swift; sourceTree = "<group>"; };
@@ -488,8 +476,6 @@
 				A00000000000000000000475 /* MarkdownPreview.swift */,
 				A00000000000000000000481 /* InFileFind.swift */,
 				A00000000000000000000487 /* DiffDocumentView.swift */,
-				A00000000000000000000495 /* ReviewFileRail.swift */,
-				A00000000000000000000493 /* ReviewTimeline.swift */,
 				A00000000000000000000505 /* TrackDetailView.swift */,
 				A00000000000000000000509 /* Shortcuts.swift */,
 				A00000000000000000000511 /* ShortcutsViewController.swift */,
@@ -500,7 +486,6 @@
 				A00000000000000000000065 /* TracksWorkspaceViewController.swift */,
 				A00000000000000000000099 /* ProjectContext.swift */,
 				A00000000000000000000115 /* CommandProposalView.swift */,
-				A00000000000000000000121 /* ReviewWorkspaceViewController.swift */,
 				A00000000000000000000417 /* CheckpointSheet.swift */,
 				A00000000000000000000419 /* InlineInstruct.swift */,
 				A00000000000000000000421 /* Welcome.swift */,
@@ -534,13 +519,11 @@
 				A00000000000000000000B00 /* AgentHooks.swift */,
 				A00000000000000000000B10 /* BackgroundSessions.swift */,
 				A00000000000000000000B06 /* Attribution.swift */,
-				A00000000000000000000B0A /* ReviewQueue.swift */,
 				A0000000000000000000CE01 /* ChangeLedger.swift */,
 				A0000000000000000000CE05 /* ChangeSnapshots.swift */,
 				A0000000000000000000CE07 /* ChangesLedgerViewController.swift */,
 				A0000000000000000000CE09 /* ChangeActions.swift */,
 				A0000000000000000000CE0B /* TrackLanding.swift */,
-				A00000000000000000000B0E /* ReviewQueueRail.swift */,
 				A00000000000000000000B02 /* side-hook */,
 				A0000000000000000000AC01 /* side-mcp */,
 				A00000000000000000000624 /* SessionSwitcher.swift */,
@@ -618,7 +601,6 @@
 				A00000000000000000000B04 /* AgentHooksTests.swift */,
 				A00000000000000000000B12 /* BackgroundSessionsTests.swift */,
 				A00000000000000000000B08 /* AttributionTests.swift */,
-				A00000000000000000000B0C /* ReviewQueueTests.swift */,
 				A0000000000000000000CE03 /* ChangeLedgerTests.swift */,
 				A00000000000000000000257 /* WorkGroupViewTests.swift */,
 				A000000000000000000057B2 /* QuestionCardViewTests.swift */,
@@ -847,8 +829,6 @@
 				A00000000000000000000510 /* Shortcuts.swift in Sources */,
 				A00000000000000000000512 /* ShortcutsViewController.swift in Sources */,
 				A00000000000000000000506 /* TrackDetailView.swift in Sources */,
-				A00000000000000000000496 /* ReviewFileRail.swift in Sources */,
-				A00000000000000000000494 /* ReviewTimeline.swift in Sources */,
 				A00000000000000000000488 /* DiffDocumentView.swift in Sources */,
 				A00000000000000000000482 /* InFileFind.swift in Sources */,
 				A00000000000000000000476 /* MarkdownPreview.swift in Sources */,
@@ -879,7 +859,6 @@
 				A00000000000000000000066 /* TracksWorkspaceViewController.swift in Sources */,
 				A00000000000000000000100 /* ProjectContext.swift in Sources */,
 				A00000000000000000000116 /* CommandProposalView.swift in Sources */,
-				A00000000000000000000122 /* ReviewWorkspaceViewController.swift in Sources */,
 				A00000000000000000000418 /* CheckpointSheet.swift in Sources */,
 				A00000000000000000000420 /* InlineInstruct.swift in Sources */,
 				A00000000000000000000422 /* Welcome.swift in Sources */,
@@ -913,13 +892,11 @@
 				A00000000000000000000B01 /* AgentHooks.swift in Sources */,
 				A00000000000000000000B11 /* BackgroundSessions.swift in Sources */,
 				A00000000000000000000B07 /* Attribution.swift in Sources */,
-				A00000000000000000000B0B /* ReviewQueue.swift in Sources */,
 				A0000000000000000000CE02 /* ChangeLedger.swift in Sources */,
 				A0000000000000000000CE06 /* ChangeSnapshots.swift in Sources */,
 				A0000000000000000000CE08 /* ChangesLedgerViewController.swift in Sources */,
 				A0000000000000000000CE0A /* ChangeActions.swift in Sources */,
 				A0000000000000000000CE0C /* TrackLanding.swift in Sources */,
-				A00000000000000000000B0F /* ReviewQueueRail.swift in Sources */,
 				A00000000000000000000625 /* SessionSwitcher.swift in Sources */,
 				A0000000000000000000061B /* RichBlocks.swift in Sources */,
 				A000000000000000000057A1 /* StreamPacer.swift in Sources */,
@@ -973,7 +950,6 @@
 				A00000000000000000000B05 /* AgentHooksTests.swift in Sources */,
 				A00000000000000000000B13 /* BackgroundSessionsTests.swift in Sources */,
 				A00000000000000000000B09 /* AttributionTests.swift in Sources */,
-				A00000000000000000000B0D /* ReviewQueueTests.swift in Sources */,
 				A0000000000000000000CE04 /* ChangeLedgerTests.swift in Sources */,
 				A00000000000000000000258 /* WorkGroupViewTests.swift in Sources */,
 				A000000000000000000057B3 /* QuestionCardViewTests.swift in Sources */,

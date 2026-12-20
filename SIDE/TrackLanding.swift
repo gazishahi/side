@@ -3,8 +3,8 @@ import SideAgents
 
 /// Landing a branch: promoting it into its base, pushing it, opening its pull request. Branches
 /// is where this is done (SIDE_RFC_CHANGES_LEDGER.md, phase 3: Changes records work and no
-/// longer lands it); the old review stage calls the same code until it goes (phase 4). Whoever
-/// hosts it says where its sheets attach and where what happened is said.
+/// longer lands it). Whoever hosts it says where its sheets attach and where what happened is
+/// said.
 @MainActor
 final class TrackLanding {
     weak var trackStore: TrackStore?
@@ -207,7 +207,7 @@ final class TrackLanding {
         let checkpoints = sessionStore?.checkpoints(forTrackKey: track.branchName) ?? []
         let latestVerified = checkpoints.sorted { $0.createdAt > $1.createdAt }.first { $0.verification != nil }
         let failedVerification = latestVerified?.verification.flatMap { $0.passed ? nil : $0 }
-        let staleness = ReviewWorkspaceViewController.verificationStalenessCaveat(checkpoints: checkpoints)
+        let staleness = Self.verificationStalenessCaveat(checkpoints: checkpoints)
         let orphaned = Self.orphanedStackNote(for: track, trackStore: trackStore, checkpoints: checkpoints)
         let unpromoted = trackStore.unpromotedChildren(of: track)
 
@@ -285,6 +285,18 @@ final class TrackLanding {
         return "\(names) \(one ? "is" : "are") stacked on this track and \(one ? "hasn\u{2019}t" : "haven\u{2019}t") been promoted into it. "
             + "Promote and Restack lands this track on \(baseRef) and stacks \(one ? "it" : "them") on \(baseRef) instead, so \(one ? "its" : "their") changes still reach \(baseRef) when promoted. "
             + "To land \(one ? "it" : "them") with this track, cancel and promote \(one ? "it" : "them") first."
+    }
+
+    /// "Verified, but not the newest changes." A pass on checkpoint N said nothing about N+1…N+3,
+    /// yet the dialog treated the most recent pass as current. `ranAt` was stored and never
+    /// compared. (2026-09-01 audit, H14c.) `nil` when the newest checkpoint is itself verified, or
+    /// when nothing is verified at all — those cases have their own wording.
+    nonisolated static func verificationStalenessCaveat(checkpoints: [Checkpoint]) -> String? {
+        let newestFirst = checkpoints.sorted { $0.createdAt > $1.createdAt }
+        guard let newest = newestFirst.first, newest.verification == nil,
+              let verifiedIndex = newestFirst.firstIndex(where: { $0.verification?.passed == true }) else { return nil }
+        let behind = verifiedIndex
+        return "The last passing verification was \(behind) checkpoint\(behind == 1 ? "" : "s") ago. The newest changes have not been verified."
     }
 
     static func baseRef(for track: Track, trackStore: TrackStore) -> String {

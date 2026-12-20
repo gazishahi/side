@@ -575,4 +575,18 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertEqual(read(root, "a.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n")
         XCTAssertTrue(store.changes(in: root).isEmpty, "undone, it leaves the record")
     }
+
+    /// A folder past the limit gets no history (and says so), rather than a slow copy of everything.
+    func testAFolderTooBigGetsNoHistory() throws {
+        ShadowHistory.resetForTesting()
+        let savedLimit = ShadowHistory.fileLimit
+        ShadowHistory.fileLimit = 2
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ledger-big-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { ShadowHistory.fileLimit = savedLimit; try? FileManager.default.removeItem(at: root); ShadowHistory.resetForTesting() }
+        for name in ["a", "b", "c"] { try write(root, name, name) }
+        guard case .failure(.tooBig(2)) = ShadowHistory.ensure(root) else { return XCTFail("refused as too big") }
+        XCTAssertFalse(ShadowHistory.isKept(root))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ShadowHistory.gitDirectory(for: root).path))
+    }
 }

@@ -341,9 +341,7 @@ final class ShellViewController: NSViewController {
     private var paletteHost: NSView?
     private lazy var makeVC = MakeWorkspaceViewController()
     private lazy var thinkVC = ThinkWorkspaceViewController()
-    private lazy var reviewVC = ReviewWorkspaceViewController()
-    /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md): the review stage. `reviewVC`
-    /// is the old one, shown while `changes.ledger` is NO, until it goes (phase 4).
+    /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md): the review stage.
     private lazy var ledgerVC = ChangesLedgerViewController()
     private lazy var runVC = RunWorkspaceViewController()
     private lazy var tracksVC = TracksWorkspaceViewController()
@@ -383,7 +381,7 @@ final class ShellViewController: NSViewController {
         // The stages not on screen follow a text-size change too, for when they come back.
         TextScaleFollower.addDetachedViews { [weak self] in
             guard let self else { return [] }
-            return [self.makeVC, self.runVC, self.thinkVC, self.reviewVC, self.ledgerVC, self.tracksVC].filter { $0.isViewLoaded && $0.view.window == nil }.map(\.view)
+            return [self.makeVC, self.runVC, self.thinkVC, self.ledgerVC, self.tracksVC].filter { $0.isViewLoaded && $0.view.window == nil }.map(\.view)
         }
         LaunchSignposts.begin("shellViewDidLoad")
         buildLayout()
@@ -394,14 +392,13 @@ final class ShellViewController: NSViewController {
         thinkVC.onEmptyStateAction = { [weak self] action in self?.performEmptyStateAction(action) }
         thinkVC.onOpenTrack = { [weak self] key in self?.focusTrack(key: key) }
         thinkVC.onOpenLibrary = { [weak self] in LibraryWindowController.shared.show(for: self) }
-        reviewVC.onEmptyStateAction = { [weak self] action in self?.performEmptyStateAction(action) }
         runVC.onEmptyStateAction = { [weak self] action in self?.performEmptyStateAction(action) }
         makeVC.onScrollUnderTopRowChange = { [weak self] in
             guard let self, self.current == .make else { return }
             self.chrome.watchScrollBeneathTopRow(self.makeVC.scrollViewUnderTopRow)
         }
         tracksVC.onEmptyStateAction = { [weak self] action in self?.performEmptyStateAction(action) }
-        reviewVC.onInstructRequested = { [weak self] path, lines, anchor in self?.presentReviewInstruct(path: path, lines: lines, anchor: anchor) }
+        ledgerVC.onInstructRequested = { [weak self] path, lines, anchor in self?.presentReviewInstruct(path: path, lines: lines, anchor: anchor) }
         makeVC.onOpenThinkRequested = { [weak self] in self?.show(.think) }
         makeVC.onTearOutRequested = { [weak self] url, screenPoint in
             guard let self, let projectURL = self.projectURL else { return }
@@ -1141,15 +1138,6 @@ final class ShellViewController: NSViewController {
         runVC.openInAgentForTesting()
     }
     func attributionForTesting(line: Int) -> [String] { makeVC.attributionForTesting(line: line) }
-    var reviewQueueForTesting: [String] { reviewVC.queueForTesting }
-    func selectReviewQueueForTesting(_ index: Int?) { reviewVC.selectQueueForTesting(index) }
-    var reviewApprovalsForTesting: String { reviewVC.approvalsForTesting }
-    func toggleReviewHunkForTesting(file: Int, hunk: Int) { reviewVC.toggleHunkForTesting(file: file, hunk: hunk) }
-    func approveAllForTesting() { reviewVC.approveAllForTesting() }
-    var reviewQueueActionsForTesting: String { reviewVC.queueActionsForTesting }
-    func reviewCommitForTesting(_ message: String) { reviewVC.commitApprovedForTesting(message: message) }
-    func reviewDiscardForTesting() { reviewVC.discardForTesting() }
-    func reviewAskForTesting(_ comment: String) { reviewVC.askForChangesForTesting(comment) }
 
     var agentForTesting: String {
         let tabs = (projectContext?.terminals.everySession() ?? []).map {
@@ -1376,7 +1364,6 @@ final class ShellViewController: NSViewController {
         }
         return "tracks=\(rows.joined(separator: ",")) gone=\(store.goneTracksForTesting.map(\.branchName).sorted().joined(separator: ","))"
     }
-    var changesForTesting: String { reviewVC.baseModeForTesting }
     /// The ledger's digest and rows; an opened change's page.
     var ledgerForTesting: String { ([ledgerVC.digestForTesting] + ledgerVC.rowsForTesting).joined(separator: "\n") }
     var ledgerPageForTesting: String { ledgerVC.pageForTesting }
@@ -1426,12 +1413,12 @@ final class ShellViewController: NSViewController {
     }
 
     /// The activity pill: the Terminal, on that session's tab. Every track's tabs are there.
-    /// Changes, with agent session `id`'s entry in the queue chosen.
+    /// Changes, with agent session `id`'s newest change opened.
     func revealReview(ofSession id: String) {
         view.window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
         show(.review)
-        reviewVC.chooseSession(id)
+        ledgerVC.open(session: id)
     }
 
     func revealTerminalSession(_ id: UUID) {
@@ -1730,7 +1717,7 @@ final class ShellViewController: NSViewController {
         switch stage {
         case .make: next = makeVC
         case .think: next = thinkVC
-        case .review: next = ChangesLedgerViewController.isEnabled ? ledgerVC : reviewVC
+        case .review: next = ledgerVC
         case .run: next = runVC
         case .tracks: next = tracksVC
         }
@@ -1926,10 +1913,10 @@ final class ShellViewController: NSViewController {
         reviewInstructPopover?.close()
         let url = workingDirectoryURL(for: currentTrackKey).appendingPathComponent(path)
         let controller = InstructPopoverController(pointer: FileMention.pointer(relativePath: path, lines: lines))
-        // On an agent's entry, a comment goes back to that agent.
-        controller.commentTarget = reviewVC.commentTarget
+        // On an agent's change, a comment goes back to that agent.
+        controller.commentTarget = ledgerVC.commentTarget
         controller.onComment = { [weak self] text in
-            self?.reviewVC.comment(text, path: path, lines: lines)
+            self?.ledgerVC.comment(text, path: path, lines: lines)
             self?.reviewInstructPopover?.close()
         }
         controller.onSubmit = { [weak self] verb, instruction in
@@ -2204,8 +2191,6 @@ final class ShellViewController: NSViewController {
         thinkVC.configure(runnerManager: context.runnerManager, trackStore: context.trackStore, projectPath: context.projectRoot.path, trackKey: currentTrackKey)
         LaunchSignposts.end("thinkConfigure")
         LaunchSignposts.begin("reviewConfigure")
-        reviewVC.configure(trackStore: store, sessionStore: context.sessionStore, canonicalRoot: url)
-        reviewVC.reloadForTrackSwitch(trackKey: currentTrackKey, workingDirectory: workingDirectory)
         ledgerVC.show(checkout: workingDirectory)
         LaunchSignposts.end("reviewConfigure")
         // Registered rather than assigned: `store` may already be shared with another window
@@ -2264,7 +2249,6 @@ final class ShellViewController: NSViewController {
                     self.runVC.reloadForTrackSwitch(trackKey: track.branchName)
                     self.reloadProjectTasks()
                     self.thinkVC.reloadForTrackSwitch(trackKey: track.branchName)
-                    self.reviewVC.reloadForTrackSwitch(trackKey: track.branchName, workingDirectory: workingDirectory)
                     self.ledgerVC.show(checkout: workingDirectory)
                     self.show(landOn)
                     completion(outcome)
@@ -2345,7 +2329,6 @@ final class ShellViewController: NSViewController {
         runVC.reloadForTrackSwitch(trackKey: nil)
         reloadProjectTasks()
         thinkVC.reloadForTrackSwitch(trackKey: nil)
-        reviewVC.reloadForTrackSwitch(trackKey: nil, workingDirectory: workingDirectory)
         ledgerVC.show(checkout: workingDirectory)
         show(landOn)
     }
@@ -2397,7 +2380,6 @@ final class ShellViewController: NSViewController {
         runVC.reloadForTrackSwitch(trackKey: target)
         reloadProjectTasks()
         thinkVC.reloadForTrackSwitch(trackKey: target)
-        reviewVC.reloadForTrackSwitch(trackKey: target, workingDirectory: workingDirectory)
         ledgerVC.show(checkout: workingDirectory)
         trackPill.refresh()
         applyWindowChrome()
@@ -2413,7 +2395,6 @@ final class ShellViewController: NSViewController {
         runVC.reloadForTrackSwitch(trackKey: branchName)
         reloadProjectTasks()
         thinkVC.reloadForTrackSwitch(trackKey: branchName)
-        reviewVC.reloadForTrackSwitch(trackKey: branchName, workingDirectory: workingDirectory)
         ledgerVC.show(checkout: workingDirectory)
         show(.make)
     }

@@ -3,24 +3,21 @@ import SideAgents
 
 /// A folder's history kept by Side when the folder isn't a git repository
 /// (SIDE_RFC_AGENTS_ANYWHERE.md, part B, phase 4): a repository of Side's own outside the folder,
-/// used as `git --git-dir=<history> --work-tree=<folder>`, so Changes, review and "who changed
-/// this" work in any folder and nothing is written into it.
+/// used as `git --git-dir=<history> --work-tree=<folder>`, so Changes and "who changed this" work
+/// in any folder and nothing is written into it.
 ///
-/// Its HEAD is what the person last reviewed: it starts as the folder when Side first kept it,
-/// and Mark Reviewed moves it on. What differs from HEAD is what Changes shows.
+/// Its HEAD is the folder when Side first kept it; the record of changes takes its snapshots
+/// beside that (`ledgerSnapshot`).
 enum ShadowHistory {
     enum Refusal: Error, Equatable {
         /// More files than Side keeps a history of; the count it stopped at.
         case tooBig(Int)
         case gitFailed(String)
-        /// What a turn changed was changed again since, on the same lines.
-        case changedSince
 
         var message: String {
             switch self {
             case .tooBig(let count): return "This folder has more than \(count.formatted()) files, more than Side keeps a history of. Initialize Git to review changes here."
             case .gitFailed(let output): return "Git couldn\u{2019}t do it: \(output)"
-            case .changedSince: return "Those lines have changed again since that turn, so undoing it would take later work with it. Nothing was changed."
             }
         }
     }
@@ -126,30 +123,18 @@ enum ShadowHistory {
 
     // MARK: Turns (snapshots when an agent's turn starts and stops)
 
-    /// One agent turn that changed the folder: what it was before and after.
-    struct Turn: Equatable {
-        let id: String
-        let agent: String
-        let session: String
-        let request: String
-        let start: String
-        let end: String
-        let at: Date
-        let files: [String]
-    }
-
-    /// The history's size past which Side stops taking snapshots (the folder is still reviewed).
+    /// The history's size past which Side stops taking snapshots (what's recorded stays).
     nonisolated(unsafe) static var sizeCapKiB = 1_000_000
 
-    /// A snapshot of the folder as it is now, as a commit off to the side of the review's HEAD
-    /// (its own index, so the review's is never touched). Nil when the history is full or git
-    /// failed.
-    static func snapshot(_ root: URL, message: String, parent: String? = nil, index name: String = "side-snapshot-index") -> String? {
+    /// A snapshot of the folder as it is now, as a commit off to the side of the history's HEAD
+    /// (an index of its own, so the history's is never touched). Nil when the history is full
+    /// or git failed.
+    private static func snapshot(_ root: URL, message: String, parent: String? = nil) -> String? {
         let gitDir = gitDirectory(for: root)
         let git = arguments(for: root)
         let cwd = root.path
         guard !isFull(root) else { return nil }
-        let index = ["GIT_INDEX_FILE": gitDir.appendingPathComponent(name).path]
+        let index = ["GIT_INDEX_FILE": gitDir.appendingPathComponent("side-ledger-index").path]
         guard GitPaths.runGit(git + ["add", "-A"], cwd: cwd, extraEnvironment: index).success else { return nil }
         let tree = GitPaths.runGit(git + ["write-tree"], cwd: cwd, extraEnvironment: index)
         guard tree.success, !tree.output.isEmpty else { return nil }
@@ -167,8 +152,7 @@ enum ShadowHistory {
         let git = arguments(for: root), cwd = root.path
         let previous = GitPaths.runGit(git + ["rev-parse", "--verify", "--quiet", ledgerRef], cwd: cwd)
         let parent = previous.success && !previous.output.isEmpty ? previous.output : nil
-        // An index of its own: a turn's snapshot is taken at the same moment, on another queue.
-        guard let made = snapshot(root, message: "Snapshot", parent: parent, index: "side-ledger-index") else { return nil }
+        guard let made = snapshot(root, message: "Snapshot", parent: parent) else { return nil }
         if let parent, GitPaths.runGit(git + ["diff", "--quiet", parent, made], cwd: cwd).success { return parent }
         _ = GitPaths.runGit(git + ["update-ref", ledgerRef, made], cwd: cwd)
         return made
@@ -184,77 +168,6 @@ enum ShadowHistory {
         }
         return kib > sizeCapKiB
     }
-
-    private static func startRef(_ session: String) -> String { "refs/side/turn-start/" + session.filter { $0.isLetter || $0.isNumber || $0 == "-" } }
-    private static let turnsRef = "refs/side/turns"
-
-    /// A turn began (UserPromptSubmit): the folder as it was.
-    static func turnStarted(_ root: URL, session: String) {
-        guard isKept(root), let start = snapshot(root, message: "Before a turn") else { return }
-        _ = GitPaths.runGit(arguments(for: root) + ["update-ref", startRef(session), start], cwd: root.path)
-    }
-
-    /// A turn ended (Stop): kept as a turn when it changed anything.
-    static func turnEnded(_ root: URL, session: String, agent: String, request: String) {
-        guard isKept(root) else { return }
-        let git = arguments(for: root), cwd = root.path
-        let start = GitPaths.runGit(git + ["rev-parse", "--verify", "--quiet", startRef(session)], cwd: cwd)
-        guard start.success, !start.output.isEmpty else { return }
-        _ = GitPaths.runGit(git + ["update-ref", "-d", startRef(session)], cwd: cwd)
-        let previous = GitPaths.runGit(git + ["rev-parse", "--verify", "--quiet", turnsRef], cwd: cwd)
-        // Subject: agent, session, start, request (tabs between); the tree is the folder after.
-        let request = request.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
-        guard let end = snapshot(root, message: [agent, session, start.output, String(request.prefix(200))].joined(separator: "\t"),
-                                 parent: previous.success && !previous.output.isEmpty ? previous.output : nil) else { return }
-        guard !GitPaths.runGit(git + ["diff", "--quiet", start.output, end], cwd: cwd).success else { return }
-        _ = GitPaths.runGit(git + ["update-ref", turnsRef, end], cwd: cwd)
-    }
-
-    /// The turns that changed the folder, newest first.
-    static func turns(_ root: URL, limit: Int = 20) -> [Turn] {
-        guard isKept(root) else { return [] }
-        let git = arguments(for: root), cwd = root.path
-        let log = GitPaths.runGitRaw(git + ["log", turnsRef, "-n", String(limit), "--format=%H%x1f%ct%x1f%s"], cwd: cwd)
-        guard log.success else { return [] }
-        return log.output.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 3 else { return nil }
-            let subject = parts[2].split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard subject.count == 4 else { return nil }
-            let files = GitPaths.runGit(git + ["diff", "--name-only", subject[2], parts[0]], cwd: cwd).output.split(separator: "\n").map(String.init)
-            return Turn(id: parts[0], agent: subject[0], session: subject[1], request: subject[3], start: subject[2], end: parts[0],
-                        at: Date(timeIntervalSince1970: TimeInterval(parts[1]) ?? 0), files: files)
-        }
-    }
-
-    /// Takes a turn's changes back out of the folder, as Discard does: what changed after it
-    /// stays, unless it changed the same lines, when nothing is touched and the reason given.
-    static func undo(_ turn: Turn, in root: URL) -> Result<Void, Refusal> {
-        let git = arguments(for: root), cwd = root.path
-        let patch = GitPaths.runGitRaw(git + ["diff", "--binary", turn.start, turn.end], cwd: cwd)
-        guard patch.success else { return .failure(.gitFailed(patch.output)) }
-        guard !patch.output.isEmpty else { return .success(()) }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("side-undo-\(UUID().uuidString).patch")
-        defer { try? FileManager.default.removeItem(at: file) }
-        do { try (patch.output.hasSuffix("\n") ? patch.output : patch.output + "\n").write(to: file, atomically: true, encoding: .utf8) } catch { return .failure(.gitFailed(error.localizedDescription)) }
-        let check = GitPaths.runGit(git + ["apply", "-R", "--check", "--whitespace=nowarn", file.path], cwd: cwd)
-        guard check.success else { return .failure(.changedSince) }
-        let applied = GitPaths.runGit(git + ["apply", "-R", "--whitespace=nowarn", file.path], cwd: cwd)
-        return applied.success ? .success(()) : .failure(.gitFailed(applied.output))
-    }
-
-    /// A hook event, for a folder whose history Side keeps: a turn starting or ending there.
-    /// Off the main thread, one at a time.
-    static func note(_ event: HookEvent, request: String) {
-        guard let cwd = event.cwd, let root = checkout(containing: URL(fileURLWithPath: cwd).appendingPathComponent("x"))?.root else { return }
-        let name = event.name, session = event.sessionID, agent = event.agent
-        switch name {
-        case "UserPromptSubmit": queue.async { turnStarted(root, session: session) }
-        case "Stop", "StopFailure": queue.async { turnEnded(root, session: session, agent: agent, request: request) }
-        default: break
-        }
-    }
-    private static let queue = DispatchQueue(label: "side.shadow-history", qos: .utility)
 
     /// Tests: forget which folders are kept.
     static func resetForTesting() { lock.withLock { kept = [] } }

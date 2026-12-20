@@ -75,7 +75,7 @@ final class CheckpointSheetController: NSViewController {
         let heading = NSTextField(wrappingLabelWithString: checkpoint.declaredIntent.isEmpty ? "Checkpoint" : checkpoint.declaredIntent)
         heading.font = DS.Text.heading()
         let meta = NSTextField(wrappingLabelWithString: "")
-        meta.attributedStringValue = ReviewWorkspaceViewController.checkpointMeta(checkpoint)
+        meta.attributedStringValue = Self.checkpointMeta(checkpoint)
 
         diffViewer.diffLayout = .unified
         diffViewer.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -140,6 +140,47 @@ final class CheckpointSheetController: NSViewController {
             self?.statusLabel.stringValue = message
             self?.statusLabel.textColor = color
         }
+    }
+
+    /// "model · 2 min ago · +12 −3 · 2 files · verified"
+    static func checkpointMeta(_ checkpoint: Checkpoint) -> NSAttributedString {
+        let base: [NSAttributedString.Key: Any] = [.font: DS.Text.caption(), .foregroundColor: NSColor.secondaryLabelColor]
+        var parts: [NSAttributedString] = []
+        func plain(_ text: String) { parts.append(NSAttributedString(string: text, attributes: base)) }
+        if !checkpoint.provenance.modelId.isEmpty { plain(checkpoint.provenance.modelId) }
+        plain(relativeTime(checkpoint.createdAt))
+        if !checkpoint.fileChanges.isEmpty {
+            let added = checkpoint.fileChanges.reduce(0) { $0 + $1.added }
+            let removed = checkpoint.fileChanges.reduce(0) { $0 + $1.removed }
+            let delta = NSMutableAttributedString(string: "+\(added)", attributes: base.merging([.foregroundColor: DS.Color.statusVerified]) { $1 })
+            delta.append(NSAttributedString(string: " \u{2212}\(removed)", attributes: base.merging([.foregroundColor: DS.Color.statusFailed]) { $1 }))
+            parts.append(delta)
+        }
+        if !checkpoint.changedFilePaths.isEmpty {
+            plain("\(checkpoint.changedFilePaths.count) file\(checkpoint.changedFilePaths.count == 1 ? "" : "s")")
+        }
+        if !checkpoint.commandsRun.isEmpty {
+            plain("\(checkpoint.commandsRun.count) command\(checkpoint.commandsRun.count == 1 ? "" : "s")")
+        }
+        switch checkpoint.verification {
+        case .none: plain("unverified")
+        case .some(let v) where v.passed:
+            parts.append(NSAttributedString(string: "verified", attributes: base.merging([.foregroundColor: DS.Color.statusVerified]) { $1 }))
+        case .some(let v):
+            parts.append(NSAttributedString(string: v.exitCode.map { "failed (exit \($0))" } ?? "failed", attributes: base.merging([.foregroundColor: DS.Color.statusFailed]) { $1 }))
+        }
+        let result = NSMutableAttributedString()
+        for (index, part) in parts.enumerated() {
+            if index > 0 { result.append(NSAttributedString(string: " \u{00B7} ", attributes: base)) }
+            result.append(part)
+        }
+        return result
+    }
+
+    private static func relativeTime(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 }
 

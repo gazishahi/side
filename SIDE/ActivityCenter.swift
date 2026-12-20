@@ -127,7 +127,7 @@ final class ActivityCenter {
                 // the keeper's record from disk, and this runs every second.
                 // An agent's request for review (`request_review`): the row says so, whatever else.
                 let asked = ReviewRequests.shared.requests.isEmpty ? nil
-                    : ReviewWorkspaceViewController.hookSessionID(of: session).flatMap(ReviewRequests.shared.request(forSession:))
+                    : SessionTabs.hookSessionID(of: session).flatMap(ReviewRequests.shared.request(forSession:))
                 guard vc.isProgramWorking || vc.lastBellAt != nil || vc.turnFinishedAt != nil || !vc.programStatus.records.isEmpty || asked != nil else { continue }
                 if let asked {
                     var item = Item(id: "term-\(session.id)", state: .needsYou, title: Self.programName(vc.runningProgramName), place: "\(projectName) \u{00B7} \(tabTitle)",
@@ -306,7 +306,7 @@ final class ActivityCenter {
     func reviewSession(of item: Item) -> (project: URL, session: String)? {
         guard item.state == .finished || item.state == .failed || item.word == "Asks for review", case .terminal(let project, let id) = item.target,
               let session = ProjectContextRegistry.openContexts().lazy.compactMap({ $0.terminals.everySession().first { $0.id == id } }).first,
-              let hookID = ReviewWorkspaceViewController.hookSessionID(of: session) else { return nil }
+              let hookID = SessionTabs.hookSessionID(of: session) else { return nil }
         let folder = HookInbox.shared.sessions.sessions[hookID]?.cwd.map { URL(fileURLWithPath: $0) } ?? project
         guard Attribution.shared.hasLines(bySession: hookID, in: folder) else { return nil }
         return (project, hookID)

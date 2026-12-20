@@ -96,7 +96,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Shortcuts.defaults = volatile
             LanguageSettings.defaults = volatile
             DS.Surfaces.defaults = volatile
-            ReviewViewedStore.shared = ReviewViewedStore(defaults: volatile)
             DispatchQueue.main.async { [weak self] in
                 (window.contentViewController as? ShellViewController)?.presentFirstRunIfNeeded()
                 // Nothing to restore here, and done: a side:// link (a notification's click)
@@ -246,7 +245,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         FileHandle.standardError.write(Data("[windows] \(lines.joined(separator: " || "))\n".utf8))
                     }
                     if command == "tracks-dump" { FileHandle.standardError.write(Data("[tracks] \(shell.tracksForTesting)\n".utf8)) }
-                    if command == "changes-dump" { FileHandle.standardError.write(Data("[changes] \(shell.changesForTesting)\n".utf8)) }
                     if command == "tracks-refresh" { shell.refreshTracksForTesting() }
                     // Branches lands a branch ("tracks-promote <branch>", without its sheet).
                     if command.hasPrefix("tracks-promote ") { shell.promoteForTesting(branch: String(command.dropFirst(15))) }
@@ -473,8 +471,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         FileHandle.standardError.write(Data("[hooks] inbox=\(HookPaths.inbox.path) settings=\(ClaudeHooks.userSettings.path) status=\(ClaudeHooks.status(at: ClaudeHooks.userSettings)) offer=\(shell.sessionSwitcherForTesting?.hooksOfferShownForTesting ?? false)\n".utf8))
                     }
                     if command == "hooks-read" { HookInbox.shared.start(); HookInbox.shared.read() }
-                    // Changes' review queue (phase 4): its entries, one chosen ("queue-select 1",
-                    // "queue-select branch").
                     // Changes as the record of work: its digest and rows, a change opened
                     // ("ledger-open 0", "ledger-open back"), its brief or its diff.
                     if command == "ledger-dump" { FileHandle.standardError.write(Data("[ledger]\n\(shell.ledgerForTesting)\n[ledger-end]\n".utf8)) }
@@ -486,17 +482,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if command == "ledger-actions" { FileHandle.standardError.write(Data("[ledger-actions] \(shell.ledgerActionsForTesting)\n".utf8)) }
                     if command.hasPrefix("ledger-act ") { shell.ledgerActForTesting(String(command.dropFirst(11))) }
                     if command == "ledger-push" { FileHandle.standardError.write(Data("[ledger-push]\n\(shell.ledgerPushWarningForTesting)\n[ledger-push-end]\n".utf8)) }
-                    if command == "queue-dump" { FileHandle.standardError.write(Data("[queue]\n\(shell.reviewQueueForTesting.joined(separator: "\n"))\n[queue-end]\n".utf8)) }
-                    if command.hasPrefix("queue-select ") { shell.selectReviewQueueForTesting(Int(command.dropFirst(13))) }
-                    if command == "queue-approvals" { FileHandle.standardError.write(Data("[approvals] \(shell.reviewApprovalsForTesting)\n".utf8)) }
-                    if command.hasPrefix("queue-approve "), case let parts = command.dropFirst(14).split(separator: " ").compactMap({ Int($0) }), parts.count == 2 {
-                        shell.toggleReviewHunkForTesting(file: parts[0], hunk: parts[1])
-                    }
-                    if command == "queue-approve-all" { shell.approveAllForTesting() }
-                    if command == "queue-actions" { FileHandle.standardError.write(Data("[queue-actions] \(shell.reviewQueueActionsForTesting)\n".utf8)) }
-                    if command.hasPrefix("queue-commit ") { shell.reviewCommitForTesting(String(command.dropFirst(13))) }
-                    if command == "queue-discard" { shell.reviewDiscardForTesting() }
-                    if command.hasPrefix("queue-ask ") { shell.reviewAskForTesting(String(command.dropFirst(10))) }
                     // Who wrote a line of the Editor's file (phase 3): "attribution <line>".
                     if command.hasPrefix("attribution "), let line = Int(command.dropFirst(12)) {
                         let authors = shell.attributionForTesting(line: line).joined(separator: " | ")

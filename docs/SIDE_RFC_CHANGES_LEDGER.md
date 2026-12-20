@@ -1,7 +1,7 @@
 # Changes, rebuilt: the record of work
 
 Status: agreed (2026-12-09: the owner took every decision below, the layout after trying the
-prototype in `prototypes/changes-ledger/`; phase 1 in progress). Replaces the
+prototype in `prototypes/changes-ledger/`; phases 1 to 4 built by 2026-12-19, 5 and 6 open). Replaces the
 "Changes, rebuilt as review" section of `SIDE_RFC_SESSIONS.md` and its phase 4. Decision record:
 `docs/adr/0004-changes-records-work.md`.
 
@@ -202,8 +202,8 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    moved whole out of the review stage: Promote with its warnings, push, open or view a pull
    request, check the remote). A branch's menu there has **Promote to main…** and **Push or
    Open Pull Request…**; the old stage calls the same code until it goes. The new stage is the
-   review stage in a git repository; `changes.ledger` set to NO brings the old one back, and a
-   plain folder kept the old one until the record covered it (phase 4's first step). Not yet: asking a new session about a change whose session is gone; Promote's
+   review stage in a git repository; a plain folder kept the old one until the record covered
+   it (phase 4's first step). Not yet: asking a new session about a change whose session is gone; Promote's
    sheet still speaks of checkpoints' verification, not the record's evidence.
 4. **Removal.** The queue, approvals, the timeline, the summary card, their tests and UI checks.
    First the record has to cover a plain folder, since that is all the old stage is still
@@ -215,6 +215,17 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    change there is a session's whole work in the folder (`Change.plain`): not called in
    progress, never committed, read and undone like any other. This is coarser than the old
    stage's undo of one turn. The new stage is now the review stage everywhere.
+   *Built 2026-12-19 (the removal):* the old stage is gone: `ReviewWorkspaceViewController`,
+   `ReviewQueue` (with approvals and `ReviewGit`), `ReviewQueueRail`, `ReviewFileRail` (with
+   the viewed marks), `ReviewTimeline`, the diff view's hunk approvals, `ShadowHistory`'s turns,
+   their tests and `check-review-queue.sh`, and the `changes.ledger` default. What other code
+   used moved: a checkpoint's meta line to `CheckpointSheet`, the staleness caveat to
+   `TrackLanding`, a session's terminal tab to `SessionTabs`, `fileList` and `lineComment` to
+   `ChangeWords`. Kept and rewired to the new stage: Instruct… on the diff's lines, with a
+   comment going to the opened change's agent (the "comments on the diff's lines" phase 2 left
+   open), and the activity list's Review, which opens that session's newest change.
+   `request_review`'s description no longer promises approval hunk by hunk. Not carried over:
+   a review request's summary on the change's page, and Mark Reviewed for a plain folder.
 5. **Trust without reading everything** (revised 2026-12-19). People working through agents
    rarely read diffs, and shouldn't have to read all of them; the answer isn't to accept
    blindly either. The unit of trust stops being "I read the diff" and becomes "I know what

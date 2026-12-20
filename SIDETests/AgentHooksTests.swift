@@ -601,9 +601,9 @@ final class AgentHooksTests: XCTestCase {
     /// A comment on lines of an agent's change says which file and lines; one for a session
     /// outside Side's terminals is kept for the agent to collect with `read_review`, once.
     func testCommentsGoBackToTheAgent() throws {
-        XCTAssertEqual(ReviewWorkspaceViewController.lineComment("Use the cached value", path: "Sources/Session.swift", lines: 40...52),
+        XCTAssertEqual(ChangeWords.lineComment("Use the cached value", path: "Sources/Session.swift", lines: 40...52),
                        "About your change to Sources/Session.swift, lines 40\u{2013}52: Use the cached value")
-        XCTAssertEqual(ReviewWorkspaceViewController.lineComment("Typo", path: "README.md", lines: 7...7), "About your change to README.md, line 7: Typo")
+        XCTAssertEqual(ChangeWords.lineComment("Typo", path: "README.md", lines: 7...7), "About your change to README.md, line 7: Typo")
 
         let comments = ReviewComments.shared
         comments.resetForTesting()

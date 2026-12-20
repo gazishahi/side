@@ -123,7 +123,7 @@ final class VerificationStalenessTests: XCTestCase {
             ("failure is not a pass", [checkpoint(at: 1, verified: false), checkpoint(at: 2, verified: nil)], nil),
         ]
         for c in cases {
-            XCTAssertEqual(ReviewWorkspaceViewController.verificationStalenessCaveat(checkpoints: c.checkpoints), c.caveat, c.name)
+            XCTAssertEqual(TrackLanding.verificationStalenessCaveat(checkpoints: c.checkpoints), c.caveat, c.name)
         }
     }
 
