@@ -14,7 +14,9 @@ let package = Package(
         .library(name: "AlloyTerminal", targets: ["AlloyTerminal"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter", from: "0.25.0"),
+        // Below 0.25.0: that tag was put on older code and deleted upstream (its issue 55), and a
+        // cache or mirror that still has it would resolve "from: 0.10.0" back to it.
+        .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter", "0.10.0"..<"0.25.0"),
         .package(url: "https://github.com/tree-sitter/tree-sitter-typescript", exact: "0.23.2"),
         // JavaScript, Python and Lua: the last releases whose manifests list their scanners
         // outright. Later ones check `FileManager.fileExists("src/scanner.c")`, a path relative to

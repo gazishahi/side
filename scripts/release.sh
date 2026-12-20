@@ -21,10 +21,9 @@ PROFILE="${SIDE_NOTARY_PROFILE:-side-notary}"
 DRY_RUN=0; [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
 SPM="build/spm"
-# Packages are built at the versions Package.resolved records, never re-resolved: SwiftTreeSitter
-# deleted its 0.25.0 tag (its issue 55, found 2026-12-20), so Alloy's "from: 0.25.0" no longer
-# resolves, and a release must ship what was tested in any case. Until Alloy's requirement is
-# moved, a fresh clone also needs build/spm copied from the last release's clone.
+# Packages are built at the versions Package.resolved records, never re-resolved: a release
+# ships what was tested. (Found 2026-12-20, when SwiftTreeSitter deleted the 0.25.0 tag Alloy
+# asked for and a fresh clone resolved nothing; Alloy now asks for a version that exists.)
 PINNED=(-clonedSourcePackagesDirPath "$SPM" -disableAutomaticPackageResolution)
 SETTINGS=$(xcodebuild -project SIDE.xcodeproj -scheme SIDE -configuration Release -skipPackagePluginValidation "${PINNED[@]}" -showBuildSettings 2>/dev/null || true)
 VERSION=$(awk -F' = ' '/ MARKETING_VERSION /{print $2; exit}' <<< "$SETTINGS")
