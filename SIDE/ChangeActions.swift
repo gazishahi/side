@@ -53,9 +53,11 @@ enum ChangeActions {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("side-undo-\(UUID().uuidString).patch")
         defer { try? FileManager.default.removeItem(at: file) }
         do { try (patch.hasSuffix("\n") ? patch : patch + "\n").write(to: file, atomically: true, encoding: .utf8) } catch { return .failure(.gitFailed(error.localizedDescription)) }
-        let check = GitPaths.runGit(["apply", "-R", "--check", "--whitespace=nowarn", file.path], cwd: cwd)
+        // A plain folder has no repository of its own for git to stand in: Side's history of it.
+        let git = ChangeSnapshots.applies(to: checkout) ? [] : ChangeSnapshots.arguments(for: checkout)
+        let check = GitPaths.runGit(git + ["apply", "-R", "--check", "--whitespace=nowarn", file.path], cwd: cwd)
         guard check.success else { return .failure(.builtOn(failedPaths(check.output))) }
-        let applied = GitPaths.runGit(["apply", "-R", "--whitespace=nowarn", file.path], cwd: cwd)
+        let applied = GitPaths.runGit(git + ["apply", "-R", "--whitespace=nowarn", file.path], cwd: cwd)
         return applied.success ? .success(()) : .failure(.gitFailed(ChangeLedger.firstLine(applied.output)))
     }
 
@@ -63,7 +65,7 @@ enum ChangeActions {
     /// now, and nothing else in the checkout. The new commit's id.
     static func commit(_ change: Change, message: String, in checkout: Attribution.Checkout) -> Result<String, Refusal> {
         let cwd = checkout.root.path
-        guard change.inProgress, let start = change.startSnapshot else { return .failure(.nothingToDo) }
+        guard change.inProgress, !change.plain, let start = change.startSnapshot else { return .failure(.nothingToDo) }
         guard let end = change.endSnapshot else { return .failure(.stillWorking) }
         var footprint = Footprint()
         footprint.add(numstat: ChangeSnapshots.numstat(checkout, from: start, to: end))

@@ -5,7 +5,7 @@ import SideAgents
 /// without a window. Evidence is said literally: what ran and how it ended, never "correct".
 enum ChangeWords {
     static func verdict(_ change: Change) -> (text: String, state: DS.StatusState) {
-        let prefix = change.inProgress ? "In progress \u{00B7} " : ""
+        let prefix = change.inProgress && !change.plain ? "In progress \u{00B7} " : ""
         if change.session == nil { return ("By commit only", .idle) }
         switch change.verdict {
         case .tested: return (prefix + "Tested", .verified)
@@ -146,7 +146,7 @@ enum ChangeWords {
         let began = time(change.startedAt), ended = time(change.endedAt)
         var parts = [began == ended ? ended : "\(began)\u{2013}\(ended)"]
         parts.append(change.agent.map(ProgramMarks.displayName) ?? change.commits.first?.author ?? "")
-        parts.append(change.inProgress ? "not committed" : "committed " + change.commits.map { String($0.sha.prefix(7)) }.joined(separator: " "))
+        if !change.plain { parts.append(change.inProgress ? "not committed" : "committed " + change.commits.map { String($0.sha.prefix(7)) }.joined(separator: " ")) }
         if let footprint, !footprint.files.isEmpty {
             let lines = footprint.added + footprint.removed == 0 ? "" : "\(size(footprint)) in "
             parts.append(lines + count(footprint.files.count, "file"))
@@ -158,8 +158,8 @@ enum ChangeWords {
 /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md, phase 2): every change made in the
 /// checkout, newest first, under a sentence saying what's new; a change opens as a page (what
 /// was asked, what the agent says it did, what was run to check it, what it touched) with its
-/// diff one switch away. The review stage in a git repository; a plain folder keeps the old one,
-/// where its turns are undone, until the record covers it.
+/// diff one switch away. In a folder with no repository a change is a session's whole work
+/// there, measured in a history Side keeps outside the folder.
 final class ChangesLedgerViewController: NSViewController, StageChromeProviding {
     /// On unless `changes.ledger` is set to NO, which brings the old review stage back until it
     /// goes (phase 4).
@@ -179,6 +179,8 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     private var understood: Set<String> = []
     private var looked: Set<String> = []
     private var pushState: ChangeActions.PushState?
+    /// Why a folder with no repository has no record: too many files for Side to keep.
+    private var historyRefusal: String?
     /// What the last push said, in the line's place until the stage is left.
     private var pushNote: String?
     private var opened: Change?
@@ -317,6 +319,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         looked = folder.map(ChangesSeen.shared.opened(in:)) ?? []
         pushState = nil
         pushNote = nil
+        historyRefusal = nil
         if isViewLoaded { showMode(); reload() }
     }
 
@@ -368,6 +371,10 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         let known = footprints
         let committed = Set(changes.filter { !$0.inProgress }.map(\.id))
         DispatchQueue.global(qos: .userInitiated).async {
+            // A folder with no repository: Side starts a history of its own for it, outside
+            // the folder (the first time reads the whole folder), or says why it can't.
+            var refusal: String?
+            if Attribution.checkout(of: root.appendingPathComponent("x")) == nil, case .failure(let refused) = ShadowHistory.ensure(root) { refusal = refused.message }
             let changes = Array(ChangeLedgerStore.shared.changes(in: root).prefix(Self.listLimit))
             var footprints: [String: Footprint] = [:]
             for change in changes {
@@ -378,7 +385,8 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
             let pushState = ChangeActions.pushState(cwd: root.path)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == generation, self.root == root else { return }
-                let same = changes == self.changes && footprints == self.footprints && pushState == self.pushState
+                let same = changes == self.changes && footprints == self.footprints && pushState == self.pushState && refusal == self.historyRefusal
+                self.historyRefusal = refusal
                 self.changes = changes
                 self.footprints = footprints
                 self.pushState = pushState
@@ -406,6 +414,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         if changes.isEmpty {
             opened = nil
             emptyState.configure(root == nil ? "Open a project to see what changed in it."
+                                 : historyRefusal != nil ? historyRefusal!
                                  : ClaudeHooks.isInstalledAnywhere ? "No changes recorded here yet. What an agent asks, runs and commits in this folder will be listed."
                                  : "No changes recorded here yet. Side records what agents do once Claude Code\u{2019}s hooks are on (Settings \u{203A} Agents).",
                                  action: nil, handler: nil)
@@ -512,7 +521,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     /// Ask needs a session to ask; Commit, something not committed; Undo, something to take out.
     private func refreshActions(_ change: Change) {
         askButton.isHidden = change.session == nil
-        commitButton.isHidden = !change.inProgress
+        commitButton.isHidden = !change.inProgress || change.plain
         undoButton.isHidden = change.inProgress && change.startSnapshot == nil
         understoodButton.title = understood.contains(change.id) ? "Understood \u{2713}" : "Mark Understood"
     }

@@ -111,6 +111,9 @@ struct Change: Equatable, Sendable {
     var endSnapshot: String?
 
     var inProgress: Bool { commits.isEmpty }
+    /// In a folder with no repository: there's no commit for it to end at, so it is a session's
+    /// whole work there, and it's neither in progress nor committed.
+    var plain = false
 
     /// What it's known by while it's listed: its first commit, or its session and start.
     var id: String { commits.first?.sha ?? "\(session ?? "")@\(startedAt.timeIntervalSince1970)" }
@@ -328,7 +331,9 @@ final class ChangeLedgerStore: @unchecked Sendable {
         queue.sync {
             guard let checkout = Attribution.checkout(of: folder.appendingPathComponent("x")) else { return [] }
             let events = Self.events(in: checkout)
-            return ChangeLedger.build(events: events, commits: Self.commits(in: checkout, since: events.map(\.at).min()))
+            var changes = ChangeLedger.build(events: events, commits: Self.commits(in: checkout, since: events.map(\.at).min()))
+            if !ChangeSnapshots.applies(to: checkout) { for index in changes.indices { changes[index].plain = true } }
+            return changes
         }
     }
 

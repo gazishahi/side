@@ -9,14 +9,17 @@ import SideAgents
 /// (`<git dir>/side/snapshots.git`), used as `git --git-dir=<it> --work-tree=<checkout>`. It
 /// borrows the real repository's objects (`objects/info/alternates`), so only what isn't
 /// committed is stored; and nothing is written to the real repository: no objects, no refs,
-/// nothing `git log --all` or a push would show. A plain folder's snapshots are `ShadowHistory`'s.
+/// nothing `git log --all` or a push would show. A plain folder's snapshots are kept in Side's
+/// history of it (`ShadowHistory.ledgerSnapshot`), outside the folder.
 enum ChangeSnapshots {
     static func gitDirectory(for checkout: Attribution.Checkout) -> URL {
         checkout.gitDirectory.appendingPathComponent("side/snapshots.git", isDirectory: true)
     }
 
-    private static func arguments(for checkout: Attribution.Checkout) -> [String] {
-        ["--git-dir=\(gitDirectory(for: checkout).path)", "--work-tree=\(checkout.root.standardizedFileURL.path)"]
+    /// The arguments that point git at where the checkout's snapshots are.
+    static func arguments(for checkout: Attribution.Checkout) -> [String] {
+        guard applies(to: checkout) else { return ShadowHistory.arguments(for: checkout.root) }
+        return ["--git-dir=\(gitDirectory(for: checkout).path)", "--work-tree=\(checkout.root.standardizedFileURL.path)"]
     }
 
     private static let branch = "refs/heads/snapshots"
@@ -57,7 +60,8 @@ enum ChangeSnapshots {
     /// The working tree now, as a commit in the snapshot repository; the last snapshot again
     /// when nothing changed since. Nil when git failed.
     static func take(_ checkout: Attribution.Checkout) -> String? {
-        guard applies(to: checkout), ensure(checkout) else { return nil }
+        guard applies(to: checkout) else { return ShadowHistory.ledgerSnapshot(checkout.root) }
+        guard ensure(checkout) else { return nil }
         let git = arguments(for: checkout), cwd = checkout.root.path
         if !GitPaths.runGit(git + ["add", "-A"], cwd: cwd).success {
             // An index borrowed from the real repository that this one can't read (a split

@@ -144,17 +144,34 @@ enum ShadowHistory {
     /// A snapshot of the folder as it is now, as a commit off to the side of the review's HEAD
     /// (its own index, so the review's is never touched). Nil when the history is full or git
     /// failed.
-    static func snapshot(_ root: URL, message: String, parent: String? = nil) -> String? {
+    static func snapshot(_ root: URL, message: String, parent: String? = nil, index name: String = "side-snapshot-index") -> String? {
         let gitDir = gitDirectory(for: root)
         let git = arguments(for: root)
         let cwd = root.path
         guard !isFull(root) else { return nil }
-        let index = ["GIT_INDEX_FILE": gitDir.appendingPathComponent("side-snapshot-index").path]
+        let index = ["GIT_INDEX_FILE": gitDir.appendingPathComponent(name).path]
         guard GitPaths.runGit(git + ["add", "-A"], cwd: cwd, extraEnvironment: index).success else { return nil }
         let tree = GitPaths.runGit(git + ["write-tree"], cwd: cwd, extraEnvironment: index)
         guard tree.success, !tree.output.isEmpty else { return nil }
         let commit = GitPaths.runGit(git + ["commit-tree", tree.output] + (parent.map { ["-p", $0] } ?? []) + ["-m", message], cwd: cwd)
         return commit.success && !commit.output.isEmpty ? commit.output : nil
+    }
+
+    private static let ledgerRef = "refs/side/ledger"
+
+    /// The folder now, for the record of changes (`ChangeSnapshots`): each the parent of the
+    /// next on a ref of their own, so none is collected; the last again when nothing changed.
+    /// Nil when Side keeps no history of the folder, when it's full, or when git failed.
+    static func ledgerSnapshot(_ root: URL) -> String? {
+        guard isKept(root) else { return nil }
+        let git = arguments(for: root), cwd = root.path
+        let previous = GitPaths.runGit(git + ["rev-parse", "--verify", "--quiet", ledgerRef], cwd: cwd)
+        let parent = previous.success && !previous.output.isEmpty ? previous.output : nil
+        // An index of its own: a turn's snapshot is taken at the same moment, on another queue.
+        guard let made = snapshot(root, message: "Snapshot", parent: parent, index: "side-ledger-index") else { return nil }
+        if let parent, GitPaths.runGit(git + ["diff", "--quiet", parent, made], cwd: cwd).success { return parent }
+        _ = GitPaths.runGit(git + ["update-ref", ledgerRef, made], cwd: cwd)
+        return made
     }
 
     /// Over the size cap: snapshots stop.

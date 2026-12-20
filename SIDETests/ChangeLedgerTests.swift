@@ -536,4 +536,43 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertEqual(Set(git(["status", "--porcelain"]).split(separator: "\n").map { String($0.dropFirst(3)) }), ["Sources/a.txt", "Sources/helper.txt", "notes.txt", "later.txt"])
         XCTAssertEqual(git(["log", "--all", "--oneline"]).split(separator: "\n").count, 1)
     }
+
+    /// A folder with no repository: the record is kept in Side's history of it, outside the
+    /// folder, and a change there is a session's work, which can be read and taken back out.
+    func testAFolderWithNoRepositoryIsRecordedInSidesHistoryOfIt() throws {
+        ShadowHistory.resetForTesting()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ledger-plain-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: ShadowHistory.gitDirectory(for: root).deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: root)
+            ShadowHistory.resetForTesting()
+        }
+        try write(root, "a.txt", "one\ntwo\nthree\n")
+        let store = ChangeLedgerStore()
+        func now() -> TimeInterval { Date().timeIntervalSince1970.rounded(.down) }
+        store.note(hook("UserPromptSubmit", at: now(), cwd: root.path, ["prompt": "Before Side kept any history here"]))
+        XCTAssertTrue(store.changes(in: root).isEmpty, "nothing is recorded for a folder Side keeps no history of")
+
+        XCTAssertNoThrow(try ShadowHistory.ensure(root).get())
+        store.note(hook("UserPromptSubmit", at: now(), cwd: root.path, ["prompt": "Shout the second line"]))
+        _ = store.changes(in: root)
+        try write(root, "a.txt", "one\nTWO\nthree\n")
+        store.note(hook("Stop", at: now(), cwd: root.path))
+        let change = try XCTUnwrap(store.changes(in: root).first)
+        XCTAssertTrue(change.plain)
+        XCTAssertEqual(change.title, "Shout the second line")
+        XCTAssertEqual(ChangeWords.verdict(change).text, "Nothing was run", "with no commit to end at, it isn't called in progress")
+        XCTAssertFalse(ChangeWords.meta(change, footprint: nil).contains("committed"))
+        XCTAssertEqual(store.footprint(of: change, in: root).files, [Footprint.File(path: "a.txt", added: 1, removed: 1)])
+        XCTAssertTrue(store.diff(of: change, in: root).contains("+TWO"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path), "nothing written into the folder")
+        XCTAssertEqual(refusal(store.commit(change, message: "x", in: root)), .nothingToDo, "there is nothing to commit to")
+
+        // Later work elsewhere in the file stays when the change is taken out.
+        try write(root, "a.txt", "one\nTWO\nthree\nfour\nfive\nsix\nseven\n")
+        XCTAssertNil(refusal(store.undo(change, in: root)))
+        XCTAssertEqual(read(root, "a.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n")
+        XCTAssertTrue(store.changes(in: root).isEmpty, "undone, it leaves the record")
+    }
 }

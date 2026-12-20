@@ -203,12 +203,18 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    request, check the remote). A branch's menu there has **Promote to main…** and **Push or
    Open Pull Request…**; the old stage calls the same code until it goes. The new stage is the
    review stage in a git repository; `changes.ledger` set to NO brings the old one back, and a
-   plain folder keeps the old one, where its turns are undone, until the record covers plain
-   folders. Not yet: asking a new session about a change whose session is gone; Promote's
+   plain folder kept the old one until the record covered it (phase 4's first step). Not yet: asking a new session about a change whose session is gone; Promote's
    sheet still speaks of checkpoints' verification, not the record's evidence.
 4. **Removal.** The queue, approvals, the timeline, the summary card, their tests and UI checks.
-   First the record has to cover a plain folder (its turns from `ShadowHistory`, with Undo),
-   since that is all the old stage is still shown for.
+   First the record has to cover a plain folder, since that is all the old stage is still
+   shown for.
+   *Built 2026-12-19 (plain folders):* a folder with no repository is recorded too. The stage
+   starts Side's history of it (`ShadowHistory.ensure`, outside the folder) or says why it
+   can't; `ChangeSnapshots` takes its snapshots there (`ShadowHistory.ledgerSnapshot`, a ref and
+   an index of their own); its ledger sits beside that history. With no commit to end at, a
+   change there is a session's whole work in the folder (`Change.plain`): not called in
+   progress, never committed, read and undone like any other. This is coarser than the old
+   stage's undo of one turn. The new stage is now the review stage everywhere.
 5. **Trust without reading everything** (revised 2026-12-19). People working through agents
    rarely read diffs, and shouldn't have to read all of them; the answer isn't to accept
    blindly either. The unit of trust stops being "I read the diff" and becomes "I know what

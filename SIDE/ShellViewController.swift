@@ -342,8 +342,8 @@ final class ShellViewController: NSViewController {
     private lazy var makeVC = MakeWorkspaceViewController()
     private lazy var thinkVC = ThinkWorkspaceViewController()
     private lazy var reviewVC = ReviewWorkspaceViewController()
-    /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md): the review stage in a git
-    /// repository. `reviewVC` is the old one, still a plain folder's (its turns are undone there).
+    /// Changes as the record of work (SIDE_RFC_CHANGES_LEDGER.md): the review stage. `reviewVC`
+    /// is the old one, shown while `changes.ledger` is NO, until it goes (phase 4).
     private lazy var ledgerVC = ChangesLedgerViewController()
     private lazy var runVC = RunWorkspaceViewController()
     private lazy var tracksVC = TracksWorkspaceViewController()
@@ -1730,7 +1730,7 @@ final class ShellViewController: NSViewController {
         switch stage {
         case .make: next = makeVC
         case .think: next = thinkVC
-        case .review: next = ChangesLedgerViewController.isEnabled && trackStore?.repoState != .notAGitRepo ? ledgerVC : reviewVC
+        case .review: next = ChangesLedgerViewController.isEnabled ? ledgerVC : reviewVC
         case .run: next = runVC
         case .tracks: next = tracksVC
         }

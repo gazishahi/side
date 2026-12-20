@@ -163,6 +163,30 @@ check "and the line says so" '[[ $(echo "$l" | sed -n 2p) == "(push) Pushed main
 $U shot $OUT/pushed.png > /dev/null
 
 check "nothing of Side's in the repository's refs" '[[ $(git -C $P for-each-ref | grep -vc refs/remotes/origin/) == 1 ]]' "$(git -C $P for-each-ref)"
+# A folder with no repository: Side keeps a history of its own for it, outside the folder; a
+# change there is a session's work, and it can be taken back out.
+Q=$ROOT/fixtures/changes-ledger-plain
+rm -rf $Q $ROOT/hooks-home/side/Projects/changes-ledger-plain-*(N); mkdir -p $Q && printf 'one\ntwo\nthree\n' > $Q/notes.txt
+$U launch $Q; sleep 2
+$U post "window-size 1280 800" "appearance light" "stage review"; sleep 3
+P=$Q
+$U post hooks-dump; sleep 0.6
+INBOX=$(grep '^\[hooks\]' $ROOT/side.log | tail -1 | sed 's/.*inbox=\([^ ]*\).*/\1/')
+event UserPromptSubmit pl-1 '"prompt":"Shout the second line of the notes"'; read_hooks
+printf 'one\nTWO\nthree\n' > $Q/notes.txt
+event Stop pl-1; read_hooks
+$U post ledger-reload; sleep 2
+l=$(ledger); echo "$l" | sed 's/^/     /'
+check "a plain folder's change is listed, not called in progress" '[[ $(echo "$l" | sed -n 2p) == "Shout the second line of the notes | Nothing was run | +1 −1" ]]' "$l"
+$U post "ledger-open 0"; sleep 1
+a=$(actions)
+check "it can be asked about and undone, not committed" '[[ $a == "[ledger-actions] Ask…, Undo…, Mark Understood"* ]]' "$a"
+$U shot $OUT/plain.png > /dev/null
+$U post "ledger-mode diff"; sleep 2
+check "its diff, from Side's history of the folder" '[[ $(page) == "diff files=1" ]]' "$(page)"
+$U post "ledger-act undo"; sleep 3
+check "undone: out of the file, and nothing written into the folder" '[[ $(cat $Q/notes.txt) == "one"$'"'"'\n'"'"'"two"$'"'"'\n'"'"'"three" && ! -e $Q/.git ]]' "$(cat $Q/notes.txt)"
+
 kill $STAND_IN 2>/dev/null
 $U quit
 echo "$failures failed; shots in $OUT"
