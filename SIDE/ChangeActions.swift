@@ -81,6 +81,34 @@ enum ChangeActions {
         return head.success ? .success(head.output) : .failure(.gitFailed(ChangeLedger.firstLine(head.output)))
     }
 
+    /// What pushing the checkout's branch would publish, from the remote-tracking refs as of the
+    /// last fetch (no network). Nil with no remote, or with no branch checked out.
+    struct PushState: Equatable, Sendable {
+        var branch: String
+        /// The remote's name ("origin"), and where that is as a person would say it
+        /// ("github.com/owner/repo", else its URL).
+        var remote: String
+        var destination: String
+        /// The commits the remote doesn't have, newest first: not on the remote's branch, or on
+        /// none of its branches when this one was never pushed.
+        var unpushed: [String]
+        /// Commits the remote's branch has that this one doesn't: it can't be pushed until they're in.
+        var remoteOnly = 0
+    }
+
+    /// The most unpushed commits read: past this the count stops, the push doesn't.
+    static let unpushedLimit = 500
+
+    static func pushState(cwd: String) -> PushState? {
+        let head = GitPaths.runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd: cwd)
+        guard head.success, !head.output.isEmpty, let remote = Publishing.remote(cwd: cwd) else { return nil }
+        let local = "refs/heads/\(head.output)", there = "refs/remotes/\(remote.name)/\(head.output)"
+        let isOnRemote = GitPaths.runGit(["rev-parse", "--verify", "--quiet", there], cwd: cwd).success
+        let unpushed = GitPaths.runGitRaw(["rev-list", "--max-count=\(unpushedLimit)", local, "--not"] + (isOnRemote ? [there] : ["--remotes=\(remote.name)"]), cwd: cwd)
+        let remoteOnly = isOnRemote ? Int(GitPaths.runGit(["rev-list", "--count", there, "--not", local], cwd: cwd).output) ?? 0 : 0
+        return PushState(branch: head.output, remote: remote.name, destination: remote.web?.displayName ?? remote.url, unpushed: lines(unpushed.output), remoteOnly: remoteOnly)
+    }
+
     private static func lines(_ text: String) -> [String] { text.split(separator: "\n").map(String.init) }
 
     /// The files `git apply --check` couldn't apply to: "error: patch failed: a.txt:3",

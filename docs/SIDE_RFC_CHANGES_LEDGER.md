@@ -186,13 +186,42 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    that differ between its snapshots, as they are now; recorded in the ledger as its session's,
    so it becomes that change committed and no stray commit is listed) and **Mark Understood**
    (kept per checkout, a tick on its row). The ledger gains two events of Side's own, `commit`
-   and `undone`. Not yet: the push and pull request line, Promote in Branches, the new stage as
-   the default, and asking a new session about a change whose session is gone.
+   and `undone`.
+   *Built 2026-12-19 (second slice):* the push line, under the sentence: what the branch has
+   that its remote doesn't, as changes, how they were checked, and how many of the untested
+   you never opened ("4 changes aren't on origin yet. 1 was tested after its last edit; 1 ran
+   nothing. You haven't opened 1 that wasn't tested."), with **Push…**. Its sheet names those
+   changes and puts **Look First** ahead of **Push Anyway**: the checkpoint sits at the step
+   Side can't take back, and it informs, it doesn't forbid (ADR 0004). `ChangeActions.pushState`
+   reads the remote-tracking refs (no network); the push is `Publishing.push`, never forced;
+   a remote that's ahead is said, with no button. Opening a change's page is remembered per
+   checkout (`ChangesSeen.opened`). A change opened while in progress counts as unopened once
+   committed: what was looked at wasn't the finished thing. A commit no session made is counted
+   but never called unchecked, since it may be your own. Not yet: opening a pull request and
+   Promote in Branches (both need the branch's base), the new stage as the default, and asking
+   a new session about a change whose session is gone.
 4. **Removal.** The queue, approvals, the timeline, the summary card, their tests and UI checks.
-5. **Attention.** Flags calibrated on real projects; "since you last looked" in the activity
-   pill; then C's digest if the flags hold up.
-6. **Later:** explain it back (you explain a change, the agent corrects you); a summary by your
-   own agent on demand.
+5. **Trust without reading everything** (revised 2026-12-19). People working through agents
+   rarely read diffs, and shouldn't have to read all of them; the answer isn't to accept
+   blindly either. The unit of trust stops being "I read the diff" and becomes "I know what
+   I'm trusting and why", and Side stops you where a step can't be taken back (the push line,
+   phase 3), not at every change. In build order:
+   1. **Claims against what happened.** The ledger knows what ran. An account that says tests
+      pass when none ran after the last edit is said to. The same kind of mechanical signal:
+      tests deleted, skipped or loosened in the change that touches what they cover; a new
+      dependency; files outside what was asked. These feed the push line and the row.
+   2. **The hunks worth reading.** A page says which few hunks carry the change and folds the
+      mechanical rest (renames, formatting, generated files); Diff opens there.
+   3. **Behaviour, not text.** Which tests are new or changed, before-and-after screenshots
+      from a UI check, what changed in the public interface.
+   4. **Decisions made on your behalf.** What the agent chose between, surfaced from its own
+      words, since those are what a person would veto.
+   One rule over all four: a signal ships only when it is nearly always right. The prototype's
+   first flags marked 6 of 14 changes, and a list like that is ignored. Also here: "since you
+   last looked" in the activity pill.
+6. **Later:** explain it back (you explain a risky change, the agent corrects you); a second
+   agent's reading of a risky change, labelled as an opinion; a summary by your own agent on
+   demand.
 
 ## Risks
 

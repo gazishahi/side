@@ -443,19 +443,27 @@ final class ChangesSeen: @unchecked Sendable {
     static let shared = ChangesSeen(defaults: .standard)
     private static let key = "changes.seen"
     private static let understoodKey = "changes.understood"
-    /// The most changes remembered as understood per checkout; the oldest marks go first.
+    private static let openedKey = "changes.opened"
+    /// The most changes remembered as understood, or as opened, per checkout; the oldest marks go first.
     static let understoodLimit = 500
 
-    func understood(in root: URL) -> Set<String> {
-        Set(defaults.dictionary(forKey: Self.understoodKey)?[root.standardizedFileURL.path] as? [String] ?? [])
+    func understood(in root: URL) -> Set<String> { marks(Self.understoodKey, in: root) }
+    func setUnderstood(_ id: String, _ understood: Bool, in root: URL) { mark(Self.understoodKey, id, understood, in: root) }
+
+    /// The changes whose page you've opened here: what a push can say you haven't looked at.
+    func opened(in root: URL) -> Set<String> { marks(Self.openedKey, in: root) }
+    func setOpened(_ id: String, in root: URL) { mark(Self.openedKey, id, true, in: root) }
+
+    private func marks(_ key: String, in root: URL) -> Set<String> {
+        Set(defaults.dictionary(forKey: key)?[root.standardizedFileURL.path] as? [String] ?? [])
     }
 
-    func setUnderstood(_ id: String, _ understood: Bool, in root: URL) {
-        var all = defaults.dictionary(forKey: Self.understoodKey) ?? [:]
+    private func mark(_ key: String, _ id: String, _ on: Bool, in root: URL) {
+        var all = defaults.dictionary(forKey: key) ?? [:]
         var ids = (all[root.standardizedFileURL.path] as? [String] ?? []).filter { $0 != id }
-        if understood { ids.append(id) }
+        if on { ids.append(id) }
         all[root.standardizedFileURL.path] = Array(ids.suffix(Self.understoodLimit))
-        defaults.set(all, forKey: Self.understoodKey)
+        defaults.set(all, forKey: key)
     }
 
     private let defaults: UserDefaults

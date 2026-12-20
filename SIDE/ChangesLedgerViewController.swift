@@ -60,17 +60,63 @@ enum ChangeWords {
         var sentence = (since == nil ? "" : "Since you last looked: ") + count(fresh.count, "change")
         if sessions > 0 { sentence += " from \(count(sessions, "session"))" }
         sentence += "."
-        let tested = fresh.filter { $0.session != nil && $0.verdict == .tested }.count
-        let nothing = fresh.filter { $0.session != nil && $0.verdict == .nothingRun }.count
-        let failing = fresh.filter { $0.session != nil && $0.verdict == .failing }.count
-        let after = fresh.filter { $0.session != nil && $0.verdict == .editedAfterTest }.count
+        return sentence + checked(fresh)
+    }
+
+    /// " 2 were tested after their last edit; 1 ran nothing.": how sessions' changes were checked.
+    private static func checked(_ changes: [Change]) -> String {
+        let tested = changes.filter { $0.session != nil && $0.verdict == .tested }.count
+        let nothing = changes.filter { $0.session != nil && $0.verdict == .nothingRun }.count
+        let failing = changes.filter { $0.session != nil && $0.verdict == .failing }.count
+        let after = changes.filter { $0.session != nil && $0.verdict == .editedAfterTest }.count
         var parts: [String] = []
         if tested > 0 { parts.append("\(tested) \(tested == 1 ? "was" : "were") tested after \(tested == 1 ? "its" : "their") last edit") }
         if failing > 0 { parts.append("\(failing) \(failing == 1 ? "has" : "have") failing tests") }
         if after > 0 { parts.append("\(after) \(after == 1 ? "was" : "were") edited after \(after == 1 ? "its" : "their") last test") }
         if nothing > 0 { parts.append("\(nothing) ran nothing") }
-        if !parts.isEmpty { sentence += " " + parts.joined(separator: "; ") + "." }
+        return parts.isEmpty ? "" : " " + parts.joined(separator: "; ") + "."
+    }
+
+    // MARK: Pushing (phase 3): the one step Side can't take back, so it says what's leaving.
+
+    /// The changes a push would publish: those with a commit the remote doesn't have.
+    static func unpushed(_ changes: [Change], commits: [String]) -> [Change] {
+        let leaving = Set(commits)
+        return changes.filter { change in change.commits.contains { leaving.contains($0.sha) } }
+    }
+
+    /// Those worth a look before they leave: a session's, not tested after its last edit, and
+    /// never opened here.
+    static func unlooked(_ changes: [Change], opened: Set<String>) -> [Change] {
+        changes.filter { $0.session != nil && $0.verdict != .tested && !opened.contains($0.id) }
+    }
+
+    /// The line under the digest; empty when there's nothing to push. `changes` are the unpushed.
+    static func push(_ state: ChangeActions.PushState, changes: [Change], opened: Set<String>) -> String {
+        let commits = state.unpushed.count
+        guard commits > 0 else { return "" }
+        if state.remoteOnly > 0 {
+            return "\(state.remote) has \(count(state.remoteOnly, "commit")) \(state.branch) doesn\u{2019}t. Bring \(state.remoteOnly == 1 ? "it" : "them") in before pushing."
+        }
+        guard !changes.isEmpty else { return "\(count(commits, "commit")) \(commits == 1 ? "isn\u{2019}t" : "aren\u{2019}t") on \(state.remote) yet." }
+        var sentence = "\(count(changes.count, "change")) \(changes.count == 1 ? "isn\u{2019}t" : "aren\u{2019}t") on \(state.remote) yet." + checked(changes)
+        let unlooked = unlooked(changes, opened: opened).count
+        if unlooked > 0 { sentence += " You haven\u{2019}t opened \(unlooked) that \(unlooked == 1 ? "wasn\u{2019}t" : "weren\u{2019}t") tested." }
         return sentence
+    }
+
+    /// What the push's sheet says: how much leaves, for where, and which changes nobody checked.
+    static func pushWarning(_ state: ChangeActions.PushState, changes: [Change], opened: Set<String>, inProgress: Int) -> String {
+        let commits = count(state.unpushed.count, "commit")
+        var text = "Publishes \(changes.isEmpty ? commits : "\(count(changes.count, "change")) (\(commits))") to \(state.destination). Anyone with access to that repository can see them, and Side can\u{2019}t take a push back."
+        let unlooked = unlooked(changes, opened: opened)
+        if !unlooked.isEmpty {
+            text += "\n\nNot tested after \(unlooked.count == 1 ? "its" : "their") last edit, and not opened by you:"
+            for change in unlooked.prefix(5) { text += "\n\u{2022} \(change.title) (\(verdict(change).text.lowercased()))" }
+            if unlooked.count > 5 { text += "\n\u{2022} and \(unlooked.count - 5) more" }
+        }
+        if inProgress > 0 { text += "\n\n\(count(inProgress, "change")) in progress \(inProgress == 1 ? "isn\u{2019}t" : "aren\u{2019}t") committed and \(inProgress == 1 ? "stays" : "stay") here." }
+        return text
     }
 
     /// The changes by day, newest first: "Today", "Yesterday", then the date.
@@ -128,6 +174,10 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     private var footprints: [String: Footprint] = [:]
     private var seenUntil: Date?
     private var understood: Set<String> = []
+    private var looked: Set<String> = []
+    private var pushState: ChangeActions.PushState?
+    /// What the last push said, in the line's place until the stage is left.
+    private var pushNote: String?
     private var opened: Change?
     private var generation = 0
     private var reloadScheduled = false
@@ -143,6 +193,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     private let undoButton = ChangesLedgerViewController.actionButton("Undo\u{2026}", help: "Take this change back out")
     private let commitButton = ChangesLedgerViewController.actionButton("Commit\u{2026}", help: "Commit this change\u{2019}s files")
     private let understoodButton = ChangesLedgerViewController.actionButton("Mark Understood", help: "Mark this change as one you\u{2019}ve understood")
+    private let pushButton = ChangesLedgerViewController.actionButton("Push\u{2026}", help: "Push this branch\u{2019}s commits to its remote")
     private(set) var lastFailure: String?
     private(set) var lastAsked: String?
     private let diffViewer = DiffDocumentView()
@@ -180,7 +231,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         pageBar.orientation = .horizontal
         pageBar.alignment = .centerY
         pageBar.spacing = DS.Spacing.m
-        for (button, action) in [(askButton, #selector(askTapped)), (undoButton, #selector(undoTapped)), (commitButton, #selector(commitTapped)), (understoodButton, #selector(understoodTapped))] {
+        for (button, action) in [(askButton, #selector(askTapped)), (undoButton, #selector(undoTapped)), (commitButton, #selector(commitTapped)), (understoodButton, #selector(understoodTapped)), (pushButton, #selector(pushTapped))] {
             button.target = self
             button.action = action
         }
@@ -260,6 +311,9 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         opened = nil
         seenUntil = folder.flatMap(ChangesSeen.shared.date(for:))
         understood = folder.map(ChangesSeen.shared.understood(in:)) ?? []
+        looked = folder.map(ChangesSeen.shared.opened(in:)) ?? []
+        pushState = nil
+        pushNote = nil
         if isViewLoaded { showMode(); reload() }
     }
 
@@ -278,6 +332,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     override func viewDidDisappear() {
         super.viewDidDisappear()
         if let root, !changes.isEmpty { ChangesSeen.shared.look(at: root) }
+        pushNote = nil
     }
 
     func setBottomObstruction(_ height: CGFloat) {
@@ -317,11 +372,13 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
                     footprints[change.id] = ChangeLedgerStore.shared.footprint(of: change, in: root)
                 }
             }
+            let pushState = ChangeActions.pushState(cwd: root.path)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == generation, self.root == root else { return }
-                let same = changes == self.changes && footprints == self.footprints
+                let same = changes == self.changes && footprints == self.footprints && pushState == self.pushState
                 self.changes = changes
                 self.footprints = footprints
+                self.pushState = pushState
                 if let opened = self.opened { self.opened = changes.first { $0.id == opened.id } ?? opened }
                 if !same { self.render() }
             }
@@ -363,6 +420,12 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
             let sentence = Self.label(digest, font: DS.Text.heading(.regular), color: .labelColor, wraps: true)
             add(sentence, to: listStack)
             listStack.setCustomSpacing(DS.Spacing.xl, after: sentence)
+        }
+        let leaving = pushState.map { ChangeWords.push($0, changes: ChangeWords.unpushed(changes, commits: $0.unpushed), opened: looked) } ?? ""
+        if !leaving.isEmpty || pushNote != nil {
+            if let last = listStack.arrangedSubviews.last { listStack.setCustomSpacing(DS.Spacing.s, after: last) }
+            let canPush = !leaving.isEmpty && pushState?.remoteOnly == 0
+            add(LedgerPushLine(text: leaving.isEmpty ? pushNote ?? "" : leaving, button: canPush ? pushButton : nil), to: listStack)
         }
         var markedSeen = seenUntil == nil || !changes.contains { $0.endedAt > seenUntil! }
         for day in ChangeWords.days(changes) {
@@ -560,6 +623,43 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         run(thenBack: true) { root in ChangeLedgerStore.shared.commit(change, message: message, in: root) }
     }
 
+    /// The checkpoint before the step that can't be taken back: what leaves, and which of it
+    /// nobody checked. Those come first, ahead of pushing anyway.
+    @objc private func pushTapped() {
+        guard let state = pushState, state.remoteOnly == 0, !state.unpushed.isEmpty, let window = view.window else { return }
+        let leaving = ChangeWords.unpushed(changes, commits: state.unpushed)
+        let unlooked = ChangeWords.unlooked(leaving, opened: looked)
+        let alert = NSAlert()
+        alert.messageText = "Push \u{201C}\(state.branch)\u{201D} to \(state.remote)?"
+        alert.informativeText = ChangeWords.pushWarning(state, changes: leaving, opened: looked, inProgress: changes.filter(\.inProgress).count)
+        if !unlooked.isEmpty { alert.addButton(withTitle: "Look First") }
+        alert.addButton(withTitle: unlooked.isEmpty ? "Push" : "Push Anyway")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let push: NSApplication.ModalResponse = unlooked.isEmpty ? .alertFirstButtonReturn : .alertSecondButtonReturn
+            if response == push { self?.push(state) } else if response == .alertFirstButtonReturn, let first = unlooked.last { self?.open(first) }
+        }
+    }
+
+    private func push(_ state: ChangeActions.PushState) {
+        guard let root else { return }
+        pushButton.isEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Publishing.push(branch: state.branch, remote: state.remote, cwd: root.path)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pushButton.isEnabled = true
+                if result.succeeded {
+                    self.lastFailure = nil
+                    self.pushNote = result.message
+                } else {
+                    self.report(result.message)
+                }
+                self.reload()
+            }
+        }
+    }
+
     /// Off the main thread; then the ledger again, or what stopped it.
     private func run(thenBack: Bool, _ action: @escaping @Sendable (URL) -> Result<Void, ChangeActions.Refusal>) {
         guard let root else { return }
@@ -625,6 +725,11 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
 
     private func open(_ change: Change) {
         opened = change
+        if let root, !looked.contains(change.id) {
+            ChangesSeen.shared.setOpened(change.id, in: root)
+            looked.insert(change.id)
+            renderList()
+        }
         modeControl.selectedSegment = 0
         DS.Motion.crossfade(view)
         showMode()
@@ -668,6 +773,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     var rowsForTesting: [String] {
         listStack.arrangedSubviews.compactMap { view in
             if view is LedgerSeenRule { return "(seen)" }
+            if let line = view as? LedgerPushLine { return "(push) " + line.summary }
             return (view as? LedgerRow)?.summary
         }
     }
@@ -687,8 +793,15 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         [askButton, undoButton, commitButton, understoodButton].filter { !$0.isHidden }.map(\.title).joined(separator: ", ")
             + (lastFailure.map { " | refused: \($0)" } ?? "") + (lastAsked.map { " | asked \($0)" } ?? "")
     }
-    /// The actions without their sheets: "understood", "undo", "commit <message>", "ask <text>".
+    /// What the push's sheet would say.
+    var pushWarningForTesting: String {
+        guard let state = pushState else { return "" }
+        return ChangeWords.pushWarning(state, changes: ChangeWords.unpushed(changes, commits: state.unpushed), opened: looked, inProgress: changes.filter(\.inProgress).count)
+    }
+    /// The actions without their sheets: "understood", "undo", "commit <message>", "ask <text>",
+    /// and, from the list, "push".
     func actForTesting(_ action: String) {
+        if action == "push", let pushState { return push(pushState) }
         guard let opened else { return }
         let parts = action.split(separator: " ", maxSplits: 1).map(String.init)
         switch parts.first {
@@ -791,6 +904,38 @@ private final class LedgerRow: NSView, LedgerDescribed {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { action() }
     }
     override func accessibilityPerformPress() -> Bool { action(); return true }
+}
+
+/// What a push would publish, and the button that does it; or what the last push said.
+private final class LedgerPushLine: NSView, LedgerDescribed {
+    let summary: String
+
+    init(text: String, button: NSButton?) {
+        summary = text + (button == nil ? "" : " [\(button!.title)]")
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let label = ChangesLedgerViewController.label(text, font: DS.Text.body(), color: .secondaryLabelColor, wraps: true)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.topAnchor.constraint(equalTo: topAnchor),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        guard let button else {
+            label.trailingAnchor.constraint(equalTo: trailingAnchor).isActive = true
+            return
+        }
+        button.removeFromSuperview()
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: trailingAnchor),
+            button.firstBaselineAnchor.constraint(equalTo: label.firstBaselineAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -DS.Spacing.xl),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
 /// Between what's new and what was there when you last looked.

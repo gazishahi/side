@@ -24,7 +24,7 @@ defaults write $BUNDLE changes.ledger -bool YES
 defaults delete $BUNDLE changes.seen 2>/dev/null
 
 P=$ROOT/fixtures/changes-ledger
-rm -rf $P; mkdir -p $P/Sources && cd $P && git init -q -b main && printf 'hi\n' > README.md && printf 'func login() {\n  send()\n}\n' > Sources/Login.swift \
+rm -rf $P $P-remote.git; mkdir -p $P/Sources && cd $P && git init -q -b main && printf 'hi\n' > README.md && printf 'func login() {\n  send()\n}\n' > Sources/Login.swift \
   && git add -A && git -c user.email=t@t -c user.name=t commit -qm init && cd - > /dev/null
 
 $U launch $P; sleep 2
@@ -141,7 +141,29 @@ check "and the revert is listed" '[[ $(echo "$l" | sed -n 2p) == "Revert “Logi
 a=$(actions)
 check "nothing was refused" '[[ $a != *"refused"* ]]' "$a"
 
-check "nothing of Side's in the repository's refs" '[[ $(git -C $P for-each-ref | wc -l | tr -d " ") == 1 ]]' "$(git -C $P for-each-ref)"
+# Pushing (phase 3): the line says what would leave and which of it nobody checked.
+$U post "ledger-open back"; sleep 0.5
+rm -rf $P-remote.git; git init -q --bare $P-remote.git
+git -C $P remote add origin $P-remote.git
+git -C $P push -q origin "$(git -C $P rev-list --max-parents=0 HEAD):refs/heads/main"
+git -C $P fetch -q origin
+$U post ledger-reload; sleep 2
+l=$(ledger); echo "$l" | sed 's/^/     /'
+check "what a push would publish, and what nobody checked" '[[ $(echo "$l" | sed -n 2p) == "(push) 4 changes aren’t on origin yet. 1 was tested after its last edit; 1 ran nothing. You haven’t opened 1 that wasn’t tested. [Push…]" ]]' "$l"
+w=$(block ledger-push ledger-push); echo "$w" | sed 's/^/     /'
+check "its sheet names the change" '[[ $w == "Publishes 4 changes (4 commits) to $P-remote.git."*"• Add a logout helper (nothing was run)"* ]]' "$w"
+$U shot $OUT/push.png > /dev/null
+$U post "ledger-open 1"; sleep 1
+$U post "ledger-open back"; sleep 0.5
+l=$(ledger)
+check "opened, it's no longer said" '[[ $(echo "$l" | sed -n 2p) == "(push) 4 changes aren’t on origin yet. 1 was tested after its last edit; 1 ran nothing. [Push…]" ]]' "$l"
+$U post "ledger-act push"; sleep 3
+l=$(ledger); echo "$l" | sed 's/^/     /'
+check "pushed: the remote has the branch" '[[ $(git -C $P-remote.git rev-parse main) == $(git -C $P rev-parse HEAD) ]]' "$(git -C $P-remote.git log --oneline main)"
+check "and the line says so" '[[ $(echo "$l" | sed -n 2p) == "(push) Pushed main to origin." ]]' "$l"
+$U shot $OUT/pushed.png > /dev/null
+
+check "nothing of Side's in the repository's refs" '[[ $(git -C $P for-each-ref | grep -vc refs/remotes/origin/) == 1 ]]' "$(git -C $P for-each-ref)"
 kill $STAND_IN 2>/dev/null
 $U quit
 defaults delete $BUNDLE changes.ledger 2>/dev/null

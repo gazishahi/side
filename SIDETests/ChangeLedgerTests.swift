@@ -241,6 +241,84 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertEqual(seen.understood(in: here), ["def"])
     }
 
+    func testOpenedIsKeptPerCheckout() throws {
+        let name = "changes-opened-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let seen = ChangesSeen(defaults: defaults)
+        let here = URL(fileURLWithPath: "/tmp/a"), there = URL(fileURLWithPath: "/tmp/b")
+        seen.setOpened("abc", in: here)
+        seen.setOpened("abc", in: here)
+        XCTAssertEqual(ChangesSeen(defaults: defaults).opened(in: here), ["abc"])
+        XCTAssertTrue(seen.opened(in: there).isEmpty)
+        XCTAssertTrue(seen.understood(in: here).isEmpty)
+    }
+
+    /// A push is the step that can't be taken back: it says what leaves and what nobody checked.
+    func testAPushSaysWhatLeavesAndWhichOfItNobodyChecked() {
+        let events = [
+            event(.request, "Fix the first thing that broke", 0, session: "s1"), event(.edit, "/repo/a", 1, session: "s1"), event(.command, "npm test", 5, session: "s1", ok: true),
+            event(.command, "git commit -qm first", 10, session: "s1", ok: true, duration: 1),
+            event(.request, "Fix the second thing that broke", 100, session: "s2"), event(.edit, "/repo/b", 101, session: "s2"),
+            event(.command, "git commit -qm second", 110, session: "s2", ok: true, duration: 1),
+            event(.request, "And a third", 300, session: "s2"), event(.edit, "/repo/c", 301, session: "s2"),
+        ]
+        let changes = ChangeLedger.build(events: events, commits: [commit("aaa", 10, "First fix"), commit("bbb", 110, "Second fix"), commit("ccc", 200, "By hand")])
+        XCTAssertEqual(Array(changes.map(\.id).dropFirst()), ["ccc", "bbb", "aaa"])
+        var state = ChangeActions.PushState(branch: "main", remote: "origin", destination: "/tmp/there.git", unpushed: ["ccc", "bbb", "aaa"])
+        let leaving = ChangeWords.unpushed(changes, commits: state.unpushed)
+        XCTAssertEqual(leaving.map(\.id), ["ccc", "bbb", "aaa"], "the change in progress has nothing to push")
+        XCTAssertEqual(ChangeWords.push(state, changes: leaving, opened: []),
+                       "3 changes aren\u{2019}t on origin yet. 1 was tested after its last edit; 1 ran nothing. You haven\u{2019}t opened 1 that wasn\u{2019}t tested.")
+        XCTAssertEqual(ChangeWords.push(state, changes: leaving, opened: ["bbb"]), "3 changes aren\u{2019}t on origin yet. 1 was tested after its last edit; 1 ran nothing.",
+                       "a commit by hand is nobody's to have tested, and a tested change needn't be opened")
+        XCTAssertEqual(ChangeWords.pushWarning(state, changes: leaving, opened: [], inProgress: 1),
+                       "Publishes 3 changes (3 commits) to /tmp/there.git. Anyone with access to that repository can see them, and Side can\u{2019}t take a push back."
+                       + "\n\nNot tested after its last edit, and not opened by you:\n\u{2022} Second fix (nothing was run)"
+                       + "\n\n1 change in progress isn\u{2019}t committed and stays here.")
+        XCTAssertFalse(ChangeWords.pushWarning(state, changes: leaving, opened: ["bbb"], inProgress: 0).contains("Not tested"))
+
+        state.unpushed = ["ccc"]
+        XCTAssertEqual(ChangeWords.push(state, changes: ChangeWords.unpushed(changes, commits: state.unpushed), opened: []), "1 change isn\u{2019}t on origin yet.")
+        state.unpushed = ["older", "oldest"]
+        XCTAssertEqual(ChangeWords.push(state, changes: ChangeWords.unpushed(changes, commits: state.unpushed), opened: []), "2 commits aren\u{2019}t on origin yet.",
+                       "commits from before the record began are still pushed")
+        state.remoteOnly = 2
+        XCTAssertEqual(ChangeWords.push(state, changes: [], opened: []), "origin has 2 commits main doesn\u{2019}t. Bring them in before pushing.")
+        state.unpushed = []
+        XCTAssertEqual(ChangeWords.push(state, changes: [], opened: []), "")
+    }
+
+    func testWhatAPushWouldPublishIsReadFromTheRemotesRefs() throws {
+        try repository { repo, git in
+            XCTAssertNil(ChangeActions.pushState(cwd: repo.path), "no remote, nothing to push to")
+            let there = repo.deletingLastPathComponent().appendingPathComponent(repo.lastPathComponent + "-remote.git")
+            defer { try? FileManager.default.removeItem(at: there) }
+            _ = git(["init", "-q", "--bare", there.path])
+            _ = git(["remote", "add", "origin", there.path])
+            let first = git(["rev-parse", "HEAD"])
+            var state = try XCTUnwrap(ChangeActions.pushState(cwd: repo.path))
+            XCTAssertEqual(state.branch, "main")
+            XCTAssertEqual(state.remote, "origin")
+            XCTAssertEqual(state.destination, there.path)
+            XCTAssertEqual(state.unpushed, [first], "never pushed: everything the remote has no branch with")
+
+            XCTAssertTrue(Publishing.push(branch: "main", remote: "origin", cwd: repo.path).succeeded)
+            XCTAssertEqual(ChangeActions.pushState(cwd: repo.path)?.unpushed, [])
+            try write(repo, "a.txt", "one\nTWO\nthree\n")
+            _ = git(["commit", "-qam", "Shout the second line"])
+            state = try XCTUnwrap(ChangeActions.pushState(cwd: repo.path))
+            XCTAssertEqual(state.unpushed, [git(["rev-parse", "HEAD"])])
+            XCTAssertEqual(state.remoteOnly, 0)
+
+            // The remote moves on without this branch: its commit has to come in first.
+            _ = git(["update-ref", "refs/remotes/origin/main", git(["commit-tree", "HEAD^{tree}", "-p", first, "-m", "Theirs"])])
+            XCTAssertEqual(ChangeActions.pushState(cwd: repo.path)?.remoteOnly, 1)
+            _ = git(["checkout", "-q", "--detach"])
+            XCTAssertNil(ChangeActions.pushState(cwd: repo.path), "no branch checked out")
+        }
+    }
+
     func testWhatGitCouldNotApplyToIsNamed() {
         XCTAssertEqual(ChangeActions.failedPaths("error: patch failed: Sources/a.txt:3\nerror: Sources/a.txt: patch does not apply\nerror: b.txt: No such file or directory\nwarning: x"),
                        ["Sources/a.txt", "b.txt"])
