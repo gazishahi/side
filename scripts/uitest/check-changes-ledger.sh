@@ -162,6 +162,26 @@ check "pushed: the remote has the branch" '[[ $(git -C $P-remote.git rev-parse m
 check "and the line says so" '[[ $(echo "$l" | sed -n 2p) == "(push) Pushed main to origin." ]]' "$l"
 $U shot $OUT/pushed.png > /dev/null
 
+# What's worth a look (phase 5): said as fact, on the row, the page and at the push.
+mkdir -p $P/Tests && printf 'func testRetries() {\n}\nfunc testGivesUp() {\n}\n' > $P/Tests/LoginTests.swift
+git -C $P add -A && git -C $P -c user.email=d@d -c user.name=Dana commit -qm "Test the login"
+sleep 5
+event UserPromptSubmit lg-3 '"prompt":"Tidy the login tests"'; read_hooks
+printf 'func testRetries() {\n}\n' > $P/Tests/LoginTests.swift
+git -C $P -c user.email=t@t -c user.name=t commit -qam "Tidy the login tests: one covered the other, and the tests pass"
+event PostToolUse lg-3 '"tool_name":"Bash","tool_input":{"command":"git commit -qam msg"},"duration_ms":1500'
+event Stop lg-3; read_hooks
+$U post ledger-reload; sleep 2
+l=$(ledger); echo "$l" | sed 's/^/     /'
+check "a row says what's worth a look" '[[ $l == *"Tidy the login tests | Nothing was run · says tests pass · removes tests | +0 −2"* ]]' "$l"
+check "and the push line counts it" '[[ $l == *"(push) 2 changes aren’t on origin yet. 1 ran nothing. You haven’t opened 1 that wasn’t tested. [Push…]"* ]]' "$l"
+$U shot $OUT/signals-list.png > /dev/null
+$U post "ledger-open 0"; sleep 1
+p=$(page); echo "$p" | sed 's/^/     /'
+check "its page says each as a fact" '[[ $p == *"Its account: It says its tests pass; no test ran while it worked."*"Tests: It removes 1 test and adds none: 1 fewer than before. (testGivesUp)"* ]]' "$p"
+$U shot $OUT/signals-page.png > /dev/null
+$U post "ledger-open back"; sleep 0.5
+
 check "nothing of Side's in the repository's refs" '[[ $(git -C $P for-each-ref | grep -vc refs/remotes/origin/) == 1 ]]' "$(git -C $P for-each-ref)"
 # A folder with no repository: Side keeps a history of its own for it, outside the folder; a
 # change there is a session's work, and it can be taken back out.

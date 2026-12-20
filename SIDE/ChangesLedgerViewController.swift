@@ -101,14 +101,19 @@ enum ChangeWords {
         return changes.filter { change in change.commits.contains { leaving.contains($0.sha) } }
     }
 
-    /// Those worth a look before they leave: a session's, not tested after its last edit, and
-    /// never opened here.
-    static func unlooked(_ changes: [Change], opened: Set<String>) -> [Change] {
-        changes.filter { $0.session != nil && $0.verdict != .tested && !opened.contains($0.id) }
+    /// Those worth a look before they leave: a session's, never opened here, and either not
+    /// tested after its last edit or with something Side flags (`signals`, by change).
+    static func unlooked(_ changes: [Change], opened: Set<String>, signals: [String: [ChangeSignal]] = [:]) -> [Change] {
+        changes.filter { $0.session != nil && !opened.contains($0.id) && ($0.verdict != .tested || signals[$0.id]?.isEmpty == false) }
+    }
+
+    /// "Tested · removes tests": how it was checked, then what's flagged in it.
+    static func verdict(_ change: Change, signals: [ChangeSignal]) -> String {
+        ([verdict(change).text] + signals.map(\.label)).joined(separator: " \u{00B7} ")
     }
 
     /// The line under the digest; empty when there's nothing to push. `changes` are the unpushed.
-    static func push(_ state: ChangeActions.PushState, changes: [Change], opened: Set<String>) -> String {
+    static func push(_ state: ChangeActions.PushState, changes: [Change], opened: Set<String>, signals: [String: [ChangeSignal]] = [:]) -> String {
         let commits = state.unpushed.count
         guard commits > 0 else { return "" }
         if state.remoteOnly > 0 {
@@ -116,19 +121,26 @@ enum ChangeWords {
         }
         guard !changes.isEmpty else { return "\(count(commits, "commit")) \(commits == 1 ? "isn\u{2019}t" : "aren\u{2019}t") on \(state.remote) yet." }
         var sentence = "\(count(changes.count, "change")) \(changes.count == 1 ? "isn\u{2019}t" : "aren\u{2019}t") on \(state.remote) yet." + checked(changes)
-        let unlooked = unlooked(changes, opened: opened).count
-        if unlooked > 0 { sentence += " You haven\u{2019}t opened \(unlooked) that \(unlooked == 1 ? "wasn\u{2019}t" : "weren\u{2019}t") tested." }
+        let unlooked = unlooked(changes, opened: opened, signals: signals)
+        if !unlooked.isEmpty {
+            let one = unlooked.count == 1
+            // Said of the untested alone when that is all of them; else of both kinds.
+            let why = unlooked.allSatisfy { $0.verdict != .tested } ? "that \(one ? "wasn\u{2019}t" : "weren\u{2019}t") tested" : "worth a look first"
+            sentence += " You haven\u{2019}t opened \(unlooked.count) \(why)."
+        }
         return sentence
     }
 
     /// What the push's sheet says: how much leaves, for where, and which changes nobody checked.
-    static func pushWarning(_ state: ChangeActions.PushState, changes: [Change], opened: Set<String>, inProgress: Int) -> String {
+    static func pushWarning(_ state: ChangeActions.PushState, changes: [Change], opened: Set<String>, inProgress: Int, signals: [String: [ChangeSignal]] = [:]) -> String {
         let commits = count(state.unpushed.count, "commit")
         var text = "Publishes \(changes.isEmpty ? commits : "\(count(changes.count, "change")) (\(commits))") to \(state.destination). Anyone with access to that repository can see them, and Side can\u{2019}t take a push back."
-        let unlooked = unlooked(changes, opened: opened)
+        let unlooked = unlooked(changes, opened: opened, signals: signals)
         if !unlooked.isEmpty {
-            text += "\n\nNot tested after \(unlooked.count == 1 ? "its" : "their") last edit, and not opened by you:"
-            for change in unlooked.prefix(5) { text += "\n\u{2022} \(change.title) (\(verdict(change).text.lowercased()))" }
+            text += unlooked.allSatisfy { $0.verdict != .tested }
+                ? "\n\nNot tested after \(unlooked.count == 1 ? "its" : "their") last edit, and not opened by you:"
+                : "\n\nWorth a look first, and not opened by you:"
+            for change in unlooked.prefix(5) { text += "\n\u{2022} \(change.title) (\(verdict(change, signals: signals[change.id] ?? []).lowercased()))" }
             if unlooked.count > 5 { text += "\n\u{2022} and \(unlooked.count - 5) more" }
         }
         if inProgress > 0 { text += "\n\n\(count(inProgress, "change")) in progress \(inProgress == 1 ? "isn\u{2019}t" : "aren\u{2019}t") committed and \(inProgress == 1 ? "stays" : "stay") here." }
@@ -188,6 +200,8 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     private var root: URL?
     private var changes: [Change] = []
     private var footprints: [String: Footprint] = [:]
+    /// What's worth a look in each change (`ChangeSignals`), read with its footprint.
+    private var signals: [String: [ChangeSignal]] = [:]
     private var seenUntil: Date?
     private var understood: Set<String> = []
     private var looked: Set<String> = []
@@ -326,6 +340,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         root = folder
         changes = []
         footprints = [:]
+        signals = [:]
         opened = nil
         seenUntil = folder.flatMap(ChangesSeen.shared.date(for:))
         understood = folder.map(ChangesSeen.shared.understood(in:)) ?? []
@@ -381,7 +396,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         generation += 1
         let generation = generation
         // A committed change's files don't change: only what's new or in progress is read again.
-        let known = footprints
+        let known = footprints, knownSignals = signals
         let committed = Set(changes.filter { !$0.inProgress }.map(\.id))
         DispatchQueue.global(qos: .userInitiated).async {
             // A folder with no repository: Side starts a history of its own for it, outside
@@ -390,18 +405,26 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
             if Attribution.checkout(of: root.appendingPathComponent("x")) == nil, case .failure(let refused) = ShadowHistory.ensure(root) { refusal = refused.message }
             let changes = Array(ChangeLedgerStore.shared.changes(in: root).prefix(Self.listLimit))
             var footprints: [String: Footprint] = [:]
+            var signals: [String: [ChangeSignal]] = [:]
             for change in changes {
-                if !change.inProgress, committed.contains(change.id), let footprint = known[change.id] { footprints[change.id] = footprint } else {
-                    footprints[change.id] = ChangeLedgerStore.shared.footprint(of: change, in: root)
+                if !change.inProgress, committed.contains(change.id), let footprint = known[change.id] {
+                    footprints[change.id] = footprint
+                    signals[change.id] = knownSignals[change.id]
+                } else {
+                    let footprint = ChangeLedgerStore.shared.footprint(of: change, in: root)
+                    footprints[change.id] = footprint
+                    let found = ChangeLedgerStore.shared.signals(of: change, in: root, lines: footprint.added + footprint.removed)
+                    if !found.isEmpty { signals[change.id] = found }
                 }
             }
             let pushState = ChangeActions.pushState(cwd: root.path)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == generation, self.root == root else { return }
-                let same = changes == self.changes && footprints == self.footprints && pushState == self.pushState && refusal == self.historyRefusal
+                let same = changes == self.changes && footprints == self.footprints && pushState == self.pushState && refusal == self.historyRefusal && signals == self.signals
                 self.historyRefusal = refusal
                 self.changes = changes
                 self.footprints = footprints
+                self.signals = signals
                 self.pushState = pushState
                 if let opened = self.opened { self.opened = changes.first { $0.id == opened.id } ?? opened }
                 if !same { self.render() }
@@ -447,7 +470,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
             add(sentence, to: listStack)
             listStack.setCustomSpacing(DS.Spacing.xl, after: sentence)
         }
-        let leaving = pushState.map { ChangeWords.push($0, changes: ChangeWords.unpushed(changes, commits: $0.unpushed), opened: looked) } ?? ""
+        let leaving = pushState.map { ChangeWords.push($0, changes: ChangeWords.unpushed(changes, commits: $0.unpushed), opened: looked, signals: signals) } ?? ""
         if !leaving.isEmpty || pushNote != nil {
             if let last = listStack.arrangedSubviews.last { listStack.setCustomSpacing(DS.Spacing.s, after: last) }
             let canPush = !leaving.isEmpty && pushState?.remoteOnly == 0
@@ -465,7 +488,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
                     add(LedgerSeenRule(), to: listStack)
                 }
                 let verdict = ChangeWords.verdict(change)
-                add(LedgerRow(time: ChangeWords.time(change.endedAt), title: change.title, verdict: verdict.text, state: verdict.state,
+                add(LedgerRow(time: ChangeWords.time(change.endedAt), title: change.title, verdict: ChangeWords.verdict(change, signals: signals[change.id] ?? []), state: verdict.state,
                               size: ChangeWords.size(footprints[change.id]), understood: understood.contains(change.id)) { [weak self] in self?.open(change) }, to: listStack)
             }
         }
@@ -491,6 +514,19 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         section(change.session == nil ? "What it is" : "What it says it did")
         add(Self.label(ChangeWords.account(change), font: DS.Text.body(), color: .labelColor, wraps: true, selectable: true), to: pageStack)
 
+        let flagged = signals[change.id] ?? []
+        if !flagged.isEmpty {
+            section("Worth a look")
+            for signal in flagged {
+                let name: String
+                switch signal.kind {
+                case .claim: name = "Its account"
+                case .testsRemoved, .testsSkipped: name = "Tests"
+                case .dependency: name = "Dependencies"
+                }
+                add(LedgerFactRow(name: name, text: signal.text, detail: signal.detail, textColor: .labelColor), to: pageStack)
+            }
+        }
         if change.session != nil {
             section("Evidence")
             let lines = ChangeWords.evidence(change)
@@ -682,10 +718,10 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     @objc private func pushTapped() {
         guard let state = pushState, state.remoteOnly == 0, !state.unpushed.isEmpty, let window = view.window else { return }
         let leaving = ChangeWords.unpushed(changes, commits: state.unpushed)
-        let unlooked = ChangeWords.unlooked(leaving, opened: looked)
+        let unlooked = ChangeWords.unlooked(leaving, opened: looked, signals: signals)
         let alert = NSAlert()
         alert.messageText = "Push \u{201C}\(state.branch)\u{201D} to \(state.remote)?"
-        alert.informativeText = ChangeWords.pushWarning(state, changes: leaving, opened: looked, inProgress: changes.filter(\.inProgress).count)
+        alert.informativeText = ChangeWords.pushWarning(state, changes: leaving, opened: looked, inProgress: changes.filter(\.inProgress).count, signals: signals)
         if !unlooked.isEmpty { alert.addButton(withTitle: "Look First") }
         alert.addButton(withTitle: unlooked.isEmpty ? "Push" : "Push Anyway")
         alert.addButton(withTitle: "Cancel")
@@ -850,7 +886,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     /// What the push's sheet would say.
     var pushWarningForTesting: String {
         guard let state = pushState else { return "" }
-        return ChangeWords.pushWarning(state, changes: ChangeWords.unpushed(changes, commits: state.unpushed), opened: looked, inProgress: changes.filter(\.inProgress).count)
+        return ChangeWords.pushWarning(state, changes: ChangeWords.unpushed(changes, commits: state.unpushed), opened: looked, inProgress: changes.filter(\.inProgress).count, signals: signals)
     }
     /// The actions without their sheets: "understood", "undo", "commit <message>", "ask <text>",
     /// and, from the list, "push".

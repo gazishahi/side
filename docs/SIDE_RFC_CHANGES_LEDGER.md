@@ -241,6 +241,21 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
       from a UI check, what changed in the public interface.
    4. **Decisions made on your behalf.** What the agent chose between, surfaced from its own
       words, since those are what a person would veto.
+   *Built 2026-12-19 (item 1):* `ChangeSignals.swift`, three signals, each a statement of
+   fact: its account says tests pass and the record shows no passing test run after its last
+   edit; it removes more tests than it adds, deletes a test file whose tests couldn't be
+   counted, or switches tests off where they're declared; it adds a dependency to a manifest
+   (Package.swift by URL, package.json, requirements.txt, Cargo.toml, go.mod, Gemfile,
+   Podfile; a version moving isn't one). On a row after the evidence ("Nothing was run · says
+   tests pass · removes tests"), on the page under "Worth a look", and at the push, where a
+   flagged change you haven't opened is named even when it was tested. Read with the
+   footprint and kept for a committed change; a diff past 20,000 lines isn't read.
+   Calibrated on this repository (`testSignalsOverARealRecord`, 366 commits since October):
+   first 16 flagged, of which 9 were `XCTSkip` guards on optional tests and 2 were local path
+   packages, true and not worth a look, so both rules were narrowed; then 5 of 366, all true
+   (three features removed with their tests, SwiftTerm added twice). Not calibrated: the
+   claim signal, since this repository has no recorded sessions and no commit that says its
+   tests pass. Left out as not nearly always right: files outside what was asked.
    One rule over all four: a signal ships only when it is nearly always right. The prototype's
    first flags marked 6 of 14 changes, and a list like that is ignored. Also here: "since you
    last looked" in the activity pill.

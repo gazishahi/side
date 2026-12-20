@@ -375,6 +375,13 @@ final class ChangeLedgerStore: @unchecked Sendable {
         }
     }
 
+    /// What's worth a look in `change` (`ChangeSignals`): from the record, and from its diff
+    /// unless that is too large to read (`lines`, its footprint's).
+    func signals(of change: Change, in folder: URL, lines: Int) -> [ChangeSignal] {
+        let text = lines > ChangeSignals.lineLimit ? nil : diff(of: change, in: folder)
+        return ChangeSignals.read(change, diff: text.map { UnifiedDiff.parse($0) })
+    }
+
     /// Takes `change` back out (`ChangeActions.undo`); an undone change in progress leaves the
     /// ledger with it.
     func undo(_ change: Change, in folder: URL) -> Result<Void, ChangeActions.Refusal> {

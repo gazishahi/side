@@ -589,4 +589,100 @@ final class ChangeLedgerTests: XCTestCase {
         XCTAssertFalse(ShadowHistory.isKept(root))
         XCTAssertFalse(FileManager.default.fileExists(atPath: ShadowHistory.gitDirectory(for: root).path))
     }
+
+    // MARK: Signals (phase 5): what Side can state as fact about a change
+
+    func testAClaimIsAReportNotAConditionOrAWish() {
+        for text in ["All tests pass.", "The suite passes and the build is clean", "684 of 684 tests pass", "Unit tests are green.", "tests passed locally", "Fixed the parser.\nTests pass"] {
+            XCTAssertTrue(ChangeSignals.saysTestsPass(text), text)
+        }
+        for text in ["Run it until the tests pass", "so that tests pass on CI", "The tests pass a fake clock to the store", "tests don't pass yet", "Once the suite passes, merge",
+                     "Added tests for the parser", "make the tests pass again", "It should check whether tests pass."] {
+            XCTAssertFalse(ChangeSignals.saysTestsPass(text), text)
+        }
+    }
+
+    func testSayingTestsPassIsFlaggedOnlyWhenTheRecordDoesNotShowIt() {
+        let said = commit("abc", 20, "Retry the login: tests pass")
+        let commitCommand = event(.command, "git commit -qm x", 20, ok: true, duration: 1)
+        XCTAssertEqual(ChangeSignals.claim(change([commitCommand], commits: [said]))?.text, "It says its tests pass; no test ran while it worked.")
+        XCTAssertEqual(ChangeSignals.claim(change([event(.command, "npm test", 5, ok: true), event(.edit, "/repo/b", 8), commitCommand], commits: [said]))?.text,
+                       "It says its tests pass; it edited files after its last test run.")
+        XCTAssertEqual(ChangeSignals.claim(change([event(.command, "npm test", 5, ok: false), commitCommand], commits: [said]))?.text,
+                       "It says its tests pass; the last test run it made failed.")
+        XCTAssertNil(ChangeSignals.claim(change([event(.command, "npm test", 5, ok: true), commitCommand], commits: [said])), "it did run them, after its last edit")
+        XCTAssertNil(ChangeSignals.claim(change([commitCommand], commits: [commit("abc", 20, "Retry the login twice")])), "it says nothing about tests")
+        XCTAssertNil(ChangeSignals.claim(ChangeLedger.build(events: [], commits: [said])[0]), "a commit no session made has no record to hold it to")
+    }
+
+    private func diff(_ files: [(path: String, lines: [String], deleted: Bool)]) -> UnifiedDiff {
+        UnifiedDiff.parse(files.map { file in
+            "diff --git a/\(file.path) b/\(file.path)\n" + (file.deleted ? "deleted file mode 100644\n--- a/\(file.path)\n+++ /dev/null\n" : "--- a/\(file.path)\n+++ b/\(file.path)\n")
+                + "@@ -1,\(file.lines.count) +1,\(file.lines.count) @@\n" + file.lines.joined(separator: "\n")
+        }.joined(separator: "\n"))
+    }
+
+    func testTestsTakenAwayAreSaidAndTestsRenamedOrMovedAreNot() {
+        let removed = diff([("SIDETests/LoginTests.swift", ["-    func testRetriesTwice() {", "-    func testGivesUp() throws {", " }", "+    func testRetries() {"], false)])
+        XCTAssertEqual(ChangeSignals.tests(in: removed), [ChangeSignal(kind: .testsRemoved, label: "removes tests", text: "It removes 2 tests and adds 1: 1 fewer than before.", detail: "testRetriesTwice, testGivesUp")])
+        let renamed = diff([("SIDETests/LoginTests.swift", ["-    func testRetriesTwice() {", "+    func testRetriesThreeTimes() {"], false)])
+        XCTAssertTrue(ChangeSignals.tests(in: renamed).isEmpty)
+        let moved = diff([("SIDETests/OldTests.swift", ["-    func testA() {", "-    func testB() {"], true), ("SIDETests/NewTests.swift", ["+    func testA() {", "+    func testB() {"], false)])
+        XCTAssertTrue(ChangeSignals.tests(in: moved).isEmpty, "the same tests in another file")
+        let deleted = diff([("spec/fixtures_spec.rb", ["-  let(:user) { build(:user) }"], true)])
+        XCTAssertEqual(ChangeSignals.tests(in: deleted).map(\.text), ["It deletes a test file."])
+        let notATest = diff([("Sources/Login.swift", ["-    func testConnection() {"], false)])
+        XCTAssertTrue(ChangeSignals.tests(in: notATest).isEmpty, "only in test files")
+        let skipped = diff([("tests/test_login.py", ["+@pytest.mark.skip(reason=\"flaky\")", " def test_login():"], false), ("web/login.test.ts", ["+  it.skip('retries', () => {", "-  it('retries', () => {"], false)])
+        XCTAssertEqual(ChangeSignals.tests(in: skipped).map(\.text), ["It adds 2 skips to tests."])
+        XCTAssertEqual(ChangeSignals.tests(in: skipped).first?.detail, "test_login.py, login.test.ts")
+        let optional = diff([("SIDETests/BudgetTests.swift", ["+        guard let path = env[\"SIDE_DIFF\"] else { throw XCTSkip(\"set SIDE_DIFF\") }"], false)])
+        XCTAssertTrue(ChangeSignals.tests(in: optional).isEmpty, "a skip decided as the test runs is how an optional test is written")
+    }
+
+    func testADependencyAddedIsSaidAndAVersionMovedIsNot() {
+        let added = diff([("Package.swift", ["+        .package(url: \"https://github.com/apple/swift-collections.git\", from: \"1.1.0\"),", "-        .package(url: \"https://github.com/apple/swift-log\", from: \"1.5.0\"),",
+                                             "+        .package(url: \"https://github.com/apple/swift-log\", from: \"1.6.0\"),"], false),
+                          ("web/package.json", ["-  \"version\": \"1.0.0\",", "+  \"version\": \"1.1.0\",", "+    \"left-pad\": \"^1.3.0\",", "-    \"react\": \"^18.0.0\",", "+    \"react\": \"^19.0.0\","], false)])
+        XCTAssertEqual(ChangeSignals.dependencies(in: added), ChangeSignal(kind: .dependency, label: "new dependencies", text: "It adds 2 dependencies: swift-collections, left-pad.", detail: "Package.swift, web/package.json"))
+        let others = diff([("requirements.txt", ["+requests==2.32.0", "+# pinned"], false), ("go.mod", ["+\tgithub.com/stretchr/testify v1.9.0", "+\tgolang.org/x/sys v0.20.0 // indirect"], false),
+                           ("Cargo.toml", ["+serde = { version = \"1\", features = [\"derive\"] }", "+version = \"0.2.0\""], false), ("Gemfile", ["+gem 'rspec', '~> 3.0'"], false)])
+        XCTAssertEqual(ChangeSignals.dependencies(in: others)?.text, "It adds 4 dependencies: requests, github.com/stretchr/testify, serde, rspec.")
+        XCTAssertNil(ChangeSignals.dependencies(in: diff([("Sources/Package.swift.md", ["+ .package(url: \"https://x/y\")"], false), ("package.json", ["+  \"name\": \"side\","], false),
+                                                          ("Benchmarks/Package.swift", ["+        .package(path: \"../../Packages/Alloy\"),"], false)])), "a package at a local path is the project's own")
+    }
+
+    func testAFlaggedChangeIsWorthALookEvenWhenTested() {
+        let events = [event(.request, "Fix the first thing that broke", 0), event(.edit, "/repo/a", 1), event(.command, "npm test", 5, ok: true), event(.command, "git commit -qm first", 10, ok: true, duration: 1)]
+        let changes = ChangeLedger.build(events: events, commits: [commit("aaa", 10, "First fix")])
+        let flag = ChangeSignal(kind: .testsRemoved, label: "removes tests", text: "", detail: "")
+        let state = ChangeActions.PushState(branch: "main", remote: "origin", destination: "/tmp/there.git", unpushed: ["aaa"])
+        XCTAssertEqual(ChangeWords.push(state, changes: changes, opened: []), "1 change isn\u{2019}t on origin yet. 1 was tested after its last edit.")
+        XCTAssertEqual(ChangeWords.push(state, changes: changes, opened: [], signals: ["aaa": [flag]]), "1 change isn\u{2019}t on origin yet. 1 was tested after its last edit. You haven\u{2019}t opened 1 worth a look first.")
+        XCTAssertTrue(ChangeWords.pushWarning(state, changes: changes, opened: [], inProgress: 0, signals: ["aaa": [flag]]).hasSuffix("Worth a look first, and not opened by you:\n\u{2022} First fix (tested \u{00B7} removes tests)"))
+        XCTAssertEqual(ChangeWords.push(state, changes: changes, opened: ["aaa"], signals: ["aaa": [flag]]), "1 change isn\u{2019}t on origin yet. 1 was tested after its last edit.")
+        XCTAssertEqual(ChangeWords.verdict(changes[0], signals: [flag]), "Tested \u{00B7} removes tests")
+    }
+
+    /// Calibration: the signals over a real repository's record (`SIDE_SIGNALS_REPO`, a clone
+    /// outside ~/Documents with its `.git/side/changes.jsonl`), written to `SIDE_SIGNALS_OUT`
+    /// for reading. A signal is kept only if what this prints is nearly always true.
+    func testSignalsOverARealRecord() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let path = environment["SIDE_SIGNALS_REPO"] else { throw XCTSkip("set SIDE_SIGNALS_REPO") }
+        let repo = URL(fileURLWithPath: path)
+        let store = ChangeLedgerStore()
+        let changes = store.changes(in: repo)
+        var lines = ["\(changes.count) changes"]
+        var flagged = 0
+        for change in changes {
+            let footprint = store.footprint(of: change, in: repo)
+            let signals = store.signals(of: change, in: repo, lines: footprint.added + footprint.removed)
+            if !signals.isEmpty { flagged += 1 }
+            lines.append("\(change.commits.first.map { String($0.sha.prefix(7)) } ?? "in progress") [\(ChangeWords.verdict(change, signals: signals))] \(change.title)")
+            for signal in signals { lines.append("    \(signal.text) \(signal.detail)") }
+        }
+        lines.append("\(flagged) of \(changes.count) flagged")
+        try lines.joined(separator: "\n").write(toFile: environment["SIDE_SIGNALS_OUT"] ?? "/tmp/side-signals.txt", atomically: true, encoding: .utf8)
+    }
 }
