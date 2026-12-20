@@ -20,7 +20,13 @@ TEAM="${SIDE_TEAM_ID:?Set SIDE_TEAM_ID to your Apple Developer Team ID}"
 PROFILE="${SIDE_NOTARY_PROFILE:-side-notary}"
 DRY_RUN=0; [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
-SETTINGS=$(xcodebuild -project SIDE.xcodeproj -scheme SIDE -configuration Release -skipPackagePluginValidation -showBuildSettings 2>/dev/null || true)
+SPM="build/spm"
+# Packages are built at the versions Package.resolved records, never re-resolved: SwiftTreeSitter
+# deleted its 0.25.0 tag (its issue 55, found 2026-12-20), so Alloy's "from: 0.25.0" no longer
+# resolves, and a release must ship what was tested in any case. Until Alloy's requirement is
+# moved, a fresh clone also needs build/spm copied from the last release's clone.
+PINNED=(-clonedSourcePackagesDirPath "$SPM" -disableAutomaticPackageResolution)
+SETTINGS=$(xcodebuild -project SIDE.xcodeproj -scheme SIDE -configuration Release -skipPackagePluginValidation "${PINNED[@]}" -showBuildSettings 2>/dev/null || true)
 VERSION=$(awk -F' = ' '/ MARKETING_VERSION /{print $2; exit}' <<< "$SETTINGS")
 BUILD=$(awk -F' = ' '/ CURRENT_PROJECT_VERSION /{print $2; exit}' <<< "$SETTINGS")
 # Nothing is deleted or built without a real version: an empty one made OUT build/release/, and
@@ -28,7 +34,6 @@ BUILD=$(awk -F' = ' '/ CURRENT_PROJECT_VERSION /{print $2; exit}' <<< "$SETTINGS
 [[ "$VERSION" =~ '^[0-9]+(\.[0-9]+){1,2}$' ]] || { echo "couldn't read MARKETING_VERSION (got '$VERSION'); nothing was deleted" >&2; exit 1; }
 [[ "$BUILD" =~ '^[0-9]+(\.[0-9]+)*$' ]] || { echo "couldn't read CURRENT_PROJECT_VERSION (got '$BUILD'); nothing was deleted" >&2; exit 1; }
 OUT="build/release/$VERSION"
-SPM="build/spm"
 RELEASES_REPO="${SIDE_RELEASES_REPO:-gazishahi/side-releases}"
 ARCHIVE="$OUT/Side.xcarchive"
 APP="$OUT/export/Side.app"
@@ -53,7 +58,7 @@ echo "==> Archive"
 # The dSYM is what turns a crash report's addresses into lines: the project's Release settings
 # made none, and 0.2.0's first crash had to be read from a rebuild (2026-10-27).
 xcodebuild -project SIDE.xcodeproj -scheme SIDE -configuration Release -destination 'generic/platform=macOS' -skipPackagePluginValidation \
-  -archivePath "$ARCHIVE" -clonedSourcePackagesDirPath "$SPM" archive \
+  -archivePath "$ARCHIVE" "${PINNED[@]}" archive \
   DEBUG_INFORMATION_FORMAT=dwarf-with-dsym DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Developer ID Application" OTHER_CODE_SIGN_FLAGS="--timestamp" ENABLE_HARDENED_RUNTIME=YES \
   | grep -E ":[0-9]+:[0-9]+: error:|error: .*sign|ARCHIVE (SUCCEEDED|FAILED)" || true
 [[ -d "$ARCHIVE" ]] || { echo "archive failed" >&2; exit 1; }
