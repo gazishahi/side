@@ -118,12 +118,15 @@ $U shot $OUT/actions.png > /dev/null
 $U post "ledger-act understood"; sleep 0.5
 a=$(actions)
 check "marked understood" '[[ $a == *"Understood ✓"* ]]' "$a"
+$U post "ledger-act explain It retries the login twice before giving up"; sleep 0.5
+a=$(actions)
+check "explained back: your account, for its agent to correct" '[[ $a == *"asked copied: Here is what I understand your change “Login retries twice” to do: It retries the login twice before giving up"* ]]' "$a"
 $U post "ledger-act ask Why two retries and not three?"; sleep 0.5
 a=$(actions)
 check "asked: for a session outside Side, copied and kept for it" '[[ $a == *"asked copied: About your change “Login retries twice” (Login.swift): Why two retries and not three?"* ]]' "$a"
 $U post "ledger-open 1"; sleep 1
 a=$(actions)
-check "a commit no session made: nobody to ask" '[[ $a == "[ledger-actions] Undo…, Mark Understood"* ]]' "$a"
+check "a commit no session made: still a second reading to ask for" '[[ $a == "[ledger-actions] Ask…, Undo…, Mark Understood"* ]]' "$a"
 $U post "ledger-open 0"; sleep 1
 a=$(actions)
 check "a change in progress can be committed" '[[ $a == "[ledger-actions] Ask…, Undo…, Commit…, Mark Understood"* ]]' "$a"
@@ -192,6 +195,17 @@ check "and its diff opens on that, the lockfile folded after it" '[[ $p == "diff
 $U shot $OUT/reading-diff.png > /dev/null
 $U post "ledger-mode brief"; sleep 0.5
 $U shot $OUT/reading-page.png > /dev/null
+$U post "ledger-open back"; sleep 0.5
+
+# A second reading (phase 6): another session, started in a Terminal tab, told to change nothing.
+$U post "ledger-open 1"; sleep 1
+$U post "ledger-act second"; sleep 3
+a=$(actions); echo "     ${a:0:330}"
+check "a second reading is started in a tab of its own, told to change nothing" '[[ $a == *"asked started Echo: Read one change in this folder"*"Do not edit, stage or commit anything"* ]]' "$a"
+r=$(grep -a -A2 '^\[ledger-actions\].*asked started Echo' $ROOT/side.log | tail -1)
+check "and given the change by its commit" '[[ $r == "The change: “Test the login”. Its commit is "*": read it with git show." ]]' "$r"
+$U shot $OUT/second-reading.png > /dev/null
+$U post "stage review"; sleep 1
 $U post "ledger-open back"; sleep 0.5
 
 check "nothing of Side's in the repository's refs" '[[ $(git -C $P for-each-ref | grep -vc refs/remotes/origin/) == 1 ]]' "$(git -C $P for-each-ref)"

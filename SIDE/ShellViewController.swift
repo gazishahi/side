@@ -398,6 +398,7 @@ final class ShellViewController: NSViewController {
             self.chrome.watchScrollBeneathTopRow(self.makeVC.scrollViewUnderTopRow)
         }
         tracksVC.onEmptyStateAction = { [weak self] action in self?.performEmptyStateAction(action) }
+        ledgerVC.onOpenSessionRequested = { [weak self] id in self?.revealTerminalSession(id) }
         ledgerVC.onInstructRequested = { [weak self] path, lines, anchor in self?.presentReviewInstruct(path: path, lines: lines, anchor: anchor) }
         makeVC.onOpenThinkRequested = { [weak self] in self?.show(.think) }
         makeVC.onTearOutRequested = { [weak self] url, screenPoint in

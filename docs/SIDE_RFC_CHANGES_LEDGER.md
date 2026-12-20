@@ -1,7 +1,7 @@
 # Changes, rebuilt: the record of work
 
 Status: agreed (2026-12-09: the owner took every decision below, the layout after trying the
-prototype in `prototypes/changes-ledger/`; phases 1 to 4 built by 2026-12-19, 5 and 6 open). Replaces the
+prototype in `prototypes/changes-ledger/`; built through phase 6 by 2026-12-19; what each phase left out is said under it). Replaces the
 "Changes, rebuilt as review" section of `SIDE_RFC_SESSIONS.md` and its phase 4. Decision record:
 `docs/adr/0004-changes-records-work.md`.
 
@@ -283,6 +283,19 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
 6. **Later:** explain it back (you explain a risky change, the agent corrects you); a second
    agent's reading of a risky change, labelled as an opinion; a summary by your own agent on
    demand.
+   *Built 2026-12-19:* all three, under the page's **Ask…**, which is now a menu. Decided
+   with them: each runs as an agent session of the person's own, in a Terminal tab they can
+   see; nothing calls a model out of sight or on another account. **Explain It Back…** sends
+   your account of the change to its own agent, to correct what's wrong and say what's
+   missing (`ChangeWords.explanation`; delivered as a question is). **Get a Second Reading…**
+   starts a new session of an installed agent in the checkout
+   (`TerminalSessionManager.startAgentSession`), by default a different agent from the one
+   that wrote the change, to review it or to summarize it (`ChangeWords.secondReading`): told
+   to change nothing, given the change, where to read it and what was asked for, and not
+   given its author's account, which a second reader tends to agree with. Its sheet says its
+   usage is yours and that what it says is an opinion. A commit no session made can have a
+   second reading too. Not built: bringing the second reader's answer back onto the change's
+   page (it stays in its tab), and tying Mark Understood to having explained.
 
 ## Risks
 

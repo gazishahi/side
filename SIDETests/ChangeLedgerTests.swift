@@ -735,6 +735,22 @@ final class ChangeLedgerTests: XCTestCase {
         }
     }
 
+    func testExplainingBackAndASecondReadingSayWhatTheyAskFor() {
+        let committed = change([event(.command, "git commit -qm x", 20, ok: true, duration: 1), event(.turnEnd, "All done, and it is perfect.", 25)], commits: [commit("abcdef0123456789", 20, "Login retries twice: it gave up")])
+        XCTAssertEqual(ChangeWords.explanation("It retries twice", about: committed),
+                       "Here is what I understand your change \u{201C}Login retries twice\u{201D} to do: It retries twice\nCorrect anything I got wrong and say what I missed, briefly; if it\u{2019}s right, say so. Don\u{2019}t change any code.")
+        let review = ChangeWords.secondReading(committed, summary: false, files: ["Sources/Login.swift"])
+        XCTAssertTrue(review.hasPrefix("Read one change in this folder and tell me what you make of it. Do not edit, stage or commit anything, and run nothing that changes files.\n\nThe change: \u{201C}Login retries twice\u{201D}. Its commit is abcdef012345: read it with git show.\nWhat was asked for: \u{201C}Do the thing that was asked for\u{201D}"), review)
+        XCTAssertTrue(review.hasSuffix("This is a second opinion for the person, who decides."))
+        XCTAssertFalse(review.contains("perfect"), "not its author's account, which a second reader would tend to agree with")
+        let inProgress = change([event(.turnEnd, "", 25)])
+        XCTAssertTrue(ChangeWords.secondReading(inProgress, summary: true, files: ["a.txt", "b.txt"]).contains("It isn\u{2019}t committed. Its files are a.txt, b.txt: read them with git diff."))
+        XCTAssertTrue(ChangeWords.secondReading(inProgress, summary: true, files: []).hasSuffix("then list what a person should look at first, with file and line."))
+        var plain = inProgress
+        plain.plain = true
+        XCTAssertTrue(ChangeWords.secondReading(plain, summary: false, files: ["notes.txt"]).contains("This folder has no git repository. Its files are notes.txt."))
+    }
+
     /// Calibration: the signals over a real repository's record (`SIDE_SIGNALS_REPO`, a clone
     /// outside ~/Documents with its `.git/side/changes.jsonl`), written to `SIDE_SIGNALS_OUT`
     /// for reading. A signal is kept only if what this prints is nearly always true.

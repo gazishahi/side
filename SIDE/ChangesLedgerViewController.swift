@@ -39,6 +39,30 @@ enum ChangeWords {
         return "About your change to \(path), \(place): \(comment.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
+    /// Explain it back: the person's account of a change, for its agent to correct.
+    static func explanation(_ text: String, about change: Change) -> String {
+        "Here is what I understand your change \u{201C}\(change.title)\u{201D} to do: \(text)\nCorrect anything I got wrong and say what I missed, briefly; if it\u{2019}s right, say so. Don\u{2019}t change any code."
+    }
+
+    /// What another agent is asked for a second reading: the change, where to read it, what was
+    /// asked for, and what to say. Not the author's own account, which it would tend to agree
+    /// with; and nothing that changes a file.
+    static func secondReading(_ change: Change, summary: Bool, files: [String]) -> String {
+        var prompt = "Read one change in this folder and tell me what you make of it. Do not edit, stage or commit anything, and run nothing that changes files.\n\nThe change: \u{201C}\(change.title)\u{201D}. "
+        if !change.commits.isEmpty {
+            prompt += "\(change.commits.count == 1 ? "Its commit is" : "Its commits are") \(change.commits.map { String($0.sha.prefix(12)) }.joined(separator: " ")): read \(change.commits.count == 1 ? "it" : "them") with git show."
+        } else if change.plain {
+            prompt += "This folder has no git repository. Its files are \(files.isEmpty ? "not recorded; ask me which" : files.joined(separator: ", "))."
+        } else {
+            prompt += "It isn\u{2019}t committed\(files.isEmpty ? ": read it with git status and git diff." : ". Its files are \(files.joined(separator: ", ")): read them with git diff.")"
+        }
+        if let asked = change.requests.first?.text, !asked.isEmpty { prompt += "\nWhat was asked for: \u{201C}\(asked.count > 600 ? String(asked.prefix(600)) + "\u{2026}" : asked)\u{201D}" }
+        prompt += summary
+            ? "\n\nSay in a few plain sentences what it does and why, then list what a person should look at first, with file and line."
+            : "\n\nSay, briefly: what it does; anything that looks wrong, risky or unfinished, with file and line; and what it leaves untested. If you find nothing, say so plainly. This is a second opinion for the person, who decides."
+        return prompt
+    }
+
     /// "a, b, c and 4 more".
     static func names(_ items: [String]) -> String {
         items.count <= 4 ? items.joined(separator: ", ") : items.prefix(3).joined(separator: ", ") + " and \(items.count - 3) more"
@@ -228,7 +252,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     private let pageBar = NSStackView()
     private let backButton = NSButton(title: "Changes", target: nil, action: nil)
     private let modeControl = NSSegmentedControl(labels: ["Brief", "Diff"], trackingMode: .selectOne, target: nil, action: nil)
-    private let askButton = ChangesLedgerViewController.actionButton("Ask\u{2026}", help: "Ask its agent about this change, or for something different")
+    private let askButton = ChangesLedgerViewController.actionButton("Ask\u{2026}", help: "Ask its agent about this change, explain it back, or get a second reading")
     private let undoButton = ChangesLedgerViewController.actionButton("Undo\u{2026}", help: "Take this change back out")
     private let commitButton = ChangesLedgerViewController.actionButton("Commit\u{2026}", help: "Commit this change\u{2019}s files")
     private let understoodButton = ChangesLedgerViewController.actionButton("Mark Understood", help: "Mark this change as one you\u{2019}ve understood")
@@ -601,7 +625,6 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
 
     /// Ask needs a session to ask; Commit, something not committed; Undo, something to take out.
     private func refreshActions(_ change: Change) {
-        askButton.isHidden = change.session == nil
         commitButton.isHidden = !change.inProgress || change.plain
         undoButton.isHidden = change.inProgress && change.startSnapshot == nil
         understoodButton.title = understood.contains(change.id) ? "Understood \u{2713}" : "Mark Understood"
@@ -616,14 +639,28 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         renderList()
     }
 
+    /// Ask…: the change's own agent (a question, or your account of the change for it to
+    /// correct), or another agent for a second reading.
     @objc private func askTapped() {
-        guard let opened, let window = view.window, opened.session != nil else { return }
-        let name = opened.agent.map(ProgramMarks.displayName) ?? "its agent"
-        let inSide = SessionTabs.terminalTab(of: author(of: opened)) != nil
+        guard let opened else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let own = opened.agent.map(ProgramMarks.displayName) ?? "Its Agent"
+        for (title, action, needsAuthor) in [("Ask \(own)\u{2026}", #selector(askAuthorTapped), true), ("Explain It Back\u{2026}", #selector(explainTapped), true),
+                                             ("Get a Second Reading\u{2026}", #selector(secondReadingTapped), false)] {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = !needsAuthor || opened.session != nil
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: askButton.bounds.height + 4), in: askButton)
+    }
+
+    /// A sheet that takes a few lines of text and hands them on.
+    private func askFor(_ title: String, detail: String, button: String, then send: @escaping (String) -> Void) {
+        guard let window = view.window else { return }
         let alert = NSAlert()
-        alert.messageText = "What do you want to ask \(name)?"
-        alert.informativeText = inSide ? "It\u{2019}s sent to its terminal tab, about this change."
-            : "Its session isn\u{2019}t in a Side terminal: this is copied for you to paste there, and kept for it to read with Side\u{2019}s tools."
+        alert.messageText = title
+        alert.informativeText = detail
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 96))
         let text = NSTextView(frame: scroll.bounds)
         text.font = DS.Text.body()
@@ -633,14 +670,87 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         alert.accessoryView = scroll
-        alert.addButton(withTitle: inSide ? "Send" : "Copy")
+        alert.addButton(withTitle: button)
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = text
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn else { return }
-            self?.ask(opened, text.string)
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { send(text.string) }
         }
     }
+
+    /// Where a message to the change's agent goes, said before it's sent.
+    private func delivery(to change: Change) -> (detail: String, button: String) {
+        SessionTabs.terminalTab(of: author(of: change)) != nil
+            ? ("It\u{2019}s sent to its terminal tab, about this change.", "Send")
+            : ("Its session isn\u{2019}t in a Side terminal: this is copied for you to paste there, and kept for it to read with Side\u{2019}s tools.", "Copy")
+    }
+
+    @objc private func askAuthorTapped() {
+        guard let opened, opened.session != nil else { return }
+        let how = delivery(to: opened)
+        askFor("What do you want to ask \(opened.agent.map(ProgramMarks.displayName) ?? "its agent")?", detail: how.detail, button: how.button) { [weak self] text in
+            self?.ask(opened, text)
+        }
+    }
+
+    /// Explain it back (phase 6): you say what the change does, its agent corrects you.
+    /// Understanding is something done, not a box ticked.
+    @objc private func explainTapped() {
+        guard let opened, opened.session != nil else { return }
+        let how = delivery(to: opened)
+        askFor("What does this change do, in your own words?", detail: "Its agent is asked to correct what you got wrong and say what you missed. " + how.detail, button: how.button) { [weak self] text in
+            self?.explain(opened, text)
+        }
+    }
+
+    private func explain(_ change: Change, _ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        deliver(ChangeWords.explanation(text, about: change), to: change)
+    }
+
+    /// A second reading (phase 6): another agent session of your own, started in a Terminal
+    /// tab you can see, reads the change and says what it makes of it. An opinion, said so.
+    @objc private func secondReadingTapped() {
+        guard let opened, let window = view.window else { return }
+        let installed = AgentStarts.shared.agents.filter { AgentStarts.shared.resolve($0.value.binary) != nil }.sorted { $0.key < $1.key }
+        guard !installed.isEmpty else { return report("No agent Side can start is installed here (Claude Code, Codex or Antigravity).") }
+        let alert = NSAlert()
+        alert.messageText = "Get a second reading of this change?"
+        alert.informativeText = "Side starts a new agent session in this folder, in a Terminal tab, as you: its usage is yours. It\u{2019}s told to read the change and change nothing, and it isn\u{2019}t shown what the change\u{2019}s own agent said. What it says is another model\u{2019}s opinion, not a verdict."
+        let agent = NSPopUpButton(frame: NSRect(x: 0, y: 30, width: 360, height: 24), pullsDown: false)
+        for (id, each) in installed {
+            agent.addItem(withTitle: each.name)
+            agent.lastItem?.representedObject = id
+        }
+        // A different agent from the one that wrote it, when there is one: a second pair of eyes.
+        if let other = installed.firstIndex(where: { $0.key != opened.agent }) { agent.selectItem(at: other) }
+        let kind = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 24), pullsDown: false)
+        kind.addItems(withTitles: ["Review it: what looks wrong, risky or untested", "Summarize it: what it does, and where to look first"])
+        let fields = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 54))
+        fields.addSubview(agent)
+        fields.addSubview(kind)
+        alert.accessoryView = fields
+        alert.addButton(withTitle: "Start")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let id = agent.selectedItem?.representedObject as? String, let chosen = AgentStarts.shared.agents[id] else { return }
+            self?.secondReading(opened, by: chosen, summary: kind.indexOfSelectedItem == 1)
+        }
+    }
+
+    private func secondReading(_ change: Change, by agent: AgentStarts.Agent, summary: Bool) {
+        guard let root, let context = ProjectContextRegistry.project(holding: root) else { return report("Side has no project open for this folder.") }
+        let prompt = ChangeWords.secondReading(change, summary: summary, files: footprints[change.id]?.files.map(\.path) ?? change.editedFiles)
+        let command = ([agent.binary] + agent.arguments(prompt)).map(SessionKeepers.shellQuoted).joined(separator: " ")
+        let label = (summary ? "Summary: " : "Second reading: ") + change.title
+        let session = context.terminals.startAgentSession(directory: root.path, command: command, label: label.count > 48 ? String(label.prefix(47)) + "\u{2026}" : label)
+        lastAsked = "started \(agent.name): " + prompt
+        onOpenSessionRequested?(session.id)
+    }
+
+    /// The Terminal, on a tab this stage started.
+    var onOpenSessionRequested: ((UUID) -> Void)?
 
     private func author(of change: Change) -> Author { Author(kind: .session, sessionID: change.session, agent: change.agent) }
 
@@ -924,7 +1034,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         return ChangeWords.pushWarning(state, changes: ChangeWords.unpushed(changes, commits: state.unpushed), opened: looked, inProgress: changes.filter(\.inProgress).count, signals: signals)
     }
     /// The actions without their sheets: "understood", "undo", "commit <message>", "ask <text>",
-    /// and, from the list, "push".
+    /// "explain <text>", "second" or "second summary", and, from the list, "push".
     func actForTesting(_ action: String) {
         if action == "push", let pushState { return push(pushState) }
         guard let opened else { return }
@@ -934,6 +1044,9 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         case "undo": undo(opened)
         case "commit": commit(opened, message: parts.count > 1 ? parts[1] : "")
         case "ask": ask(opened, parts.count > 1 ? parts[1] : "")
+        case "explain": explain(opened, parts.count > 1 ? parts[1] : "")
+        // A stand-in for an agent: what would be its prompt is echoed in the tab it starts.
+        case "second": secondReading(opened, by: AgentStarts.Agent(name: "Echo", binary: "echo") { [$0] }, summary: parts.count > 1 && parts[1] == "summary")
         default: break
         }
     }
