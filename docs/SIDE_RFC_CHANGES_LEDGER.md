@@ -278,8 +278,12 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    screenshots, and what changed in the public interface. Promote's sheet now also says what
    the record has of the branch's changes (`TrackLanding.recordNote`).
    One rule over all four: a signal ships only when it is nearly always right. The prototype's
-   first flags marked 6 of 14 changes, and a list like that is ignored. Also here: "since you
-   last looked" in the activity pill.
+   first flags marked 6 of 14 changes, and a list like that is ignored.
+   Dropped (2026-12-20): a count of what's new "since you last looked" in the activity pill.
+   The pill lists what needs you, and a finished session's Review there already opens its
+   change; a standing count would keep the pill lit whenever agents work, which is most of
+   the time, and a pill that is always lit says nothing. The sentence above the list in
+   Changes is where that count lives.
 6. **Later:** explain it back (you explain a risky change, the agent corrects you); a second
    agent's reading of a risky change, labelled as an opinion; a summary by your own agent on
    demand.
