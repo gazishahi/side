@@ -256,6 +256,16 @@ rail Side avoids). C's "worth your eyes" stays out until the flags earn trust (f
    (three features removed with their tests, SwiftTerm added twice). Not calibrated: the
    claim signal, since this repository has no recorded sessions and no commit that says its
    tests pass. Left out as not nearly always right: files outside what was asked.
+   *Built 2026-12-19 (item 2):* `ChangeReading` (in `ChangeSignals.swift`). A change's Diff
+   opens on the files worth reading; what is mechanical comes after them, folded: a file
+   renamed and not edited, a lockfile, a generated file (by its name, or because it says so
+   of itself), a file whose only changes are whitespace, a binary. Its page says so above the
+   footprint ("3 of 12 files are worth reading. The other 9 are mechanical: 4 renamed, 3
+   lockfiles, 2 whitespace only."). Nothing is folded when nothing else is left to read. By
+   file, not by hunk: the diff view folds files. On this repository: 70 of 367 changes have
+   something set aside, 114 of their 972 files, nearly all of it `project.pbxproj` and
+   images. The same run found a false alarm in item 1 (skip markers quoted in a test's string
+   literals read as skips), so tests and skips are now read only at the start of a line.
    One rule over all four: a signal ships only when it is nearly always right. The prototype's
    first flags marked 6 of 14 changes, and a list like that is ignored. Also here: "since you
    last looked" in the activity pill.

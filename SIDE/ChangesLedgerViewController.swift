@@ -202,6 +202,8 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     private var footprints: [String: Footprint] = [:]
     /// What's worth a look in each change (`ChangeSignals`), read with its footprint.
     private var signals: [String: [ChangeSignal]] = [:]
+    /// Each change's files and which of them needn't be read (`ChangeReading`).
+    private var reading: [String: ChangeLook] = [:]
     private var seenUntil: Date?
     private var understood: Set<String> = []
     private var looked: Set<String> = []
@@ -341,6 +343,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         changes = []
         footprints = [:]
         signals = [:]
+        reading = [:]
         opened = nil
         seenUntil = folder.flatMap(ChangesSeen.shared.date(for:))
         understood = folder.map(ChangesSeen.shared.understood(in:)) ?? []
@@ -396,7 +399,7 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         generation += 1
         let generation = generation
         // A committed change's files don't change: only what's new or in progress is read again.
-        let known = footprints, knownSignals = signals
+        let known = footprints, knownSignals = signals, knownReading = reading
         let committed = Set(changes.filter { !$0.inProgress }.map(\.id))
         DispatchQueue.global(qos: .userInitiated).async {
             // A folder with no repository: Side starts a history of its own for it, outside
@@ -406,25 +409,29 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
             let changes = Array(ChangeLedgerStore.shared.changes(in: root).prefix(Self.listLimit))
             var footprints: [String: Footprint] = [:]
             var signals: [String: [ChangeSignal]] = [:]
+            var reading: [String: ChangeLook] = [:]
             for change in changes {
                 if !change.inProgress, committed.contains(change.id), let footprint = known[change.id] {
                     footprints[change.id] = footprint
                     signals[change.id] = knownSignals[change.id]
+                    reading[change.id] = knownReading[change.id]
                 } else {
                     let footprint = ChangeLedgerStore.shared.footprint(of: change, in: root)
                     footprints[change.id] = footprint
-                    let found = ChangeLedgerStore.shared.signals(of: change, in: root, lines: footprint.added + footprint.removed)
-                    if !found.isEmpty { signals[change.id] = found }
+                    let look = ChangeLedgerStore.shared.look(of: change, in: root, lines: footprint.added + footprint.removed)
+                    if !look.signals.isEmpty { signals[change.id] = look.signals }
+                    if !look.skipped.isEmpty { reading[change.id] = look }
                 }
             }
             let pushState = ChangeActions.pushState(cwd: root.path)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == generation, self.root == root else { return }
-                let same = changes == self.changes && footprints == self.footprints && pushState == self.pushState && refusal == self.historyRefusal && signals == self.signals
+                let same = changes == self.changes && footprints == self.footprints && pushState == self.pushState && refusal == self.historyRefusal && signals == self.signals && reading == self.reading
                 self.historyRefusal = refusal
                 self.changes = changes
                 self.footprints = footprints
                 self.signals = signals
+                self.reading = reading
                 self.pushState = pushState
                 if let opened = self.opened { self.opened = changes.first { $0.id == opened.id } ?? opened }
                 if !same { self.render() }
@@ -542,6 +549,12 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
 
         if let footprint, !footprint.files.isEmpty {
             section("Footprint")
+            let worth = reading[change.id].map { ChangeReading.sentence(files: $0.files, skipped: $0.skipped) } ?? ""
+            if !worth.isEmpty {
+                let line = Self.label(worth, font: DS.Text.body(), color: .secondaryLabelColor, wraps: true)
+                add(line, to: pageStack)
+                pageStack.setCustomSpacing(DS.Spacing.m, after: line)
+            }
             let most = footprint.areas.map(\.files.count).max() ?? 1
             for area in footprint.areas {
                 let row = LedgerAreaRow(area: area, share: CGFloat(area.files.count) / CGFloat(most))
@@ -849,10 +862,11 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
         let generation = diffGeneration
         diffViewer.renderLoading()
         DispatchQueue.global(qos: .userInitiated).async {
-            let text = ChangeLedgerStore.shared.diff(of: change, in: root)
+            // The files worth reading first; what's mechanical after them, folded.
+            let plan = ChangeReading.plan(ChangeLedgerStore.shared.diff(of: change, in: root))
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.diffGeneration == generation, self.opened?.id == change.id else { return }
-                self.diffViewer.render(diffText: text, emptyMessage: change.inProgress ? "Nothing differs from when this change began." : "These commits changed no text.")
+                self.diffViewer.render(diffText: plan.text, emptyMessage: change.inProgress ? "Nothing differs from when this change began." : "These commits changed no text.") { _ in plan.folded }
             }
         }
     }
@@ -874,7 +888,10 @@ final class ChangesLedgerViewController: NSViewController, StageChromeProviding 
     /// The opened page's text, a line per view; the diff's file count when it shows.
     var pageForTesting: String {
         guard opened != nil else { return "" }
-        if !diffViewer.isHidden { return "diff files=\(diffViewer.diff.files.count)" }
+        if !diffViewer.isHidden {
+            let folded = diffViewer.diff.files.indices.filter(diffViewer.isFolded).map { (diffViewer.diff.files[$0].path as NSString).lastPathComponent }
+            return "diff files=\(diffViewer.diff.files.count)" + (folded.isEmpty ? "" : " folded=\(folded.joined(separator: ","))")
+        }
         return pageStack.arrangedSubviews.map { ($0 as? NSTextField)?.stringValue ?? ($0 as? LedgerDescribed)?.summary ?? "" }.joined(separator: "\n")
     }
     func reloadForTesting() { seenUntil = root.flatMap(ChangesSeen.shared.date(for:)); reload() }

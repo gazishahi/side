@@ -164,6 +164,7 @@ $U shot $OUT/pushed.png > /dev/null
 
 # What's worth a look (phase 5): said as fact, on the row, the page and at the push.
 mkdir -p $P/Tests && printf 'func testRetries() {\n}\nfunc testGivesUp() {\n}\n' > $P/Tests/LoginTests.swift
+printf 'left-pad@1.3.0:\n' > $P/yarn.lock
 git -C $P add -A && git -C $P -c user.email=d@d -c user.name=Dana commit -qm "Test the login"
 sleep 5
 event UserPromptSubmit lg-3 '"prompt":"Tidy the login tests"'; read_hooks
@@ -180,6 +181,16 @@ $U post "ledger-open 0"; sleep 1
 p=$(page); echo "$p" | sed 's/^/     /'
 check "its page says each as a fact" '[[ $p == *"Its account: It says its tests pass; no test ran while it worked."*"Tests: It removes 1 test and adds none: 1 fewer than before. (testGivesUp)"* ]]' "$p"
 $U shot $OUT/signals-page.png > /dev/null
+# The hunks worth reading: what's mechanical is said, and comes last in the diff, folded.
+$U post "ledger-open 1"; sleep 1
+p=$(page); echo "$p" | sed 's/^/     /'
+check "a page says how much is worth reading" '[[ $p == *"1 of 2 files is worth reading. The other is mechanical: 1 lockfile."* ]]' "$p"
+$U post "ledger-mode diff"; sleep 2
+p=$(page)
+check "and its diff opens on that, the lockfile folded after it" '[[ $p == "diff files=2 folded=yarn.lock" ]]' "$p"
+$U shot $OUT/reading-diff.png > /dev/null
+$U post "ledger-mode brief"; sleep 0.5
+$U shot $OUT/reading-page.png > /dev/null
 $U post "ledger-open back"; sleep 0.5
 
 check "nothing of Side's in the repository's refs" '[[ $(git -C $P for-each-ref | grep -vc refs/remotes/origin/) == 1 ]]' "$(git -C $P for-each-ref)"

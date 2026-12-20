@@ -375,11 +375,14 @@ final class ChangeLedgerStore: @unchecked Sendable {
         }
     }
 
-    /// What's worth a look in `change` (`ChangeSignals`): from the record, and from its diff
-    /// unless that is too large to read (`lines`, its footprint's).
-    func signals(of change: Change, in folder: URL, lines: Int) -> [ChangeSignal] {
-        let text = lines > ChangeSignals.lineLimit ? nil : diff(of: change, in: folder)
-        return ChangeSignals.read(change, diff: text.map { UnifiedDiff.parse($0) })
+    /// What's worth a look in `change` (`ChangeSignals`) and which of its files needn't be read
+    /// (`ChangeReading`): from the record, and from its diff unless that is too large to read
+    /// (`lines`, its footprint's).
+    func look(of change: Change, in folder: URL, lines: Int) -> ChangeLook {
+        guard lines <= ChangeSignals.lineLimit else { return ChangeLook(signals: ChangeSignals.read(change, diff: nil)) }
+        let text = diff(of: change, in: folder)
+        let plan = ChangeReading.plan(text)
+        return ChangeLook(signals: ChangeSignals.read(change, diff: UnifiedDiff.parse(text)), files: plan.files, skipped: plan.skipped)
     }
 
     /// Takes `change` back out (`ChangeActions.undo`); an undone change in progress leaves the
@@ -447,6 +450,14 @@ final class ChangeLedgerStore: @unchecked Sendable {
             return Change.Commit(sha: parts[0], at: Date(timeIntervalSince1970: seconds), author: parts[2], subject: parts[3])
         }
     }
+}
+
+/// What Side says of a change beyond its evidence: what's worth a look, and what needn't be read.
+struct ChangeLook: Equatable, Sendable {
+    var signals: [ChangeSignal] = []
+    var files = 0
+    var skipped: [ChangeReading.Skipped] = []
+    var isEmpty: Bool { signals.isEmpty && skipped.isEmpty }
 }
 
 /// When you last looked at each checkout's changes (what came after is new), and which of them
